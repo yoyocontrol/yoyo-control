@@ -4,7 +4,7 @@ import type { ClipboardStatus, ScreenEvent, ScreenStatus } from "@yoyocontrol/sc
  * kit's `DirectBackend` maps them.
  */
 type Json = Record<string, unknown>;
-/** Automation drives the Mac (`automation.active`; an older Mac: `agentControl.active`). */
+/** Automation drives the Mac (`automation.active`). */
 export declare function agentActive(mac: Json): boolean;
 /** `controller`, `controllerSince`, `controllerDevice` from the Mac's `control`: a paired device holding it is
  *  `user` (this browser or another: the page tells by id); else automation is `agent`; else `none`. */

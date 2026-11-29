@@ -1,6 +1,30 @@
 import { dialRtc } from "@yoyocontrol/link-web";
 import { DirectError, directError } from "./errors.js";
 import { fallbackSignal, pathsTurn, signalPaths } from "./signal.js";
+/**
+ * Dials `target` with `credential` (`Pair <code>`, `Ticket <ticket>`), takes the token the computer hands out in
+ * `welcome.principal` and closes the session (the next dials use the token). Rejects with a `DirectError`
+ * (`pairing`: dialed with a pairing code, whose refusal is the code's).
+ */
+export async function admitWith(settings, target, credential, pairing) {
+    const dial = settings.dial ?? dialRtc;
+    let session;
+    try {
+        session = await dial(dialOptions(settings, target, credential, { media: false, iceServers: await iceServersFor(settings, target) }));
+    }
+    catch (e) {
+        throw directError(e, pairing, settings.messages);
+    }
+    try {
+        const p = (session.principal ?? {});
+        if (typeof p.token !== "string" || !p.token)
+            throw new DirectError("pairing", "the computer did not hand out a token (an older version: update it)");
+        return { token: p.token, principal: p, server: session.server };
+    }
+    finally {
+        void session.close(0, "admitted");
+    }
+}
 /** The first retry waits this long after a failed dial, doubling up to `MAX_BACKOFF_MS`. */
 export const FIRST_BACKOFF_MS = 1000;
 export const MAX_BACKOFF_MS = 10_000;
@@ -103,7 +127,16 @@ export class MacConnection {
         let session;
         try {
             const iceServers = await iceServersFor(this.settings, this.mac);
-            session = await dial(dialOptions(this.settings, this.mac, `Bearer ${this.mac.token}`, { iceServers }));
+            try {
+                session = await dial(dialOptions(this.settings, this.mac, `Bearer ${this.mac.token}`, { iceServers }));
+            }
+            catch (e) {
+                // a computer of the account whose token no longer works: a new ticket, a new token, the dial again
+                if (directError(e).kind !== "unpaired" || !this.mac.account || !this.settings.ticket)
+                    throw e;
+                await this.readmit(this.mac.account, this.settings.ticket);
+                session = await dial(dialOptions(this.settings, this.mac, `Bearer ${this.mac.token}`, { iceServers }));
+            }
         }
         catch (e) {
             const err = directError(e, false, this.settings.messages);
@@ -127,6 +160,23 @@ export class MacConnection {
         for (const l of this.listeners)
             l(session);
         return session;
+    }
+    /** A new token through the account: a ticket (none: `unpaired`), traded on the link. */
+    async readmit(linkId, ticket) {
+        let t;
+        try {
+            t = await ticket(linkId);
+        }
+        catch (e) {
+            // (an account error that says no — signed out, not this account's any more — is no network failure)
+            const status = e.status;
+            if (typeof status === "number" && status >= 400 && status < 500)
+                throw new DirectError("unpaired", "the account no longer lets this browser in", { cause: e });
+            throw new DirectError("unreachable", "the account server can't be reached", { cause: e });
+        }
+        const { token } = await admitWith(this.settings, this.mac, `Ticket ${t}`, false);
+        this.mac = { ...this.mac, token };
+        this.onMacChanged(this.mac);
     }
     wait(ms) {
         if (ms <= 0)

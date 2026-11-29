@@ -1,8 +1,8 @@
-import { clientCertificate, dialRtc, indexedDbCertificateStore } from "@yoyocontrol/link-web";
+import { clientCertificate, indexedDbCertificateStore } from "@yoyocontrol/link-web";
 import { deviceName } from "@yoyocontrol/screen-web";
 import { DirectBackend } from "./backend.js";
-import { dialOptions, iceServersFor, MacConnection } from "./connection.js";
-import { DirectError, directError } from "./errors.js";
+import { admitWith, MacConnection } from "./connection.js";
+import { DirectError } from "./errors.js";
 import { DEFAULT_ICE_SERVERS, DEFAULT_SIGNALS } from "./signal.js";
 import { browserStore } from "./store.js";
 /**
@@ -64,6 +64,7 @@ export class DirectWeb {
             ...(o.dial ? { dial: o.dial } : {}),
             ...(o.fetch ? { fetch: o.fetch } : {}),
             ...(o.messages ? { messages: o.messages } : {}),
+            ...(o.ticket ? { ticket: o.ticket } : {}),
         };
     }
     /**
@@ -77,37 +78,48 @@ export class DirectWeb {
         const relay = this.options.relay;
         if (!relay)
             throw new Error("DirectWeb: no signaling server to pair through (options.relay); none is built in");
-        const dial = settings.dial ?? dialRtc;
-        let session;
-        try {
-            const target = { fingerprint: link.fingerprint, relay };
-            session = await dial(dialOptions(settings, target, `Pair ${link.code}`, { media: false, iceServers: await iceServersFor(settings, target) }));
-        }
-        catch (e) {
-            throw directError(e, true, this.options.messages);
-        }
-        try {
-            const p = (session.principal ?? {});
-            if (typeof p.token !== "string" || !p.token)
-                throw new DirectError("pairing", "the Mac did not hand out a token (an older Mac: update Yoyo Control)");
-            const server = session.server;
-            const mac = {
-                id: (typeof p.server?.id === "string" && p.server.id) || server.id || link.serverId,
-                name: (typeof p.server?.name === "string" && p.server.name) || server.name || link.name,
-                fingerprint: link.fingerprint,
-                token: p.token,
-                relay,
-                pairedAt: Date.now(),
-                platform: server.platform || null,
-            };
-            this.backends.get(mac.id)?.close();
-            this.backends.delete(mac.id);
-            await this.store.saveMac(mac);
-            return mac;
-        }
-        finally {
-            void session.close(0, "paired");
-        }
+        const { token, principal: p, server } = await admitWith(settings, { fingerprint: link.fingerprint, relay }, `Pair ${link.code}`, true);
+        return this.keep({
+            id: (typeof p.server?.id === "string" && p.server.id) || server.id || link.serverId,
+            name: (typeof p.server?.name === "string" && p.server.name) || server.name || link.name,
+            fingerprint: link.fingerprint,
+            token,
+            relay,
+            pairedAt: Date.now(),
+            platform: server.platform || null,
+        });
+    }
+    /**
+     * Lets this browser into a computer of the account it is signed in to, without pairing: `ticket` (one use, two
+     * minutes, from the account server) goes in the hello (`Ticket <ticket>`, docs/ACCOUNT.md「设备进电脑」), the
+     * computer hands out a token bound to this browser as a pairing does, and the computer is kept with its Link id
+     * (`PairedMac.account`: when the token runs out, `options.ticket` gets a new one). `computer`: what the account's
+     * list says of it — its server id, name, identity fingerprint (pinned), Link id; `signal`: the signaling server it
+     * waits at (default `options.relay`). Rejects with a `DirectError` as `pair` does (`unpaired`: the ticket refused).
+     */
+    async admit(computer, ticket) {
+        const settings = await this.settings();
+        const relay = computer.signal || this.options.relay;
+        if (!relay)
+            throw new Error("DirectWeb: no signaling server to reach the computer through (options.relay); none is built in");
+        const { token, principal: p, server } = await admitWith(settings, { fingerprint: computer.fingerprint, relay }, `Ticket ${ticket}`, false);
+        return this.keep({
+            id: (typeof p.server?.id === "string" && p.server.id) || server.id || computer.id,
+            name: (typeof p.server?.name === "string" && p.server.name) || server.name || computer.name,
+            fingerprint: computer.fingerprint,
+            token,
+            relay,
+            pairedAt: Date.now(),
+            platform: server.platform || null,
+            account: computer.linkId,
+        });
+    }
+    /** A computer just let in: kept (its old session, if any, ends). */
+    async keep(mac) {
+        this.backends.get(mac.id)?.close();
+        this.backends.delete(mac.id);
+        await this.store.saveMac(mac);
+        return mac;
     }
     /** Forgets the Mac here (its session ends). The Mac keeps listing this browser until it is removed there. */
     async forget(id) {

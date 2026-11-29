@@ -25,7 +25,32 @@ export interface DialSettings {
     fetch?: typeof fetch;
     /** The host's words for failures (`DirectError.message` by kind). */
     messages?: DirectMessages;
+    /** A ticket into an account's computer (its Link id), for a computer let in through the account whose token no
+     *  longer works (`PairedMac.account`). Throws when there is none (signed out, not in the account any more). */
+    ticket?: (linkId: string) => Promise<string>;
 }
+/** The `welcome.principal` of a session dialed with a pairing code or a ticket (docs/LINK.md「配对」). */
+export interface AdmitPrincipal {
+    token?: unknown;
+    device?: {
+        id?: unknown;
+        name?: unknown;
+    };
+    server?: {
+        id?: unknown;
+        name?: unknown;
+    };
+}
+/**
+ * Dials `target` with `credential` (`Pair <code>`, `Ticket <ticket>`), takes the token the computer hands out in
+ * `welcome.principal` and closes the session (the next dials use the token). Rejects with a `DirectError`
+ * (`pairing`: dialed with a pairing code, whose refusal is the code's).
+ */
+export declare function admitWith(settings: DialSettings, target: Pick<PairedMac, "fingerprint" | "relay">, credential: string, pairing: boolean): Promise<{
+    token: string;
+    principal: AdmitPrincipal;
+    server: LinkSession["server"];
+}>;
 /** The first retry waits this long after a failed dial, doubling up to `MAX_BACKOFF_MS`. */
 export declare const FIRST_BACKOFF_MS = 1000;
 export declare const MAX_BACKOFF_MS = 10000;
@@ -70,5 +95,7 @@ export declare class MacConnection {
     /** Ends the session and makes no more. */
     close(): void;
     private dial;
+    /** A new token through the account: a ticket (none: `unpaired`), traded on the link. */
+    private readmit;
     private wait;
 }

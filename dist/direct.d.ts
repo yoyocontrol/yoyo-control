@@ -30,6 +30,9 @@ export interface DirectWebOptions {
     /** Where the DTLS certificate (this browser's key to the Macs) is kept: default link-web's IndexedDB store
      *  (`indexedDbCertificateStore()`, database `yoyocontrol-link`), the one every link-web dial uses by default. */
     certificateStore?: CertificateStore;
+    /** A ticket into an account's computer (its Link id; `@yoyocontrol/account-web`'s `AccountClient.ticket`): what a
+     *  computer let in through the account (`admit`) gets a new token with when its own stops working. */
+    ticket?: (linkId: string) => Promise<string>;
     /** Tests / other runtimes: the dialer, the relay's fetch, the screen media of a session. */
     dial?: Dialer;
     fetch?: typeof fetch;
@@ -61,6 +64,23 @@ export declare class DirectWeb {
      * `unreachable`, `busy` (too many paired devices, too many tries), `verification`, `unsupported`.
      */
     pair(link: PairingLink): Promise<PairedMac>;
+    /**
+     * Lets this browser into a computer of the account it is signed in to, without pairing: `ticket` (one use, two
+     * minutes, from the account server) goes in the hello (`Ticket <ticket>`, docs/ACCOUNT.md「设备进电脑」), the
+     * computer hands out a token bound to this browser as a pairing does, and the computer is kept with its Link id
+     * (`PairedMac.account`: when the token runs out, `options.ticket` gets a new one). `computer`: what the account's
+     * list says of it — its server id, name, identity fingerprint (pinned), Link id; `signal`: the signaling server it
+     * waits at (default `options.relay`). Rejects with a `DirectError` as `pair` does (`unpaired`: the ticket refused).
+     */
+    admit(computer: {
+        id: string;
+        name: string;
+        fingerprint: string;
+        linkId: string;
+        signal?: string | null;
+    }, ticket: string): Promise<PairedMac>;
+    /** A computer just let in: kept (its old session, if any, ends). */
+    private keep;
     /** Forgets the Mac here (its session ends). The Mac keeps listing this browser until it is removed there. */
     forget(id: string): Promise<void>;
     /** The pages' backend for `mac` (one per Mac, shared by its pages: one session). `onUnpaired`: the Mac stopped

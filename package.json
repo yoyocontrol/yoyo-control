@@ -1,9 +1,14 @@
 {
   "name": "@yoyocontrol/direct-web",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Yoyo Control's own backend for browsers: paired Macs kept in IndexedDB, reached over uu Link (WebRTC signaled through the relay), as a ScreenBackend for @yoyocontrol/screen-ui",
   "type": "module",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yoyocontrol/yoyo-control.git",
+    "directory": "packages/direct-web"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -18,11 +23,11 @@
   ],
   "sideEffects": false,
   "dependencies": {
-    "@yoyocontrol/link-web": "git+https://github.com/yoyocontrol/yoyo-control.git#link-web-v0.1.3",
-    "@yoyocontrol/screen-web": "git+https://github.com/yoyocontrol/yoyo-control.git#screen-web-v0.3.1"
+    "@yoyocontrol/link-web": "git+https://github.com/yoyocontrol/yoyo-control.git#link-web-v0.1.5",
+    "@yoyocontrol/screen-web": "git+https://github.com/yoyocontrol/yoyo-control.git#screen-web-v0.3.6"
   },
   "peerDependencies": {
     "@yoyocontrol/screen-ui": "^0.1.0"
   },
-  "gitHead": "c2d67ea863f2bc0b41a187a2efe17718650b3be5"
+  "gitHead": "cb276ac2103ecd504f96a61d160e07785ea6bf24"
 }

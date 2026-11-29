@@ -43,8 +43,7 @@ yoyo.stop();
   `reconnecting / helper-restart`; one that can't be started into `unavailable / helper-down` (with `retryAt`).
 - **The API**: `status()`, `frame()`, `windows()`, `hit()`, `appWindows()`, `appScreenshot()`, `appAx()`,
   `stream()` / `audio()` (the response body to pipe; the viewer's `Accept` is passed on so it gets the media type
-  names it reads), `input()`, `ack()`, `focus()`, `requestPermissions()`, `setAutomation()` (ordered; an older build
-  gets `/agent-control`).
+  names it reads), `input()`, `ack()`, `focus()`, `requestPermissions()`, `setAutomation()` (ordered).
 - **Checking what your own clients send** before it reaches the server: `parseInput`, `parseFrameParams`,
   `parseStreamParams`, `parseStreamAck` (400 `LocalError`s), and lenient readers of the answers (`parseWindows`,
   `parseHit`, `parseAppWindows`, `parseAppAx`, `parseFocus`, `parseFeatures`).

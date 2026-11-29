@@ -7,7 +7,7 @@ export declare const BUNDLE_ID = "ca.sarria.yoyocontrol.mac";
 /** The local API versions this package speaks (`/status` `api`; +1 there = an incompatible change). */
 export declare const API: {
     readonly min: 1;
-    readonly max: 1;
+    readonly max: 2;
 };
 /** How long an app this package opened may take to answer on its socket. */
 export declare const APP_LAUNCH_TIMEOUT_MS = 10000;

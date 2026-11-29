@@ -1,9 +1,14 @@
 {
   "name": "@yoyocontrol/local",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Client of Yoyo Control's local API for programs on the same machine: finding the app, requests, /events, clipboard",
   "type": "module",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yoyocontrol/yoyo-control.git",
+    "directory": "packages/local"
+  },
   "engines": {
     "node": ">=22"
   },
@@ -20,5 +25,5 @@
     "README.md"
   ],
   "sideEffects": false,
-  "gitHead": "c2d67ea863f2bc0b41a187a2efe17718650b3be5"
+  "gitHead": "cb276ac2103ecd504f96a61d160e07785ea6bf24"
 }

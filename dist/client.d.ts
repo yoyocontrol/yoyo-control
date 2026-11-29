@@ -268,8 +268,8 @@ export declare class LocalClient {
     requestPermissions(): Promise<void>;
     /**
      * The automation indicator (POST /automation: a border and "<label> is using this computer · press Esc to stop"),
-     * in order, best effort: `true` may find the server first; `false` goes only to one in use. A server without the
-     * route (404: an older Yoyo Control) gets POST /agent-control. A failure is logged. `automationActive` follows at once.
+     * in order, best effort: `true` may find the server first; `false` goes only to one in use. A failure is logged.
+     * `automationActive` follows at once.
      */
     setAutomation(active: boolean, label?: string): void;
     /** The setAutomation calls so far have been answered. */

@@ -89,7 +89,7 @@ export interface Focus {
     editable: boolean;
     role: string | null;
 }
-/** The automation indicator (`/status.automation`; older builds `agentControl`). */
+/** The automation indicator (`/status.automation`). */
 export interface AutomationState {
     active?: unknown;
     esc?: unknown;
@@ -109,7 +109,6 @@ export interface AppStatus {
     states?: DisplayState[];
     console?: Console | null;
     automation?: AutomationState;
-    agentControl?: AutomationState;
     /** Who answers: "YoyoControl" for the Mac app; a remote server names itself. */
     app?: unknown;
     version?: unknown;

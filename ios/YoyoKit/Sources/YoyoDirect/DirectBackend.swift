@@ -12,7 +12,7 @@ import YoyoTerminal
 /// models:
 /// - `/status` → `ScreenStatus`: `available` = `ok`; a paired phone holding control (`control.controller == "remote"`)
 ///   is `controller: user` with that phone as `controllerDevice` (this one or another: the page tells which by id);
-///   otherwise automation driving the Mac (`automation.active`; an older Mac: `agentControl.active`) is `agent`.
+///   otherwise automation driving the Mac (`automation.active`) is `agent`.
 /// - `POST /control` answers `{ ok, control }`: the status is read again after it.
 /// - `GET /clipboard` answers the item itself (`ok` + `ClipboardItem`; 503 without a GUI session): a `ClipboardStatus`
 ///   with it. A paired phone sends only text (`POST /clipboard { text }`: files are paths on the Mac).
@@ -232,7 +232,7 @@ struct DirectBackend: YoyoBackend {
     }
 
     static func agentActive(_ mac: [String: Any]) -> Bool {
-        ((mac["automation"] ?? mac["agentControl"]) as? [String: Any])?["active"] as? Bool ?? false
+        (mac["automation"] as? [String: Any])?["active"] as? Bool ?? false
     }
 
     /// `controller`, `controllerSince`, `controllerDevice` from the Mac's `control`.

@@ -81,15 +81,13 @@ final class AutomationTests: XCTestCase {
     }
 
     func testParseBody() throws {
-        let a = try Automation.parse(Data(#"{"active":true,"label":"  Claude\n Code ","title":"Fix it"}"#.utf8))
+        let a = try Automation.parse(Data(#"{"active":true,"label":"  Claude\n Code "}"#.utf8))
         XCTAssertEqual(a.active, true)
-        XCTAssertEqual(a.label, "Claude Code", "one line; the title is not shown")
+        XCTAssertEqual(a.label, "Claude Code", "one line")
         XCTAssertEqual(try Automation.parse(Data(#"{"active":false}"#.utf8)).label, "")
-        XCTAssertEqual(try Automation.parse(Data(#"{"active":true,"title":"older client"}"#.utf8)).label, "")
         XCTAssertThrowsError(try Automation.parse(Data(#"{"active":true,"label":3}"#.utf8)))
         XCTAssertThrowsError(try Automation.parse(Data(#"{"active":1}"#.utf8)))
-        XCTAssertThrowsError(try Automation.parse(Data(#"{"title":"x"}"#.utf8)))
-        XCTAssertThrowsError(try Automation.parse(Data(#"{"active":true,"title":3}"#.utf8)))
+        XCTAssertThrowsError(try Automation.parse(Data(#"{"label":"x"}"#.utf8)))
         XCTAssertThrowsError(try Automation.parse(Data("nope".utf8)))
         XCTAssertEqual(try Automation.parse(Data(#"{"active":true,"label":"\#(String(repeating: "x", count: 500))"}"#.utf8)).label.count, Automation.maxLabel)
     }

@@ -14,9 +14,9 @@ struct DirectBackendTests {
         "displays": [["id": 1, "width": 1728, "height": 1117, "scale": 2, "main": true, "asleep": false, "kind": "builtin"]],
         "states": [["display": 1, "main": true, "phase": "ready", "since": 1]],
         "console": ["locked": false],
-        "agentControl": ["active": false, "esc": false],
+        "automation": ["active": false, "esc": false],
         "control": ["controller": "none"],
-        "app": "YoyoControl", "api": 1, "version": "dev",
+        "app": "YoyoControl", "api": 2, "version": "dev",
     ]
 
     @Test func statusMapsOntoThePagesModel() throws {
@@ -41,7 +41,7 @@ struct DirectBackendTests {
 
     @Test func anAgentWithoutAPhoneIsTheAgent() throws {
         var m = mac
-        m["agentControl"] = ["active": true, "esc": true]
+        m["automation"] = ["active": true, "esc": true]
         #expect(try DirectBackend.status(fromMac: m).controller == .agent)
         m["ok"] = false
         m["error"] = "no GUI session"
@@ -50,14 +50,10 @@ struct DirectBackendTests {
         #expect(s.reason == "no GUI session")
     }
 
-    @Test func automationIsTheAgentAndOlderMacsStillSayAgentControl() throws {
+    @Test func automationWithALabelIsTheAgent() throws {
         var m = mac
-        m["agentControl"] = nil
         m["automation"] = ["active": true, "esc": false, "label": "Claude"]
         #expect(try DirectBackend.status(fromMac: m).controller == .agent)
-        m["automation"] = ["active": false, "esc": false]
-        m["agentControl"] = ["active": true, "esc": false]
-        #expect(try DirectBackend.status(fromMac: m).controller == .none, "automation wins over the older field")
     }
 
     @Test func streamsAskForTheYoyoNames() throws {

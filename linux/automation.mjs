@@ -1,4 +1,4 @@
-// `POST /automation { active, label? }` (and `/agent-control`, its older name; the Mac's Automation.swift): a local
+// `POST /automation { active, label? }` (the Mac's Automation.swift): a local
 // program says it is driving the desktop. No border is drawn here. While active, an Escape pressed at a keyboard of
 // this X display (not posted through XTEST — the server's own /input and the phones' keys are) ends it and writes
 // `{"type":"abort","reason":"esc"}` to /events: `yoyo-x11windows --esc` watches XInput 2 raw key presses. The key is not
@@ -15,11 +15,10 @@ export const AUTOMATION = Object.freeze({
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
-/** The body `{ active, label?, title? }` → `{ active, label }`; 400 when malformed. `title` is accepted, not used. */
+/** The body `{ active, label? }` → `{ active, label }`; 400 when malformed. */
 export function parseAutomation(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new InputError("body must be a JSON object");
   if (typeof body.active !== "boolean") throw new InputError("active must be a boolean");
-  if (body.title != null && typeof body.title !== "string") throw new InputError("title must be a string");
   if (body.label != null && typeof body.label !== "string") throw new InputError("label must be a string");
   // one line of printable text: control characters (newlines too) become spaces, runs of them one
   const words = (body.label ?? "").replace(/\p{Cc}/gu, " ").split(" ").filter(Boolean).join(" ");

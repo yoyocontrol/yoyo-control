@@ -69,7 +69,7 @@ Mac 菜单里「已配对的设备」可以逐个移除：令牌立刻失效，*
 经 Link 的 RPC（`LINK.md`「RPC 流」）：`GET /status`、`GET /frame`、`GET /stream`、`POST /stream/ack`、`GET /events`、`GET /focus`、`GET /audio`、
 `POST /input`、`POST /control`、`GET /clipboard`、`POST /clipboard`（只收 `text`；`files` 是 Mac 上的路径，远程不收）、
 `GET /clipboard/image`、`GET /clipboard/file`；终端的 `GET /term`（双工请求）、`GET /term/sessions`、`POST /term/kill`（`PROTOCOL.md`「终端」，
-不经 HTTP 路由，只在 Link 上）。其它（`/windows`、`/hit`、`/app/*`、`/agent-control`、`/maps/*`、
+不经 HTTP 路由，只在 Link 上）。其它（`/windows`、`/hit`、`/app/*`、`/automation`、`/maps/*`、
 `/permissions/request`、`/remote*`）对远程一律 404。画面、声音、指针、输入走 Link 自己的通道（`video.open`、`audio.open`、`send_input`）。
 
 ## 控制权

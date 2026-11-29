@@ -4,6 +4,7 @@
   "description": "A computer's half of an account: join an account server, pin its owner, take its tickets, follow its signed revocation list",
   "type": "module",
   "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/yoyocontrol/yoyo-control.git", "directory": "packages/account" },
   "engines": { "node": ">=22" },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

@@ -25,7 +25,7 @@ enum Router {
         case ("GET", "/app/windows"): try appWindows(req, conn)
         case ("GET", "/app/screenshot"): try appScreenshot(req, conn)
         case ("GET", "/app/ax"): conn.json(200, try AXSummary.answer(req))
-        case ("POST", "/automation"), ("POST", "/agent-control"): try automation(req, conn)
+        case ("POST", "/automation"): try automation(req, conn)
         case ("POST", "/control"): try control(req, conn)
         case ("POST", "/console/unlock"): try consoleUnlock(req, conn)
         case ("POST", "/console/lock"): try consoleLock(req, conn)
@@ -69,7 +69,7 @@ enum Router {
         case (_, "/status"), (_, "/frame"), (_, "/stream"), (_, "/input"), (_, "/permissions/request"),
              (_, "/stream/ack"), (_, "/events"), (_, "/focus"), (_, "/audio"), (_, "/audio/stats"), (_, "/clipboard"),
              (_, "/clipboard/image"), (_, "/clipboard/file"),
-             (_, "/windows"), (_, "/hit"), (_, "/app/windows"), (_, "/app/screenshot"), (_, "/app/ax"), (_, "/automation"), (_, "/agent-control"):
+             (_, "/windows"), (_, "/hit"), (_, "/app/windows"), (_, "/app/screenshot"), (_, "/app/ax"), (_, "/automation"):
             throw HTTPError(405, "method \(req.method) not allowed on \(req.path)")
         default:
             throw HTTPError(404, "no such endpoint \(req.path)")
@@ -94,9 +94,7 @@ enum Router {
             body["states"] = snap.states.map(\.json)
             body["console"] = snap.console?.json ?? NSNull()
         }
-        let automation = Automation.shared.json
-        body["automation"] = automation
-        body["agentControl"] = automation.filter { $0.key != "label" }  // the older name
+        body["automation"] = Automation.shared.json
         body["control"] = RemoteControl.shared.json
         // input this process did not post (InputElsewhere.swift): the latest, and whether the tap is in
         let elsewhere = InputElsewhereWatch.current
@@ -165,7 +163,7 @@ enum Router {
         conn.respond(status: 200, contentType: "image/jpeg", body: shot.frame.data, extraHeaders: headers)
     }
 
-    /// `POST /automation { active, label? }` (or the older `POST /agent-control`) → `{ ok: true, active, esc, label? }`.
+    /// `POST /automation { active, label? }` → `{ ok: true, active, esc, label? }`.
     static func automation(_ req: HTTPRequest, _ conn: Connection) throws {
         let (active, label) = try Automation.parse(req.body)
         var answer = Automation.shared.set(active: active, label: label).json

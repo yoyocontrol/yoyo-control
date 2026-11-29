@@ -46,7 +46,7 @@ import { drawboxes, hitAnswer, maskBoxes, parseCrop, parseHide, parseVisible, pi
 export const APP = hostPlatform().app;
 export const VERSION = "0.14.2";
 /** The Yoyo Control HTTP API version this speaks (`/status` `api`; +1 only on an incompatible change). */
-export const API = 1;
+export const API = 2;
 /** The one display's id (`/status` displays, `/stream`, `/input`). */
 export const DISPLAY_ID = 1;
 /** The token listener's clients (no identity: not a controller, control.mjs). */
@@ -418,8 +418,7 @@ export class YoyoLinux {
         this.knownDisplay(url);
         return json(res, 200, hitAnswer(windowCatalog(await this.readWindows()), x, y));
       }
-      case "POST /automation":
-      case "POST /agent-control": {
+      case "POST /automation": {
         const { active, label } = parseAutomation(await readBody(req, 64 * 1024));
         return json(res, 200, { ok: true, ...(await this.automation.set(active, label)) });
       }

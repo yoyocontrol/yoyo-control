@@ -617,7 +617,7 @@ Metal Toolchain（`xcodebuild -downloadComponent MetalToolchain`）。
 `linux/`（`linux/README.md`）是这套接口在 Linux 上的实现：无头（没有 App），把一个 X 显示经 TCP + Bearer 令牌给出去；带
 `--remote` 时另有 Mac 那样的远程访问（uu Link、配对、控制权、端口映射、信令服务，`docs/REMOTE.md`「Linux 服务端」）。上面各节的语义都适用；下面是它和 Mac 版不同的地方，以及为此加进协议的**可选**字段——Mac 版可以不发，客户端必须接受缺省。
 
-**是谁、是哪种电脑、能做什么**：`/status` 的 `app` 是 `"yoyo-linux"`（Mac 版 `"YoyoControl"`），`api` 同为 1。另有两个可选字段：
+**是谁、是哪种电脑、能做什么**：`/status` 的 `app` 是 `"yoyo-linux"`（Mac 版 `"YoyoControl"`），`api` 同 Mac。另有两个可选字段：
 
 ```ts
 type ScreenPlatform = "mac" | "linux" | "windows"; // 开放集合（"windows"：见「Windows 服务端」）；缺省 / 未知值 = 按 "mac"（Mac 版现在不发）
@@ -675,8 +675,7 @@ PRIMARY**（同一内容：Ctrl+V / Shift+Insert 和鼠标中键贴出来的一�
 `/frame?visible=` 只在 `hide=` 点名时才盖它们。`/hit` 没有 `menuBar`、没有系统浮层的特例。`visible=` 只有盖住这条路（`X-Frame-Filter: mask`，
 实心 #3a3a3a，不写 App 名），没有 `native`。`focused` 是 `_NET_ACTIVE_WINDOW` 的主人。
 
-**自动化**（0.8.0 起）：`POST /automation`（`/agent-control`）与 `/status.automation` 同 Mac，但不画边框（无头），也没有旧名
-`agentControl`。`esc: true` = 正在用 XInput 2 看这块 X 显示的键盘：不是 XTEST 发的 Esc（不带 Shift / Ctrl / Alt / Super）关掉自动化并在
+**自动化**（0.8.0 起）：`POST /automation` 与 `/status.automation` 同 Mac，但不画边框（无头）。`esc: true` = 正在用 XInput 2 看这块 X 显示的键盘：不是 XTEST 发的 Esc（不带 Shift / Ctrl / Alt / Super）关掉自动化并在
 `/events` 写 `abort`；这个 Esc **不被吞掉**（前面的程序也收到）。本服务的 `/input` 与手机的键走 XTEST，不算。没有 XInput 2 时 `esc: false`。
 
 **没有的接口**（404）：`/console/unlock`、`/console/lock`（Mac 本机 socket 和 Windows 的令牌端口才有，`docs/LOCAL-API.md`「锁屏与解锁」）、`/focus`、`/control`（`--remote` 时配对的手机有）、`/app/windows`、`/app/screenshot`、

@@ -6,7 +6,7 @@ final class IdentityTests: XCTestCase {
     func testStatusCarriesAppVersionAndApi() {
         let j = ServerIdentity.json
         XCTAssertEqual(j["app"] as? String, "YoyoControl")
-        XCTAssertEqual(j["api"] as? Int, 1)
+        XCTAssertEqual(j["api"] as? Int, 2)
         XCTAssertFalse((j["version"] as? String ?? "").isEmpty)
     }
 }

@@ -4,6 +4,11 @@
   "description": "What a screen server needs beside its uu Link listener: the identity key phones pin, its addresses, router port mapping; a signaling client and the standard pairing store",
   "type": "module",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yoyocontrol/yoyo-control.git",
+    "directory": "packages/remote"
+  },
   "engines": {
     "node": ">=22"
   },

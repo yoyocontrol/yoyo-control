@@ -7,7 +7,7 @@ public enum ServerIdentity {
     /// `/status`'s `app`.
     public static let app = "YoyoControl"
     /// The HTTP API's version: +1 on an incompatible change (a new field or endpoint keeps it).
-    public static let api = 1
+    public static let api = 2
     /// The bundle id: TCC grants are keyed by it, local clients may find the installed app by it (build.sh can override it for a fork).
     public static let defaultBundleId = "ca.sarria.yoyocontrol.mac"
 

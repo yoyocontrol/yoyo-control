@@ -12,7 +12,7 @@ export interface StandIn {
   events: ServerResponse[];
   /** Lines every new /events subscriber gets at once. */
   eventLines: unknown[];
-  /** Routes answered 404 (e.g. "/automation" for an older build). */
+  /** Routes answered 404 (a server without the route). */
   missing: Set<string>;
   /** A route's own answer (status + JSON body, or a handler). */
   routes: Map<string, (req: IncomingMessage, res: ServerResponse, body: unknown) => void>;
@@ -77,7 +77,6 @@ export async function startStandIn(status: Record<string, unknown> = {}, port = 
           s.events.push(res);
           return;
         case "/automation":
-        case "/agent-control":
           return json(200, { ok: true, active: (body as { active?: boolean }).active, esc: true });
         case "/input":
           return json(200, { ok: true, ...((body as { seq?: number }).seq === 1 ? { stale: true } : {}) });

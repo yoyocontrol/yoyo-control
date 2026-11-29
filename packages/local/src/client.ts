@@ -833,8 +833,8 @@ export class LocalClient {
 
   /**
    * The automation indicator (POST /automation: a border and "<label> is using this computer · press Esc to stop"),
-   * in order, best effort: `true` may find the server first; `false` goes only to one in use. A server without the
-   * route (404: an older Yoyo Control) gets POST /agent-control. A failure is logged. `automationActive` follows at once.
+   * in order, best effort: `true` may find the server first; `false` goes only to one in use. A failure is logged.
+   * `automationActive` follows at once.
    */
   setAutomation(active: boolean, label?: string): void {
     this.automation = active;
@@ -842,13 +842,7 @@ export class LocalClient {
     this.automationChain = this.automationChain.then(async () => {
       if (!active && !this.child) return;
       try {
-        let r: { esc?: unknown } | null;
-        try {
-          r = await this.json<{ esc?: unknown } | null>("POST", "/automation", label !== undefined ? { active, label } : { active });
-        } catch (err) {
-          if (!(err instanceof LocalError && err.status === 404)) throw err;
-          r = await this.json<{ esc?: unknown } | null>("POST", "/agent-control", { active });
-        }
+        const r = await this.json<{ esc?: unknown } | null>("POST", "/automation", label !== undefined ? { active, label } : { active });
         if (active && r?.esc === false) this.log.log("the helper can't watch for Esc (no Accessibility permission)");
       } catch (err) {
         this.log.warn(`POST /automation failed: ${err instanceof Error ? err.message : err}`);
@@ -869,8 +863,7 @@ export class LocalClient {
     if (this.eventsTimer) clearTimeout(this.eventsTimer);
     this.eventsTimer = null;
     if (this.attached && this.automation) {
-      const off = (path: string) => this.raw("POST", path, { active: false }).then((r) => (r.body.resume(), r.status), () => 0);
-      void off("/automation").then((status) => (status === 404 ? off("/agent-control") : undefined));
+      void this.raw("POST", "/automation", { active: false }).then((r) => r.body.resume(), () => {});
     }
     this.child?.kill("SIGTERM");
     this.child = null;

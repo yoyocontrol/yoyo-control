@@ -50,12 +50,14 @@ test("app: too old → 503 with an install hint (outdated, its version); too new
     await assert.rejects(client.ensure(), (e: unknown) => {
       assert.ok(e instanceof LocalError);
       assert.equal(e.status, 503);
-      assert.equal(e.message, `old 0.9 0 ${URL_} 1-1`);
+      assert.equal(e.message, `old 0.9 0 ${URL_} 1-2`);
       assert.deepEqual(e.body.install, { reason: "outdated", url: URL_, version: "0.9" });
       return true;
     });
+    s.status.api = 3;
+    await assert.rejects(client.ensure(), /speaks API 3, newer than this program knows \(1…2\)/);
     s.status.api = 2;
-    await assert.rejects(client.ensure(), /speaks API 2, newer than this program knows \(1…1\)/);
+    await client.ensure();
   } finally {
     client.stop();
     await s.close();
@@ -114,7 +116,7 @@ test("app: an installed app is opened and used once it answers; one that never a
   }
 });
 
-test("automation: ordered, with the label; an older build gets /agent-control; Esc on /events turns it off and calls onAbort", async () => {
+test("automation: ordered, with the label; Esc on /events turns it off and calls onAbort", async () => {
   const aborts: string[] = [];
   const { s, client } = await appClient({ onAbort: (r) => aborts.push(r) });
   try {
@@ -122,10 +124,9 @@ test("automation: ordered, with the label; an older build gets /agent-control; E
     assert.equal(client.automationActive, true);
     await client.automationSettled();
     assert.deepEqual(s.requests.find((r) => r.path === "/automation")?.body, { active: true, label: "Robot" });
-    s.missing.add("/automation");
     client.setAutomation(false, "Robot");
     await client.automationSettled();
-    assert.deepEqual(s.requests.filter((r) => r.path === "/agent-control").map((r) => r.body), [{ active: false }]);
+    assert.deepEqual(s.requests.filter((r) => r.path === "/automation").map((r) => r.body), [{ active: true, label: "Robot" }, { active: false, label: "Robot" }]);
     client.setAutomation(true);
     await client.automationSettled();
     await waitFor(() => s.events.length > 0, "the /events subscription");
@@ -309,7 +310,7 @@ test("remote: the endpoint's token on every request; a refused token is rekeyed 
     await waitFor(() => held === 0, "the hold let go");
     s.status.app = "other";
     client.release();
-    await assert.rejects(client.ensure(), /answers as other api 1, not yoyo-linux api 1…1/);
+    await assert.rejects(client.ensure(), /answers as other api 1, not yoyo-linux api 1…2/);
     s.status.app = "yoyo-linux";
     await client.ensure();
     assert.equal(modes.at(-1), "rekey");

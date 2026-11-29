@@ -4,6 +4,11 @@
   "description": "A browser's side of an account server (@yoyocontrol/account-server): sign in, a session bound to a device key the page cannot read out, the account's computers, tickets into them",
   "type": "module",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yoyocontrol/yoyo-control.git",
+    "directory": "packages/account-web"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {

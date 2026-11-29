@@ -4,6 +4,7 @@
   "description": "Port mapping on the home router (UPnP IGD, NAT-PMP, PCP) with lease renewal, cleanup and the public address",
   "type": "module",
   "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/yoyocontrol/yoyo-control.git", "directory": "packages/portmap" },
   "engines": { "node": ">=22" },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

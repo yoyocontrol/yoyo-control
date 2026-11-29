@@ -4,6 +4,7 @@
   "description": "uu Link for Node: the UDP / QUIC phone ↔ computer transport (sessions, control messages, RPC, datagram channels) over the shared Rust core",
   "type": "module",
   "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/yoyocontrol/yoyo-control.git", "directory": "packages/link" },
   "engines": { "node": ">=22" },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

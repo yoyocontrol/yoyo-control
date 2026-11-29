@@ -74,7 +74,7 @@ test("/status: yoyo-linux, api 1, one ready display of the screen's size; what's
   const r = await call("GET", "/status");
   assert.equal(r.status, 200);
   assert.equal(r.json.app, "yoyo-linux");
-  assert.equal(r.json.api, 1);
+  assert.equal(r.json.api, 2);
   assert.equal(r.json.platform, "linux");
   assert.equal(r.json.ok, true);
   assert.deepEqual(r.json.session, { loggedIn: true });

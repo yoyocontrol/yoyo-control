@@ -12,7 +12,7 @@ export const APP_NAME = "Yoyo Control";
 /** Its bundle id (TCC grants and installs are keyed by it). */
 export const BUNDLE_ID = "ca.sarria.yoyocontrol.mac";
 /** The local API versions this package speaks (`/status` `api`; +1 there = an incompatible change). */
-export const API = { min: 1, max: 1 } as const;
+export const API = { min: 1, max: 2 } as const;
 /** How long an app this package opened may take to answer on its socket. */
 export const APP_LAUNCH_TIMEOUT_MS = 10_000;
 /** How long the socket may take to answer one `/status` probe. */

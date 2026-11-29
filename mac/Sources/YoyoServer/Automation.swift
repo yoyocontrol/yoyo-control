@@ -4,8 +4,7 @@ import CoreGraphics
 import Foundation
 import QuartzCore
 
-// A local program is driving this Mac (`POST /automation { active, label? }`; the older `POST /agent-control` is the
-// same request): an orange glow around every display with a small capsule at the top ("Claude is using this computer ·
+// A local program is driving this Mac (`POST /automation { active, label? }`): an orange glow around every display with a small capsule at the top ("Claude is using this computer ·
 // press Esc to stop" with `label` "Claude"; "Automation is using this computer" without) and, only while active, a
 // keyboard tap that turns a bare Escape into `{"type":"abort","reason":"esc"}` on `/events` (the key itself is
 // swallowed). The border windows ignore the mouse, sit on every Space, and are never in a picture
@@ -62,7 +61,7 @@ struct AutomationCore: Equatable {
         return [.removeTap, .hideBorder, .emitAbort]
     }
 
-    /// `/status`'s `automation` (and, without `label`, the older `agentControl`).
+    /// `/status`'s `automation`.
     var json: [String: Any] {
         var out: [String: Any] = ["active": active, "esc": esc]
         if !label.isEmpty { out["label"] = label }
@@ -117,7 +116,7 @@ enum AutomationOverlayGeometry {
     static var systemIsChinese: Bool { Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true }
 }
 
-/// The live automation state: `POST /automation` (and `/agent-control`), the Escape tap, `/status`'s `automation`.
+/// The live automation state: `POST /automation`, the Escape tap, `/status`'s `automation`.
 final class Automation: @unchecked Sendable {
     static let shared = Automation()
 
@@ -183,18 +182,13 @@ final class Automation: @unchecked Sendable {
     /// Longest label kept (characters).
     static let maxLabel = 40
 
-    /// `POST /automation` (or `/agent-control`) body `{ active, label?, title? }` → (active, label); 400 when
-    /// malformed. `title` (the older field: what the automation is doing) is accepted and not shown.
+    /// `POST /automation` body `{ active, label? }` → (active, label); 400 when malformed.
     static func parse(_ body: Data) throws -> (active: Bool, label: String) {
         guard let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
             throw HTTPError(400, "body must be a JSON object")
         }
         guard let active = json["active"] as? Bool, CFGetTypeID(json["active"] as CFTypeRef) == CFBooleanGetTypeID() else {
             throw HTTPError(400, "active must be a boolean")
-        }
-        switch json["title"] {
-        case nil, is NSNull, is String: break
-        default: throw HTTPError(400, "title must be a string")
         }
         let label: String
         switch json["label"] {

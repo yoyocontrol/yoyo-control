@@ -8,9 +8,9 @@ import type { ClipboardStatus, ScreenEvent, ScreenStatus } from "@yoyocontrol/sc
 type Json = Record<string, unknown>;
 const obj = (v: unknown): Json | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : null);
 
-/** Automation drives the Mac (`automation.active`; an older Mac: `agentControl.active`). */
+/** Automation drives the Mac (`automation.active`). */
 export function agentActive(mac: Json): boolean {
-  return obj(mac.automation ?? mac.agentControl)?.active === true;
+  return obj(mac.automation)?.active === true;
 }
 
 /** `controller`, `controllerSince`, `controllerDevice` from the Mac's `control`: a paired device holding it is

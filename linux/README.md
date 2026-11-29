@@ -1,6 +1,6 @@
 # yoyo-linux：Yoyo Control 的 Linux 服务端（无头模式）
 
-把一台 Linux 的 X 显示（Xvfb 这样的虚拟桌面，或者现成的 X11 会话）经 **Yoyo Control 的 HTTP API**（`api: 1`）给出去：
+把一台 Linux 的 X 显示（Xvfb 这样的虚拟桌面，或者现成的 X11 会话）经 **Yoyo Control 的 HTTP API**（`api: 2`）给出去：
 看画面（H.264 流、单帧 JPEG）、听声音（Opus）、点击 / 打字 / 滚动、读写剪贴板，以及自动化程序要的窗口列表、命中测试、只露某些 App 的单帧和「正在自动化」的状态。和 Mac 版是同一套接口与语义
 （`docs/PROTOCOL.md`，流控与码率的数照 `mac/Sources/YoyoServer/StreamFlow.swift`），只是**无头**：没有菜单栏 App，监听一个 TCP 地址，
 每个请求带 Bearer 令牌。适合云主机、开发机、家里的 Linux 小机器，或者任何「自己起一个虚拟桌面、让客户端来看」的程序。加上
@@ -23,7 +23,7 @@
 | `audio.mjs` | `/audio`：共用的一份采集（`yoyo-pa-opus`）、每个客户端的队列、分段 |
 | `clipboard.mjs` | `/clipboard*` 与 `/events` 的 `clipboard` 行，经 `yoyo-x11clip` |
 | `windows.mjs` | `/windows`、`/hit`、`/frame` 的 `visible=` / `hide=`（盖住）与 `crop=`，经一次性的 `yoyo-x11windows`（见下「窗口」） |
-| `automation.mjs` | `POST /automation`（`/agent-control`）与 `/status.automation`；Esc 经 `yoyo-x11windows --esc`（见下「自动化」） |
+| `automation.mjs` | `POST /automation` 与 `/status.automation`；Esc 经 `yoyo-x11windows --esc`（见下「自动化」） |
 | `flow.mjs` | 确认、窗口、按排队延迟调码率、网络档位、网络质量、播放报告（纯逻辑） |
 | `input.mjs` | `/input` 的校验与到 xdotool 命令的映射、滚动的节奏与惯性（纯逻辑） |
 | `wire.mjs` | 媒体类型、分段字节、`yoyo-x11video` 的记录格式 |
@@ -70,7 +70,7 @@ curl -H "Authorization: Bearer $(cat ~/.yoyo-token)" http://127.0.0.1:7380/statu
 - 明文 HTTP/1.1：要经不可信的网络访问，放在 TLS / 隧道 / VPN 后面；或者用下面的「远程访问」（uu Link：加密、配对、中继）。
 - 环境变量：`YOYO_VIDEO_MAX_KBPS`（码率天花板）、`YOYO_LINUX_MAX_FPS`（缺省 30；Windows 上 60）、`YOYO_AUDIO`（`off` / `0` / `false` / `no`：没有声音，`/audio` 503 `audio off`）、
   `YOYO_X11VIDEO` / `YOYO_PA_OPUS` / `YOYO_X11CLIP` / `YOYO_X11WINDOWS`（辅助程序，缺省是 `server.mjs` 同目录下的）、`YOYO_XDOTOOL` / `YOYO_FFMPEG`（缺省在 `PATH` 里找）。
-- 就绪：stderr 出一行 `yoyo-linux <version> (api 1) listening on <地址>:<端口>, display <DISPLAY>`。SIGTERM / SIGINT 关掉所有流后退出。
+- 就绪：stderr 出一行 `yoyo-linux <version> (api 2) listening on <地址>:<端口>, display <DISPLAY>`。SIGTERM / SIGINT 关掉所有流后退出。
 - JSON 的回答保持连接（keep-alive）：客户端每秒 30 个移动经转发方复用一个连接；流与 `/events` 照旧 `Connection: close`（Mac 版每个回答都是 close）。
 - 日志：stderr，一行一条；每条流每 10 s 一行 `stats:`。
 
@@ -248,12 +248,12 @@ gh release create linux-v0.8.0 --prerelease --target <commit> --title "yoyo-linu
 
 | 请求 | 回答 |
 | --- | --- |
-| `GET /status` | `{ app: "yoyo-linux", version, api: 1, platform: "linux", features: { clipboard, audio, cursor: true, focus: false, link, windows, automation: true }, automation: { active, esc, label? }, ok, session: { loggedIn: true }, screenRecording: true, accessibility: true, displays: [{ id: 1, width, height, scale: 1, main: true, asleep: false, kind: "builtin", name }], states: [{ display: 1, main: true, phase: "ready", since }], console: { locked: false }, control: { controller: "none" } }`（`control`：`--remote` 时是配对手机的控制权，见「远程访问」；`platform` / `features`：协议的可选字段，`docs/PROTOCOL.md`「Linux 服务端」；`features` 是开放集合：`clipboard` = `yoyo-x11clip` 在跑，`audio` = PulseAudio 应答且编码器起得来（探测一次 `yoyo-pa-opus --probe`，成功记 60 s、失败 10 s；采集在跑时就是 true）且没关；`link` = uu Link 的监听在跑；`windows` = `/windows`、`/hit`、`/frame?visible=` 能用（`yoyo-x11windows` 上次起得来；X 没了时它们 503，这个键仍是 true）；`automation` = `POST /automation` 有）；`automation`：见下「自动化」；显示连不上时 `ok: false` + `error`、`displays: []`。屏幕大小超过 5 s 就重新问一次（起一个短命的 `yoyo-x11video` 读它的 hello），X 没了就因此变成 `ok: false`；某条流的 `yoyo-x11video` 自己退出了（X 没了、屏幕换了大小）也立即作废 |
+| `GET /status` | `{ app: "yoyo-linux", version, api: 2, platform: "linux", features: { clipboard, audio, cursor: true, focus: false, link, windows, automation: true }, automation: { active, esc, label? }, ok, session: { loggedIn: true }, screenRecording: true, accessibility: true, displays: [{ id: 1, width, height, scale: 1, main: true, asleep: false, kind: "builtin", name }], states: [{ display: 1, main: true, phase: "ready", since }], console: { locked: false }, control: { controller: "none" } }`（`control`：`--remote` 时是配对手机的控制权，见「远程访问」；`platform` / `features`：协议的可选字段，`docs/PROTOCOL.md`「Linux 服务端」；`features` 是开放集合：`clipboard` = `yoyo-x11clip` 在跑，`audio` = PulseAudio 应答且编码器起得来（探测一次 `yoyo-pa-opus --probe`，成功记 60 s、失败 10 s；采集在跑时就是 true）且没关；`link` = uu Link 的监听在跑；`windows` = `/windows`、`/hit`、`/frame?visible=` 能用（`yoyo-x11windows` 上次起得来；X 没了时它们 503，这个键仍是 true）；`automation` = `POST /automation` 有）；`automation`：见下「自动化」；显示连不上时 `ok: false` + `error`、`displays: []`。屏幕大小超过 5 s 就重新问一次（起一个短命的 `yoyo-x11video` 读它的 hello），X 没了就因此变成 `ok: false`；某条流的 `yoyo-x11video` 自己退出了（X 没了、屏幕换了大小）也立即作废 |
 | `GET /events` | `application/x-ndjson`：先一行 `{"type":"state",…}`，紧跟一行 `{"type":"clipboard",…ClipboardSummary}`（剪贴板辅助进程在跑时），之后剪贴板每变一次一行、自动化时按了 Esc 一行 `{"type":"abort","reason":"esc"}`（只给那一刻连着的）、每 15 s `{"type":"ping"}`（状态不会变：没有锁屏、权限这些） |
 | `GET /frame?display=1&maxWidth=1280&quality=70[&visible=][&hide=][&crop=]` | `image/jpeg`（ffmpeg x11grab 一帧，画着指针，按 `maxWidth` 缩），头 `X-Frame-Width` / `X-Frame-Height` / `X-Display`；别的 `display` 404。同时至多 2 个 ffmpeg，再 4 个排队，更多 503。`visible=<app,…>`（WM_CLASS 的 class，逗号分隔，不分大小写）只露这些 App 的窗口：其余盖住（头 `X-Frame-Filter: mask`，见下「窗口」）；`hide=`（同样，末尾 `*` 匹配前缀，≤ 64 个，不像 class 的 400）把它们从 `visible` 里去掉，桌面与面板也只在这里点名时才盖；没有 `visible=` 时什么都不变。`crop=x,y,w,h`（归一化，夹到画面内；空 400）在盖住之后从全分辨率的画面切出这块（整像素、向外取整），再按 `maxWidth` 缩（不放大），头 `X-Crop: x,y,w,h`（实际用的，4 位小数）。窗口辅助程序起不来 503 |
 | `GET /windows[?display=1]` | `{ apps: [{ pid, bundleId, name, windows }], windows: [{ pid, display: 1, x, y, w, h, layer }], focused: { pid, bundleId, name } \| null }`：X 的叠放次序里看得见的窗口，**前 → 后**（见下「窗口」）；`bundleId` = `name` = WM_CLASS 的 class；几何归一化到屏幕、夹到屏幕内；`apps` 每个（pid, class）一个、按前 → 后、带窗口数；`focused` = `_NET_ACTIVE_WINDOW` 的主人（没有 null）。没有窗口标题。别的 `display` 404；X 没了 503 |
 | `GET /hit?display=1&x=&y=` | `{ app: { pid, bundleId, name } \| null, layer: number \| null }`：盖住归一化点的最上面那个列出的窗口的主人（同 `/windows` 的列表）；那里没有窗口 `app: null`。`x` / `y` 缺或不在 0…1 400；别的 `display` 404 |
-| `POST /automation`（或 `POST /agent-control`，旧名） | `{ active: bool, label?: string }` → `{ ok: true, active, esc, label? }`（见下「自动化」）。`active` 不是布尔、`label` / `title` 不是字符串 400。对手机 404 |
+| `POST /automation` | `{ active: bool, label?: string }` → `{ ok: true, active, esc, label? }`（见下「自动化」）。`active` 不是布尔、`label` 不是字符串 400。对手机 404 |
 | `GET /stream?display=&maxWidth=&fps=2&codecs=&stream=&ack=&cursor=&status=&maxKbps=` | 同 Yoyo Control：回 `application/vnd.yoyo-control.stream; boundary=frame`（0.2.0 起不看 `Accept`：发布前的旧名字去掉了）；头 `X-Stream-Codec: h264`、`X-Display`、`X-Stream-Id`。只有 **h264**（`codecs` 列了 hevc 也是 h264，和 Mac 编不了时的退路一样）；`fps` 夹到 1…30；`maxWidth` 不缩（画面就是屏幕的大小）；`cursor=client`：画面里不画指针，改发指针分段（见下「指针」）；`status=1` 先发一个状态分段（`ready`）。最多同时 4 条流（多了 503） |
 | `POST /stream/ack` | `{ stream, seq, keyframe?, report? }` → `{ ok: true, net }`；没有这个流 404；`stream` / `seq` / `keyframe` 不合法 400，`report` 宽松解码、从不让确认失败 |
 | `POST /input` | 字段同 Yoyo Control 的 `POST /input`（`click` / `doubleClick` / `rightClick` / `move` / `drag` / `scroll` / `type` / `key` / `down` / `up`，`modifiers`、`button`、`phase` / `vx` / `vy`、`seq`）→ `{ ok: true }`，被超过的 `move` → `{ ok: true, stale: true }`；不合法 400；别的 `display` 404。键名另认 `insert`（Linux 服务端的键名，`docs/PROTOCOL.md`「Linux 服务端」：Shift+Insert 是这里的粘贴键）。没有控制权的概念（那是配对手机的事） |

@@ -107,10 +107,9 @@ test("mask: other apps' windows covered back → front, an allowed window in fro
 test("automation: the body's checks; the label one line of ≤ 40 characters", () => {
   assert.deepEqual(parseAutomation({ active: true, label: "  Robot\n\tArm  " }), { active: true, label: "Robot Arm" });
   assert.equal(parseAutomation({ active: true, label: "é".repeat(50) }).label.length, 40);
-  assert.deepEqual(parseAutomation({ active: false, title: "anything" }), { active: false, label: "" });
+  assert.deepEqual(parseAutomation({ active: false }), { active: false, label: "" });
   assert.throws(() => parseAutomation({ active: "yes" }), /active must be a boolean/);
   assert.throws(() => parseAutomation({ active: true, label: 5 }), /label must be a string/);
-  assert.throws(() => parseAutomation({ active: true, title: 5 }), /title must be a string/);
   assert.throws(() => parseAutomation([]), /JSON object/);
 });
 
@@ -236,10 +235,10 @@ test("POST /automation: on (the Escape watch's hello: esc true), /status says so
   assert.notEqual(watch.exitCode, null, "the watch stopped");
   req.destroy();
 
-  // the older name; no XInput 2 → esc false, still active; off → its answer
+  // no XInput 2 → esc false, still active; off → its answer
   fake.state.escFails = true;
   try {
-    assert.deepEqual((await call("POST", "/agent-control", { body: { active: true } })).json, { ok: true, active: true, esc: false });
+    assert.deepEqual((await call("POST", "/automation", { body: { active: true } })).json, { ok: true, active: true, esc: false });
   } finally {
     fake.state.escFails = false;
   }

@@ -13,7 +13,7 @@ Yoyo Control.app 在本机的一个 unix socket 上提供 HTTP API：本账号�
 - **`GET /status` 说明是谁**：每个回答（`ok` 与否）都带
   - `app: "YoyoControl"`：只认这个值的回答；别的东西在这个路径上应答 → 当作没有。
   - `version`（CFBundleShortVersionString，未打包时 `"dev"`）、`build`（CFBundleVersion，未打包时没有）。
-  - `api`：整数，现为 **1**。HTTP API 有不兼容的变化时 +1；新增字段、接口、参数不加。使用方应声明自己支持的范围，
+  - `api`：整数，现为 **2**。HTTP API 有不兼容的变化时 +1；新增字段、接口、参数不加。使用方应声明自己支持的范围，
     超出范围按「需要更新 Yoyo Control / 需要更新自己」处理。
 - **建议的发现顺序**：
   1. 连固定 socket（2 s 超时），`GET /status` 回答 `app == "YoyoControl"` 且 `api` 在支持范围内 → 用它。
@@ -39,10 +39,11 @@ socket；exit 75 表示「请马上再起一个」（不计失败、不退避）
 
 - `api` 不变时只做兼容的新增：新字段、新接口、新的可选参数。使用方要忽略不认识的字段（包括 `/status.features` 里不认识的键）、
   `/events` 里不认识的 `type`、流里不认识的分段类型。
-- 改名时旧名字保留（不设期限）：`POST /agent-control` = `POST /automation`；`/status` 的 `agentControl` = `automation`
-  （少一个 `label`）。
+- 改名时旧名字先保留，下一次 `api` +1 时删。
 - 2026-11-01：发布前的另一套名字删掉了（流与声音的旧媒体类型和旧边界、`/clipboard/file` 的旧文件名头、环境变量 `YOYO_AUDIO`
   的旧名）。现在只有一套：下面「流的媒体类型」、`Content-Disposition`、`YOYO_AUDIO`。`api` 仍为 1。
+- 2026-11-28，`api` 2：自动化的旧名字删掉了（`POST /agent-control`、`/status` 的 `agentControl`、`POST /automation` 的
+  `title` 字段）。只用 `/automation` 的使用方不受影响，把支持范围放宽到 1–2 即可（`@yoyocontrol/local` 0.3.0 起）。
 - 远程控制优先：配对的手机拿着控制权时，本机 socket 上的 `POST /input` 回 409
   `{ error, code: "controlled-elsewhere", controllerDevice: { id, name } }`。`/status` 的 `control` 和 `/events` 的
   `{"type":"control",…}` 说明现在谁在控制（`REMOTE.md`「控制权」）。本机使用方不是控制者：没有手机拿着时照常输入。
@@ -61,7 +62,6 @@ socket；exit 75 表示「请马上再起一个」（不计失败、不退避）
 - `POST /automation { active: false }` 收起。使用方退出前、做完一轮操作后都应当发；Yoyo Control 不会替它超时收起。
 - 回答 `{ ok: true, active, esc, label? }`；`/status` 的 `automation` 同样形状。边框窗口从不出现在任何画面里。
 - 只有一个状态：两个使用方同时用会互相覆盖。
-- 旧字段 `title`（在做什么）接受但不显示。
 
 ## 锁屏与解锁：`/console/*`
 
@@ -254,7 +254,7 @@ Linux / Windows 版没有这个能力。
 `node server.mjs --host … --port … --token-file …`，或令牌经 stdin），自己管它的生命周期，经 **TCP + `Authorization: Bearer <令牌>`**
 连它（不是 unix socket）。之后是同一套接口：
 
-- **是谁**：`/status` 的 `app` 是 `"yoyo-linux"`（只认这个值的回答），`api` 同为 1，`version` 是发布包的版本；另有 `platform: "linux"`
+- **是谁**：`/status` 的 `app` 是 `"yoyo-linux"`（只认这个值的回答），`api` 同 Mac，`version` 是发布包的版本；另有 `platform: "linux"`
   与 `features`（此刻能做什么，开放集合；`docs/PROTOCOL.md`「Linux 服务端」）。Mac 版不发 `platform`，`features` 里只有 `inputElsewhere`：使用方要接受缺省。
 - **兼容承诺同上**。
 - **没有的**：`/console/unlock`、`/console/lock`、`/app/*`、`/focus`、`/control`（都是 404）；不会因为控制权回 409。0.8.0 起有 `/windows`、`/hit`、

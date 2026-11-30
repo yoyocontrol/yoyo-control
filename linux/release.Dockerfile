@@ -26,6 +26,10 @@ RUN rm -f rust-toolchain.toml && read t g < /target \
  && cp target/$t/release-node/libuu_link_node.so /uu-link.node \
  && $g-strip /uu-link.node
 
+# the addon alone, for scripts/link-node.sh (`--output` of link-addon itself would be the whole toolchain image)
+FROM scratch AS link-addon-out
+COPY --from=link-addon /uu-link.node /uu-link.node
+
 FROM ${BASE} AS build
 RUN apt-get update \
  && apt-get install -y --no-install-recommends gcc libc6-dev libx11-dev libxext-dev libxdamage-dev libxfixes-dev libxi-dev libx264-dev \

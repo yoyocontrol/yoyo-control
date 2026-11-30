@@ -37,11 +37,16 @@ say "darwin-arm64 ..."
 cp "$link/target/release-node/libuu_link_node.dylib" "$work/addons/uu-link.darwin-arm64.node"
 
 # ---- linux-x64, linux-arm64: the release image's Rust stage
+# its context `link-src`: the workspace without target/ (as linux/build.sh): the whole of link/ would send docker the
+# build output too (tens of GB) and fill the VM's disk
+src="$work/link-src"
+(cd "$link" && git ls-files -co --exclude-standard | grep -v '^target/' | while read -r f; do
+  mkdir -p "$src/$(dirname "$f")" && cp "$f" "$src/$f"; done)
 for arch in amd64 arm64; do
   name=$([[ $arch == amd64 ]] && echo x64 || echo arm64)
   say "linux-$name (docker buildx, linux/$arch) ..."
-  docker buildx build -q --platform "linux/$arch" --build-context "link-src=$link" -f "$root/linux/release.Dockerfile" \
-    --target link-addon --output "type=local,dest=$work/linux-$arch" "$root/linux" >/dev/null
+  docker buildx build -q --platform "linux/$arch" --build-context "link-src=$src" -f "$root/linux/release.Dockerfile" \
+    --target link-addon-out --output "type=local,dest=$work/linux-$arch" "$root/linux" >/dev/null
   cp "$work/linux-$arch/uu-link.node" "$work/addons/uu-link.linux-$name-gnu.node"
 done
 

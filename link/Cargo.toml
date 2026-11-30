@@ -35,6 +35,8 @@ rand = "0.9"
 str0m = { version = "0.24", default-features = false, features = ["aws-lc-rs"] }
 # the UDP layer iroh already uses (destination address per packet on wildcard sockets), interfaces, socket options
 noq-udp = "1.4"
+# MediaCc's bulk congestion controller (BBRv3): the noq-proto iroh is built on, so the Controller traits are one
+noq-proto = { version = "=1.4.0", default-features = false }
 netdev = "0.46"
 socket2 = "0.6"
 

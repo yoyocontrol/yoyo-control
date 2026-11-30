@@ -25,6 +25,7 @@ n0-watcher.workspace = true
 async-trait.workspace = true
 str0m.workspace = true
 noq-udp.workspace = true
+noq-proto.workspace = true
 socket2.workspace = true
 netdev.workspace = true
 

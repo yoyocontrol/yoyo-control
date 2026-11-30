@@ -274,7 +274,9 @@ Lan、`cellular` → Cellular，其余 Default）；QUIC 判定持续拥塞时�
 - 客户端：`open_video` / `open_audio`（每个 `video.opened` / `audio.opened`）、`send_input(kind, json)`（离散 / 移动；溢出 = 本地 429）、
   `frame_decoded(stream, frame, ok)`、`request_keyframe`；事件 `recv_client_event()`：`Frame`（按序、参考链完整）、`Audio`、
   `Cursor`、`InputAcked { through }`、`InputFailed { seq }`。
-- 服务端会话的 `TargetBitrate` 跟着码率控制的 `TargetRate`；`set` 是它旁边的下限（`max`，默认 0，比如大文件传输时用）。
+- 服务端会话的 `TargetBitrate` 跟着码率控制的 `TargetRate`；`set` 是它旁边的下限（`max`，默认 0）。它只定媒体窗口：大文件传输
+  不用调它，没开视频时由 `MediaCc` 里的 BBR 自己探链路的速度（「拥塞控制（MediaCc）」）。`open_video` / `close_video` 同时告诉
+  `TargetBitrate` 有没有开着的视频流（`video_open()`）。
 - `link:` 行的媒体字段（loss、fec、nack、lost、skip、freeze、rate、cuts、jitter、fps、input、audio）来自媒体层（媒体动过之后才有）；
   `set_media_stats` 给的字段优先。
 - 抖动的路径（5G：延迟起伏几十毫秒、后面没有队列）：码率控制量出路径的抖动（10 s 内每 100 ms 里单程延迟的极差取中位数），
@@ -327,10 +329,40 @@ Lan、`cellular` → Cellular，其余 Default）；QUIC 判定持续拥塞时�
 
 ## 拥塞控制（MediaCc）
 
-每个会话的每条路径都用 `MediaCc`：`cwnd = max(2 × target × srtt, 16 × MTU)`，`target` 是这个会话共享的目标码率（`TargetBitrate`：
-服务端是媒体层码率控制的 `TargetRate`，客户端是固定的 3.5 Mbps；所有路径读）。随机丢包不缩窗（FEC 管）；QUIC 判定持续拥塞时把目标降到下限（300 kbps，
-窗口随之到最小）并计数（`persistent_congestion_events`），码率控制据此从下限重来。pacing 用 QUIC 默认的（窗口 / srtt × 1.25）。
-这样 QUIC 不会成为卡住画面的那一环，排队由码率控制按延迟来防。一次只发一个 UDP 数据报（`enable_segmentation_offload(false)`）：媒体层本来就匀着发，
+每个会话的每条路径都用 `MediaCc`，里面两个窗口：
+
+- **媒体窗口** `max(2 × target × srtt, 16 × MTU)`，`target` 是这个会话共享的目标码率（`TargetBitrate`：服务端是媒体层码率控制的
+  `TargetRate`，客户端是固定的 3.5 Mbps；所有路径读）。随机丢包不缩窗（FEC 管）；QUIC 判定持续拥塞时把目标降到下限（300 kbps，
+  窗口随之到最小）并计数（`persistent_congestion_events`），码率控制据此从下限重来。pacing 用 QUIC 默认的（窗口 / srtt × 1.25）。
+  这样 QUIC 不会成为卡住画面的那一环，排队由码率控制按延迟来防。
+- **批量窗口**：内嵌一个 noq 自带的 BBRv3（`noq_proto::congestion::Bbr3`，默认配置），Controller 的每个回调都转给它。只有画面、
+  输入这些少量数据时它是 app-limited 的，窗口长不大；有大块数据（RPC 下载 / 上传）时它自己探出链路的带宽 × 最小 RTT。
+
+**没有开着的视频流**时窗口取两者的大者；批量窗口占上风时 pacing 也用 BBR 的（`pacing_rate` / `send_quantum`，BBR 靠 pacing
+控排队）。`bandwidth_estimate` 取两者的大者。**开着视频流时只用媒体窗口**（和以前一样；BBR 照样收到每个回调，模型一直是新的）：
+BBR 探带宽时会在瓶颈留一点队列，码率控制按延迟把它当拥塞、把码率让出来，空出来的又被下载占满——实测（20 Mbps 瓶颈）画面
+从 60 fps 掉到 10 fps，下载完了十几秒还没回来。开着视频时下载照旧拿媒体窗口（≈ 画面码率），画面不受影响。
+
+以前只有媒体窗口：没开视频时目标停在起步的 3.5 Mbps，RPC 下载 / 上传就被卡在 ≈ 2 × 3.5 = 7 Mbps，跟链路多宽无关（把 target
+调到 200 Mbps 能跑快，但等于没有拥塞控制：20 Mbps 的瓶颈上 RTT 37 → 75 ms，队列塞满）。
+
+实测（2026-11-30，M 系列 Mac，两端都是本机编出的 Node 库 / `uu-link-probe`，经 `uu-link-netem`；服务端只绑 `::1`、客户端只绑本机
+IPv4，逼它走代理；只换 `cc.rs`；下载是服务端 64 KiB 一块 `await res.write()`，上传是 8 MB 的请求体；ping 是 probe 的 50 Hz 数据报，
+`--floor-mbps 0`）：
+
+| 条件 | 以前 | 现在 |
+|---|---|---|
+| 单程 10 ms，不限速：下载 / 上传 | 6.5 / 6.6 Mbps | 328 / 170 Mbps |
+| 单程 15 ms，`--rate 20`：下载 / 上传 | 6.3 / 6.3 Mbps | 18.5 / 18.7 Mbps |
+| 同上，下载时的 ping p50 / p90 / p99（空载 35 / 37 / 42 ms） | 38 / 45 / 52 ms（6.4 Mbps） | 38 / 68 / 91 ms（17 Mbps） |
+| `--profile 5g --loss 1`（30 Mbps，单程 35 ± 15 ms）：下载 / 上传 | 6.1 / 6.2 Mbps | 21.7 / 24.2 Mbps |
+| 20 Mbps 瓶颈，60 fps 合成画面 + 24 MiB 下载 | 61.5 fps，画面 8.8 Mbps，下载 8.5 Mbps | 一样（61.5 fps、8.7、8.5） |
+| 不限速，画面 + 64 MiB 下载 | 61.5 fps，下载 23.2 Mbps | 一样 |
+
+下载时 p50 只比空载高 3 ms，p90 / p99 高出约一个 RTT：BBR 每隔几秒按 1.25 倍探一次带宽、窗口增益 2，会短暂排起一个 RTT 左右的队列
+（noq 的 `Bbr3Config` 不开放这些增益）；比把 target 调高时一直塞满（+40 ms）好得多。
+
+一次只发一个 UDP 数据报（`enable_segmentation_offload(false)`）：媒体层本来就匀着发，
 把几个攒成一次分段发送（GSO）省不了什么；而不会分段的虚拟网卡（容器的网桥、虚拟机的）会把整批丢掉——匀速的流上那正好是一次突发的包。
 
 ## 守卫（服务端）
@@ -912,9 +944,11 @@ Rust 的运行时上跑，里面的 panic 变成 `LinkError.Internal`（发布�
   | `handover` | 35 ms + 0–5 ms，从第 10 s 起每 10 s 断 300 ms，之后 3 s 多 20 ms |
 
   单项可以在 `--profile` 后覆盖（`--delay`、`--jitter`、`--loss`、`--burst`、`--reorder`、`--rate`、`--queue`、`--handover-every`…）。
-- `uu-link-probe serve [--port] [--key] [--token] [--bind <ip>] [--rtc …]` / `uu-link-probe dial <id> <ip:port> [--seconds 10]
-  [--load-mbps 8] [--bind <ip>]`（WebRTC：`serve-rtc` / `dial-rtc <signal url> <fingerprint>`，「WebRTC」「拿浏览器试真的服务端」）：握手时间、RPC 往返和 8 MiB 下载、控制消息往返，然后同时跑 50 Hz 的数据报 ping
-  （通道 14）和合成的数据报负载（通道 15），打印 `link:` 行和汇总。服务端默认不碰路由器（`--portmap` 才映射）。
+- `uu-link-probe serve [--port] [--key] [--token] [--bind <ip>] [--rtc …] [--floor-mbps 40]` / `uu-link-probe dial <id> <ip:port> [--seconds 10]
+  [--load-mbps 8] [--video] [--download <MiB>] [--bind <ip>]`（WebRTC：`serve-rtc` / `dial-rtc <signal url> <fingerprint>`，「WebRTC」「拿浏览器试真的服务端」）：握手时间、RPC 往返和 8 MiB 下载、控制消息往返，然后同时跑 50 Hz 的数据报 ping
+  （通道 14）和合成的数据报负载（通道 15），打印 `link:` 行和汇总。服务端默认不碰路由器（`--portmap` 才映射）。服务端给每个会话
+  的目标设 `--floor-mbps` 的下限（给负载留地方；`0`：只跟码率控制，和真的服务端一样，量拥塞控制时用这个）。`--download` 在同一个
+  会话里从第 2 s 起拉这么多 `/bytes`，打印速度（和 `--video` 一起：画面旁边的大文件传输）。
 - `uu-link-probe watch <id> <ip:port> [--credential <text>] [--query <流的查询>] [--seconds 30] [--csv <file>] [--h264 <file>] [--bind <ip>]`：
   一台没有屏幕的手机，接真的屏幕服务端（Mac 的、yoyo-linux）：按 `--credential` 开会话、`video.open`，每帧回「解码了」，每 5 s 一行 `link:`，最后汇总——各类帧数、
   fps、变了的画面从截屏到到达的时间（服务端的墙钟对本机的，同一台机器上才准；`over best` 以最快的一帧当两边时钟的差）、最长的几段空白、丢了 / 跳过多少。

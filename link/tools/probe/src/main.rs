@@ -2,15 +2,16 @@
 //!
 //!     uu-link-probe serve [--port 47820] [--key <file>] [--token <t>] [--relay <url>] [--portmap] [--bind <ip>]
 //!             [--rtc [--rtc-port <p>] [--signal <port>] [--identity <file>] [--advertise <ip:port> [--advertise-only]] [--stun <host:port>]]
-//!             [--screen-clip <file>]
+//!             [--screen-clip <file>] [--floor-mbps 40]
 //!     uu-link-probe serve-rtc …            (= serve --rtc --signal 47830)
-//!     uu-link-probe dial <id> <ip:port>[,<ip:port>…] [--token <t>] [--seconds 10] [--load-mbps 8] [--video]
+//!     uu-link-probe dial <id> <ip:port>[,<ip:port>…] [--token <t>] [--seconds 10] [--load-mbps 8] [--video] [--download <MiB>]
 //!             [--speed-test [ms]] [--relay <url>] [--bind <ip>]
 //!     uu-link-probe dial-rtc <http://127.0.0.1:47830/rtc> <fingerprint> [same options as dial]
 //!     uu-link-probe watch <id> <ip:port>[,<ip:port>…] [--credential <text>] [--query <stream query>] [--seconds 30]
 //!             [--csv <file>] [--h264 <file>] [--relay <url>] [--bind <ip>]
 //!
-//! `serve` prints its id and addresses and answers: RPC `/echo` (the body back), `/sink` (its length and byte sum; bodies up
+//! `serve` (each session's target at least `--floor-mbps`; 0: the rate controller's alone, as a real server's) prints
+//! its id and addresses and answers: RPC `/echo` (the body back), `/sink` (its length and byte sum; bodies up
 //! to 64 MiB) and `/bytes?n=` (n bytes streamed), duplex `/ws` (echo) and `/ws-slow` (a slow reader),
 //! control `ping` → `pong`, datagram channel 14 echoed, channel 15 counted (the load), `video.open` → synthetic
 //! 60 fps video; `welcome.principal` is `{device, client}` (`client` = the client key it saw). With `--rtc` it also takes WebRTC sessions: `--signal <port>` serves the signaling on
@@ -23,7 +24,8 @@
 //! access unit a kind byte (1 key, 0 delta), its length (u32 BE) and its Annex-B bytes. `dial`
 //! measures the handshake, RPC and control round trips, then for `--seconds`: a 50 Hz datagram ping (channel 14) and
 //! a synthetic `--load-mbps` stream of 1150-byte datagrams (channel 15) at once; it prints the session's `link:` lines
-//! and a summary. `--speed-test [ms]` runs only the speed test (the
+//! and a summary; `--download <MiB>` also pulls that much `/bytes` in the same session from 2 s in (beside `--video`:
+//! a bulk transfer next to the picture) and prints its rate. `--speed-test [ms]` runs only the speed test (the
 //! server's session sends the filler; docs/LINK.md「测速」) and prints its report. `watch` is a phone without a
 //! screen, for a real screen server (the Mac's, yoyo-linux): it opens the session with `--credential` as the hello's
 //! credential (default `Bearer probe`), the video stream with `--query` (a `/stream` query, default
@@ -67,10 +69,10 @@ fn usage() -> ! {
     eprintln!(
         "usage: uu-link-probe serve [--port 47820] [--key <file>] [--token <t>] [--relay <url>] [--portmap] [--bind <ip>]\n\
          \x20             [--rtc [--rtc-port <p>] [--signal <port>] [--identity <file>] [--advertise <ip:port> [--advertise-only]] [--stun <host:port>]]\n\
-         \x20             [--screen-clip <file>]\n\
+         \x20             [--screen-clip <file>] [--floor-mbps 40]\n\
          \x20      uu-link-probe serve-rtc [serve options]\n\
-         \x20      uu-link-probe dial <id> <ip:port>[,…] [--token <t>] [--seconds 10] [--load-mbps 8] [--video] [--speed-test [ms]] [--relay <url>] [--bind <ip>]\n\
-         \x20      uu-link-probe dial-rtc <signal url> <fingerprint> [--token <t>] [--seconds 10] [--load-mbps 8] [--video] [--bind <ip>]\n\
+         \x20      uu-link-probe dial <id> <ip:port>[,…] [--token <t>] [--seconds 10] [--load-mbps 8] [--video] [--download <MiB>] [--speed-test [ms]] [--relay <url>] [--bind <ip>]\n\
+         \x20      uu-link-probe dial-rtc <signal url> <fingerprint> [--token <t>] [--seconds 10] [--load-mbps 8] [--video] [--download <MiB>] [--bind <ip>]\n\
          \x20      uu-link-probe watch <id> <ip:port>[,…] [--credential <text>] [--query <stream query>] [--seconds 30] [--csv <file>] [--h264 <file>] [--relay <url>] [--bind <ip>]"
     );
     exit(2)
@@ -304,8 +306,11 @@ async fn serve(args: &[String]) {
             exit(1)
         }))
     });
+    // `--floor-mbps`: each session's target floor (room for the load test); 0: the rate controller's alone, as a
+    // real server's
+    let floor_mbps: f64 = flag(args, "--floor-mbps").map(|v| v.parse().unwrap_or_else(|_| usage())).unwrap_or(40.0);
     while let Some(s) = listener.accept().await {
-        tokio::spawn(serve_session(s, clip.clone()));
+        tokio::spawn(serve_session(s, clip.clone(), (floor_mbps * 1e6) as u64));
     }
 }
 
@@ -472,8 +477,8 @@ async fn http_post(url: &str, body: String) -> Result<String, LinkError> {
     Ok(body.to_string())
 }
 
-async fn serve_session(s: Session, clip: Option<Arc<Clip>>) {
-    s.target_bitrate().set(40_000_000);
+async fn serve_session(s: Session, clip: Option<Arc<Clip>>, floor_bps: u64) {
+    s.target_bitrate().set(floor_bps);
     let load = Arc::new(AtomicU64::new(0));
     let load_bytes = Arc::new(AtomicU64::new(0));
     {
@@ -695,6 +700,22 @@ async fn measure(ep: Endpoint, s: Session, t0: Instant, seconds: f64, load_mbps:
         None
     };
 
+    // `--download <MiB>`: a bulk RPC download in the same session, 2 s in (beside the video, if any)
+    let download_task = flag(args, "--download").map(|v| {
+        let mib: u64 = v.parse().unwrap_or_else(|_| usage());
+        let s = s.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let t = Instant::now();
+            let mut r = s.request(&RpcRequest::new("GET", format!("/bytes?n={}", mib << 20)), b"").await.unwrap();
+            let mut got = 0u64;
+            while let Ok(Some(c)) = r.body.chunk().await {
+                got += c.len() as u64;
+            }
+            (got, t.elapsed())
+        })
+    });
+
     // datagram ping at 50 Hz + the load, for `seconds`
     s.target_bitrate().set(((load_mbps * 1.25).max(1.0) * 1e6) as u64);
     let until = Instant::now() + Duration::from_secs_f64(seconds);
@@ -769,6 +790,15 @@ async fn measure(ep: Endpoint, s: Session, t0: Instant, seconds: f64, load_mbps:
     }
     pinger.await.unwrap();
     loader.await.unwrap();
+    if let Some(t) = download_task {
+        let (got, took) = t.await.unwrap();
+        println!(
+            "download: {:.1} MiB in {:.2} s = {:.1} Mbps",
+            got as f64 / (1 << 20) as f64,
+            took.as_secs_f64(),
+            got as f64 * 8.0 / took.as_secs_f64() / 1e6
+        );
+    }
     let mut rtts = echo.await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     if video {

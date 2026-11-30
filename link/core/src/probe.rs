@@ -163,6 +163,7 @@ pub(crate) fn serve(s: Arc<Inner>, m: Map<String, Value>) {
                     Err("that stream is open")
                 } else {
                     sm.open_video(stream);
+                    s.target.set_video_open(stream, true);
                     *slot = Some(Slot { stream, key: true, stop: stop.clone() });
                     Ok(stream)
                 }
@@ -253,6 +254,7 @@ async fn send_filler(s: Arc<Inner>, id: Value, stream: u8, duration: Duration, s
             let enc = sm.encoder_target_bps().unwrap_or(0);
             let cap = sm.frame_rate_cap(stream).unwrap_or(0.0);
             sm.close_video(stream);
+            s.target.set_video_open(stream, false);
             *s.media.probe.lock().unwrap() = None;
             (enc, cap)
         })

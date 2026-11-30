@@ -190,7 +190,7 @@ pub(crate) struct Inner {
     control_send: tokio::sync::Mutex<SendHalf>,
     control_recv: tokio::sync::Mutex<mpsc::UnboundedReceiver<Map<String, Value>>>,
     mux: Mux,
-    target: TargetBitrate,
+    pub(crate) target: TargetBitrate,
     path: watch::Sender<PathInfo>,
     known: HashSet<SocketAddr>,
     pub(crate) iface: Arc<Mutex<Iface>>,
@@ -416,6 +416,7 @@ impl Session {
 
     /// Opens video stream `stream` (server: per `video.open`, frames from 1; client: per `video.opened`).
     pub fn open_video(&self, stream: u8) {
+        self.inner.target.set_video_open(stream, true);
         self.inner.media.with(|e, _| match e {
             Engine::Server(s) => s.open_video(stream),
             Engine::Client(c) => c.open_video(stream),
@@ -423,6 +424,7 @@ impl Session {
     }
 
     pub fn close_video(&self, stream: u8) {
+        self.inner.target.set_video_open(stream, false);
         self.inner.media.with(|e, _| match e {
             Engine::Server(s) => s.close_video(stream),
             Engine::Client(c) => c.close_video(stream),

@@ -6,6 +6,11 @@ mapping** with overrides for a container, and two entries: the **signaling clien
 `docs/RELAY.md`) and Yoyo Control's **standard pairing** (`@yoyocontrol/remote/devices`). Node ≥ 22, ESM, typed, no
 dependencies (the port mapper, `@yoyocontrol/portmap`, is bundled in `dist/portmap`).
 
+Each piece is also its own entry, for a program that needs only that one: `@yoyocontrol/remote/identity`
+(`loadOrCreateIdentity` and the key helpers), `@yoyocontrol/remote/addresses` (`interfaceAddresses`, `parseEndpoint`),
+`@yoyocontrol/remote/portmap` (`PortMapping`, `nodeNetwork`, `overrideNetwork`), `/signal`, `/devices`. The package
+root exports the first three and the account statement, as before.
+
 Until 0.2.0 this package also had a TLS listener for phones (`Door`), a per-source guard and the relay's data path:
 remote access is uu Link only now (the link core has its own guard).
 
@@ -63,5 +68,6 @@ Mac's QR code uses.
 
 ```sh
 npm -w packages/remote test        # identity, signal (fake WebSocket), devices
-scripts/git-dist.sh remote 0.2.0   # publish (bump the version first); builds portmap and bundles it into dist/portmap
+scripts/git-dist.sh remote 0.6.0     # build, test and tag (bump the version first); bundles portmap into dist/portmap
+scripts/npm-publish.sh remote 0.6.0  # then publish that tag to npm
 ```

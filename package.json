@@ -1,9 +1,14 @@
 {
   "name": "@yoyocontrol/remote",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "What a screen server needs beside its uu Link listener: the identity key phones pin, its addresses, router port mapping; a signaling client and the standard pairing store",
   "type": "module",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yoyocontrol/yoyo-control.git",
+    "directory": "packages/remote"
+  },
   "engines": {
     "node": ">=22"
   },
@@ -13,6 +18,18 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./identity": {
+      "types": "./dist/identity.d.ts",
+      "default": "./dist/identity.js"
+    },
+    "./addresses": {
+      "types": "./dist/addresses.d.ts",
+      "default": "./dist/addresses.js"
+    },
+    "./portmap": {
+      "types": "./dist/portmap.d.ts",
+      "default": "./dist/portmap.js"
     },
     "./signal": {
       "types": "./dist/signal.d.ts",
@@ -28,5 +45,5 @@
     "README.md"
   ],
   "sideEffects": false,
-  "gitHead": "5a57f1d4bf65f2e54b0d64fb2038a3eae7605782"
+  "gitHead": "164e5a22c593214adbcd0c1482528a1c404dde16"
 }

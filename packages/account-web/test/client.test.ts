@@ -5,22 +5,34 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { appSignIn, computerCall, confirm, enroll, get, harness, joinComputer, linkKey, post, stopAll, type Harness } from "@yoyocontrol/account-server/testing";
-import { AccountError, beginSignIn, finishSignIn, isSignInReturn, joinCode, resumeSignIn, SignInError, type Keep, type SavedSignIn } from "../src/index.js";
+import { accountKey, AccountError, beginSignIn, finishSignIn, isSignInReturn, joinCode, resumeSignIn, resumeSignIns, SignInError, type Keep, type SavedSignIn } from "../src/index.js";
 
 after(stopAll);
 
 const RETURN = "https://web.example.com/account/return";
 
-function memoryKeep(): Keep & { saved: SavedSignIn | null } {
+/** Sign-ins in memory (`saved`: the first, for a page with one account). */
+function memoryKeep(start: SavedSignIn[] = []): Keep & { all: SavedSignIn[]; readonly saved: SavedSignIn | null } {
   let key: CryptoKeyPair | null = null;
-  const k = {
-    saved: null as SavedSignIn | null,
-    get: async () => k.saved,
-    set: async (v: SavedSignIn | null) => void (k.saved = v),
+  const all = [...start];
+  return {
+    all,
+    get saved() {
+      return all[0] ?? null;
+    },
+    list: async () => [...all],
+    put: async (v) => {
+      const i = all.findIndex((x) => accountKey(x) === accountKey(v));
+      if (i >= 0) all[i] = v;
+      else all.push(v);
+    },
+    drop: async (session) => {
+      const i = all.findIndex((x) => x.session === session);
+      if (i >= 0) all.splice(i, 1);
+    },
     getKey: async () => key,
-    setKey: async (v: CryptoKeyPair | null) => void (key = v),
+    setKey: async (v) => void (key = v),
   };
-  return k;
 }
 
 /** The browser's trip: the page → the account server → the sign-in system → back to the page (the URL it lands on). */
@@ -66,8 +78,40 @@ test("signs in with a key nothing can read out; signed requests: me, the list wi
   await c2.signOut();
   assert.equal(keep.saved, null);
   assert.equal(await resumeSignIn({ keep }), null);
-  const stale = await resumeSignIn({ keep: { ...memoryKeep(), get: async () => ({ ...c2.saved, session: token }) } });
+  const stale = await resumeSignIn({ keep: memoryKeep([{ ...c2.saved, session: token }]) });
   await assert.rejects(stale!.computers(), (e: AccountError) => e.signedOut);
+});
+
+test("several accounts at once: each kept beside the others, one more asks who it is, signing out of one leaves the rest", async () => {
+  const h = await harness({ env: { ACCOUNT_WEB_REDIRECTS: RETURN } });
+  const keep = memoryKeep();
+  const a = await beginSignIn(h.url, RETURN);
+  assert.ok(!new URL(a.url).searchParams.has("prompt"));
+  const alice = await finishSignIn(await trip(h, a.url), a.pending, { keep, deviceName: "Safari on Mac" });
+  // one more account: the sign-in system asks who it is (prompt=login), whatever it remembers
+  h.idp.user = { sub: "u-bob", name: "Bob" };
+  const b = await beginSignIn(h.url, RETURN, Date.now(), { another: true });
+  assert.equal(new URL(b.url).searchParams.get("prompt"), "login");
+  const bob = await finishSignIn(await trip(h, b.url), b.pending, { keep, deviceName: "Safari on Mac" });
+  assert.notEqual(bob.account.id, alice.account.id);
+  assert.deepEqual((await resumeSignIns({ keep })).map((c) => c.account.name), ["Alice", "Bob"], "in the order they were signed in to");
+  // the same key in both accounts: one device in each
+  assert.equal(keep.all[0]!.key, keep.all[1]!.key);
+  // Alice again: in place of her earlier sign-in, not a third
+  h.idp.user = { sub: "u-alice", name: "Alice" };
+  const a2 = await beginSignIn(h.url, RETURN);
+  const alice2 = await finishSignIn(await trip(h, a2.url), a2.pending, { keep, deviceName: "Safari on Mac" });
+  assert.deepEqual(keep.all.map((x) => x.session), [alice2.saved.session, bob.saved.session]);
+  // signing out of Bob: only his sign-in goes
+  await bob.signOut();
+  assert.deepEqual((await resumeSignIns({ keep })).map((c) => c.account.name), ["Alice"]);
+  assert.equal((await resumeSignIn({ keep }))?.account.id, alice.account.id);
+  // a 401 forgets only that sign-in
+  const old = memoryKeep([{ ...alice2.saved, session: alice.saved.session }, bob.saved]);
+  await assert.rejects((await resumeSignIns({ keep: old }))[0]!.computers(), (e: AccountError) => e.signedOut);
+  assert.deepEqual(old.all.map((x) => x.account.name), ["Bob"]);
+  // one that ran out is not resumed
+  assert.deepEqual(await resumeSignIns({ keep: memoryKeep([{ ...alice2.saved, expiresAt: Date.now() - 1 }]) }), []);
 });
 
 test("a join code typed or pasted is looked up and approved with the key's proof; the computer then says yes", async () => {

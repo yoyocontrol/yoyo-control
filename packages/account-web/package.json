@@ -1,6 +1,6 @@
 {
   "name": "@yoyocontrol/account-web",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "A browser's side of an account server (@yoyocontrol/account-server): sign in, a session bound to a device key the page cannot read out, the account's computers, tickets into them",
   "type": "module",
   "license": "Apache-2.0",

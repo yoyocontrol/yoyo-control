@@ -26,6 +26,13 @@ const computers = await client?.computers();
 const ticket = await client?.ticket(computers![0]!.linkId);
 ```
 
+Several accounts at once (`docs/ACCOUNT-LIB.md`「一部设备登几个账号」): the keep is a list, one sign-in per account
+(`accountKey` = the account server + the account's id; signing in to the same account again replaces its entry).
+`resumeSignIns({ keep })` gives every live one, `resumeSignIn` the first (a page with one account). For one more account,
+`beginSignIn(server, returnUrl, Date.now(), { another: true })` sends `prompt=login`, so the sign-in system asks who it
+is. A 401 or `signOut()` forgets only that account's sign-in; the device key is one for all of them. `idbKeep` reads the
+one sign-in a page kept before 0.4.0 as the first of the list.
+
 Sign-in by QR code: the page shows a code another device of the account (signed in already) scans and approves; the
 session it then gets is bound to this browser's key all the same. A signed-in page approves others' codes too.
 

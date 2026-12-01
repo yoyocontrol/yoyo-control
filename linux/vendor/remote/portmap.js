@@ -1,5 +1,6 @@
 // The home router's port mapping for a listener of the caller's (@yoyocontrol/portmap: PCP, NAT-PMP, UPnP IGD), with
 // overrides for a listener behind another NAT (a container's published port).
+export { PortMapping, nodeNetwork } from "./portmap/index.js";
 /**
  * The mapper's network with the caller's overrides: the gateway, the internal client (the address the router forwards
  * to: a container's host), and a UPnP description URL added to the SSDP answers (a NAT in front drops the router's

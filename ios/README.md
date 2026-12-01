@@ -30,8 +30,8 @@ ios/App/testflight.sh                                              # Release 归
 | `YoyoClipboard` | 剪贴板的共享状态 `YoyoClipboardState`（每台电脑一个，跟着事件更新）、动作（`ClipboardActions`：粘到电脑 / 从电脑拷、提示与小红点）、剪贴板页 `YoyoClipboard.makePage(backend:computer:)` | Core |
 | `YoyoScreen` | 屏幕页 `YoyoScreen.makePage(backend:host:)`（`makePage(…keys:)` 给键栏的键；画面左下角的按钮切「触控板模式」：画面让给触控板、只取指针、键排在触控板下面，记在 `<namespace>TrackpadOnly`），以及拼它的三层（`YoyoScreenSession`、`YoyoScreenPictureView`、`YoyoTrackpadView` + `YoyoScreenKeyboard`，见下「自己拼屏幕页」）、预览行的模型 `YoyoScreenPreview`、进程内的流 `YoyoStreamSource`（演示用的电脑、UI 测试） | Core、Clipboard |
 | `YoyoConnect` | 不止一条路时的选路（见下「YoyoConnect」）：候选（`ConnectCandidate`：lan / direct / relay / tunnel，钉公钥 / 钉整张证书 / 系统校验）、happy-eyeballs 竞速（`ConnectRace`）、`YoyoConnector`（一个 `YoyoRouting`：网络变化重选、差路上每 30 s 再试、捷径失败立刻回落、401 换凭证、续期）、`ConnectWays`（后端按路取链接） | Core |
-| `YoyoDirect` | Yoyo Control 自己的 `YoyoBackend`：在 Link 上配对和连接、记录里缺绑定时问信令服务（`SignalLookup`）、Link 候选（`DirectConnect`，跑在 YoyoConnect 上）、`RemoteAccess` | Core、Connect、Screen、YoyoLinkClient |
-| `YoyoPro` | StoreKit 付费墙（`ProStore`、`ProPaywall`） | Core |
+| `YoyoDirect` | **产品层**（`../docs/ARCHITECTURE.md`「零件与产品」：别的 App 写自己的后端，不用它）。Yoyo Control 自己的 `YoyoBackend`：在 Link 上配对和连接、记录里缺绑定时问信令服务（`SignalLookup`）、Link 候选（`DirectConnect`，跑在 YoyoConnect 上）、`RemoteAccess` | Core、Connect、Screen、YoyoLinkClient |
+| `YoyoPro` | **产品层**：Yoyo Control 的 StoreKit 付费墙（`ProStore`、`ProPaywall`） | Core |
 | `YoyoTerminal` | 终端页 `YoyoTerminal.makePage(backend:)`（`docs/PROTOCOL.md`「终端」）：SwiftTerm 画终端、键盘上方的键、编辑框、会话菜单、断线自己连回去；屏幕页用 `YoyoScreen.makePage(backend:host:pages:)` 把它放进按钮里。编它要 Xcode 的 Metal Toolchain（SwiftTerm 的着色器） | Core、SwiftTerm 1.18 |
 | `YoyoLinkClient` | uu Link 的手机端（`../docs/LINK.md`「客户端：iOS」）：每个进程一个端点、钥匙串里的钥匙、拨一台电脑的绑定（先核对钉住的指纹）、会话作为 `YoyoScreenLink` 和 RPC 通道（`YoyoLinkConnection`）。只有根 `Package.swift` 找到 YoyoLink（本地 `scripts/link-apple.sh build` 或发布仓库）时才有；YoyoDirect 离不开它 | Core、Connect、YoyoLink |
 

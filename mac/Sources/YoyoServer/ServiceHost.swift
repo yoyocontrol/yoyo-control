@@ -26,8 +26,9 @@ public enum ServiceHost {
         public var watchInputElsewhere: Bool
         /// The environment variable that marks the re-launched, responsibility-disclaimed child.
         public var disclaimedEnvironmentKey: String
-        /// The link listener (docs/LINK.md, LinkOptions): nil = Yoyo Control's default (with `--remote`: port 47820 in
-        /// the remote home, relay1; without: none). `--no-link` turns it off either way (and with it remote access).
+        /// The link listener (docs/LINK.md, LinkOptions): nil = with `--remote`, `LinkOptions.fromEnvironment()` (port
+        /// 47820 in the remote home, the relays of `YOYO_LINK_RELAYS`, none without it); without `--remote`, none.
+        /// `--no-link` turns it off either way (and with it remote access).
         public var link: LinkOptions?
 
         public init(logName: String = "yoyo-control", appName: String? = nil, allowsRemote: Bool = false,

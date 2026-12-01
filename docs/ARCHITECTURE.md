@@ -61,6 +61,20 @@ yoyo-windows（windows/：同一个服务 linux/*.mjs，Windows 的辅助程序�
 - **uu 自己的 VPS**（`relay/`，`RELAY.md`）：relay1 上的 iroh-relay（Link 的中继、打洞、地址探测）、coturn（浏览器的 STUN / TURN）、
   信令服务 signal1（Mac 的房间：浏览器的 offer、TURN 凭据、Link 绑定）。
 
+## 零件与产品
+
+库分三层，每层只依赖下面的层；最上面是 Yoyo Control 自己的产品，只用这三层。别的使用方拿零件拼自己的 App：
+自己的后端（`YoyoBackend` / `ScreenBackend`）、自己的服务器地址、自己的界面。
+
+| 层 | 是什么 | 有哪些 |
+|---|---|---|
+| 传输 | 设备到电脑的路，和一台电脑被找到、被认出要的东西 | uu Link（`@yoyocontrol/link`、`@yoyocontrol/link-web`、`YoyoLink` / `YoyoLinkClient`）、`@yoyocontrol/portmap`、`@yoyocontrol/remote`（身份钥匙、本机地址、端口映射、信令客户端、标准配对：各有自己的入口 `/identity`、`/addresses`、`/portmap`、`/signal`、`/devices`） |
+| 能力（不带界面） | 屏幕、声音、输入、剪贴板、账号：说协议、管状态 | 服务端 `YoyoServer`（Mac）、`linux/`（Linux / Windows）；客户端 `@yoyocontrol/local`（本机程序调本机 API）、`@yoyocontrol/screen-web`、`YoyoCore`、`YoyoConnect`；账号 `@yoyocontrol/account`、`@yoyocontrol/account-server`、`@yoyocontrol/account-web`、`YoyoAccount` |
+| 界面（可选） | 现成的页：拿来就用，或只用下面两层自己画 | `@yoyocontrol/screen-ui`、`YoyoScreen`（也能按三层自己拼，`ios/README.md`「自己拼屏幕页」）、`YoyoClipboard`、`YoyoTerminal` |
+| Yoyo Control 自己的产品（不是零件） | 它自己的配对和连法、它的服务地址、付费 | `YoyoDirect`、`@yoyocontrol/direct-web`、`YoyoPro`、`ios/App`、`mac/Sources/YoyoApp`、`webapp/`、`relay/`、`web/` |
+
+零件里不带任何服务地址和产品配置（`CLAUDE.md`「开源与产品」）；产品层的东西别的使用方不用，它们也可以只为 Yoyo Control 改。
+
 ## 分发
 
 - Mac：`mac/release.sh` 出 Developer ID 签名、公证过的 App 和 DMG，Sparkle 的 appcast；`web/deploy.sh` 把它们和官网页面一起

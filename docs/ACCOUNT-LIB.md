@@ -168,11 +168,12 @@ App 和网页可以**同时登着几个账号**（自己的、测试用的、帮
    它的线上部署换镜像、重启还没做）
 3. **Yoyo Control 自己换过来**：`account.yoyocontrol.com`（relay1）跑 `account-server`（Apple 登录、Pro 订阅），Mac 的 `AccountMembership`、Linux / Windows
    用 `@yoyocontrol/account`，iOS 用 `YoyoAccount`；电脑由已配对的 iPhone 自动加入（加入钥匙）；「定向码」批准删了。库为此加了 Apple 原生登录、
-   App 的加入钥匙、电脑的 `info`、App Store 订阅、自己删账号（0.2.0）。和 nest 一样先不开设备锁（入场券就够），锁在第 4 步。旧的 signal1 账号
+   App 的加入钥匙、电脑的 `info`、App Store 订阅、自己删账号（0.2.0）。和第一个使用方一样先不开设备锁（入场券就够），锁在第 4 步。旧的 signal1 账号
    只有一个测试账号、没有电脑，没有迁移。（有，2026-11-23：公开仓库 `account-v0.2.0`、`account-server-v0.2.0`、`remote-v0.5.0`、`kit-v0.7.1`，Mac 1.3.0、`linux-v0.14.0` / `windows-v0.14.0`（预发布）、TestFlight 0.4.0）
 4. **设备锁**：链、背书、关锁密钥，账号服务器、电脑端、iOS、网页一起。（没做）
-5. **`account-web`**：网页的登录和清单。（有，2026-11-26：`packages/account-web` 0.1.0，以 nest 网页的 `transport/account.ts` 为底子，
+5. **`account-web`**：网页的登录和清单。（有，2026-11-26：`packages/account-web` 0.1.0，以第一个使用方网页的账号客户端为底子，
    命名空间做成参数、去掉产品的文案、清单多给电脑的 `info`、`me()`；账号服务器能把 Apple 当网页的 OIDC 提供方（客户端密钥现签）；
-   Yoyo Control 的网页用它登录（`webapp/`）、`@yoyocontrol/direct-web` 的 `admit` 凭入场券进电脑。nest 换用这个库还没做。）
+   Yoyo Control 的网页用它登录（`webapp/`）、`@yoyocontrol/direct-web` 的 `admit` 凭入场券进电脑。0.4.0 加了几个账号同时登。第一个使用方的网页换用了它，iPhone App 换用了
+   `YoyoAccount` 的 `AccountServerAPI.swift`（kit 0.7.9，以那个 App 的账号客户端为底子），那边不再有自己的账号代码。）
 
 每一步做完在这里改状态；发布 npm 包按 `scripts/git-dist.sh`，Swift 按 `kit-vX.Y.Z`。

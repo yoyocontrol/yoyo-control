@@ -25,6 +25,7 @@
 +docs/
 +scripts/check-private.mjs
 +scripts/git-dist.sh
++scripts/npm-publish.sh
 +scripts/link-apple.sh
 +scripts/link-node.sh
 +scripts/link-trace.py

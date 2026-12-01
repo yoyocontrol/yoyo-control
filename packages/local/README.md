@@ -56,11 +56,10 @@ with a `[yoyo]` prefix).
 
 ## Install
 
-Private for now: published as a git tag (`scripts/git-dist.sh local <version>` → branch `dist/local`, tag
-`local-v<version>`):
+From npm:
 
-```json
-"@yoyocontrol/local": "git+https://github.com/yoyocontrol/yoyo-control.git#local-v0.1.0"
+```sh
+npm install @yoyocontrol/local
 ```
 
 ## Develop

@@ -261,12 +261,10 @@ the page plays on the HTTP way, starts the probe again (same identity) and check
 
 ## Install
 
-Private for now: published as a git tag (`scripts/git-dist.sh screen-ui <version>` → branch `dist/screen-ui`, tag
-`screen-ui-v<version>`). Its dependency on `@yoyocontrol/screen-web` points at screen-web's tag in the dist; add
-`@yoyocontrol/link-web` yourself when a backend has a link way:
+From npm: It depends on `@yoyocontrol/screen-web`; add `@yoyocontrol/link-web` yourself when a backend has a link way.
 
-```json
-"@yoyocontrol/screen-ui": "git+https://github.com/yoyocontrol/yoyo-control.git#screen-ui-v0.1.0"
+```sh
+npm install @yoyocontrol/screen-ui
 ```
 
 ESM only, typed. Importing the package registers the two elements (its one side effect); `defineElements({ screen,

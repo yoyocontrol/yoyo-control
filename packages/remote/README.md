@@ -68,5 +68,6 @@ Mac's QR code uses.
 
 ```sh
 npm -w packages/remote test        # identity, signal (fake WebSocket), devices
-scripts/git-dist.sh remote 0.2.0   # publish (bump the version first); builds portmap and bundles it into dist/portmap
+scripts/git-dist.sh remote 0.6.0     # build, test and tag (bump the version first); bundles portmap into dist/portmap
+scripts/npm-publish.sh remote 0.6.0  # then publish that tag to npm
 ```

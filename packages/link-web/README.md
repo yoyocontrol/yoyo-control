@@ -136,11 +136,10 @@ The package also exports the file as `@yoyocontrol/link-web/uu_link_wasm_bg.wasm
 
 ## Install
 
-Private for now: published as a git tag (`scripts/git-dist.sh link-web <version>` → branch `dist/link-web`, tag
-`link-web-v<version>`; the `.wasm` is in the dist):
+From npm: The `.wasm` ships in the package (`dist/wasm/`).
 
-```json
-"@yoyocontrol/link-web": "git+https://github.com/yoyocontrol/yoyo-control.git#link-web-v0.1.1"
+```sh
+npm install @yoyocontrol/link-web
 ```
 
 `@yoyocontrol/screen-web` (≥ 0.3.0) is an optional peer: only `linkScreen`'s types need it.

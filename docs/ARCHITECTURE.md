@@ -83,9 +83,10 @@ yoyo-windows（windows/：同一个服务 linux/*.mjs，Windows 的辅助程序�
 - iOS：`ios/App/testflight.sh` 上传 TestFlight。
 - Linux：`linux/build.sh <版本>` 在 Docker 里为 arm64 / amd64（Debian 12 bookworm）编出辅助程序，打成平的 tar + `SHA256SUMS`，
   发成 GitHub Release `linux-v<版本>`（`linux/README.md`「发布」）。使用方按版本和 sha256 固定。
-- TypeScript 套件：私有期不进 npm registry。`scripts/git-dist.sh <包> <版本>` 构建、测试，把装包需要的文件（去掉 scripts /
-  devDependencies 的 `package.json`、`dist/`、README）提交到孤儿分支 `dist/<包>`，打 tag `<包>-v<版本>` 并推送；
-  使用方依赖 `git+https://github.com/yoyocontrol/yoyo-control.git#<包>-v<版本>`。发布过的版本不再移动，改了就升补丁版本。
+- TypeScript 套件：在 npmjs 的 `@yoyocontrol` 下公开发布（`npm install @yoyocontrol/<包>`）。一个版本只构建一次：
+  `scripts/git-dist.sh <包> <版本>` 构建、测试，把装包需要的文件（去掉 scripts / devDependencies 的 `package.json`、`dist/`、
+  README）提交到孤儿分支 `dist/<包>`，打 tag `<包>-v<版本>` 并推送；`scripts/npm-publish.sh <包> <版本>` 再把这个 tag 原样发到
+  npm（套件之间的依赖换成版本号，README 用仓库里现在的）。发布过的版本不再移动，改了就升补丁版本。
 
 ## 由来
 

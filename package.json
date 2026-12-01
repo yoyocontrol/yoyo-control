@@ -1,9 +1,14 @@
 {
   "name": "@yoyocontrol/account-web",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "A browser's side of an account server (@yoyocontrol/account-server): sign in, a session bound to a device key the page cannot read out, the account's computers, tickets into them",
   "type": "module",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yoyocontrol/yoyo-control.git",
+    "directory": "packages/account-web"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -17,5 +22,5 @@
     "README.md"
   ],
   "sideEffects": false,
-  "gitHead": "df0238ab5b2398066855664c931cb2979949d4cc"
+  "gitHead": "e092ed9365c6fb97414c4a0024358983d8e81e7c"
 }

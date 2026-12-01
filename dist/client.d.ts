@@ -45,7 +45,8 @@ export interface AccountComputer {
     joinedAt: number;
     updatedAt: number;
 }
-/** This browser's sign-in, as kept (IndexedDB in a browser: the private key is a non-extractable CryptoKey). */
+/** One of this browser's sign-ins, as kept (IndexedDB in a browser: the private key is a non-extractable CryptoKey). A
+ *  browser may be signed in to several accounts at once (docs/ACCOUNT-LIB.md「一部设备登几个账号」): one each. */
 export interface SavedSignIn {
     server: string;
     session: string;
@@ -60,10 +61,21 @@ export interface SavedSignIn {
     };
     key: CryptoKeyPair;
 }
-/** Where the sign-in is kept between visits (`idbKeep` in a browser; memory in tests). */
+/** Which account a sign-in is of: its account server and the account's id there. */
+export declare const accountKey: (s: {
+    server: string;
+    account: {
+        id: string;
+    };
+}) => string;
+/** Where the sign-ins are kept between visits (`idbKeep` in a browser; memory in tests). */
 export interface Keep {
-    get(): Promise<SavedSignIn | null>;
-    set(v: SavedSignIn | null): Promise<void>;
+    /** Every sign-in, in the order they were made. */
+    list(): Promise<SavedSignIn[]>;
+    /** Keeps `v`: in place of the same account's sign-in (`accountKey`), else after the others. */
+    put(v: SavedSignIn): Promise<void>;
+    /** Forgets the sign-in whose session is `session` (one the account was signed in to anew since stays). */
+    drop(session: string): Promise<void>;
     /** The device key kept across sign-ins (the same key signs in as the same device). */
     getKey(): Promise<CryptoKeyPair | null>;
     setKey(k: CryptoKeyPair | null): Promise<void>;
@@ -87,9 +99,12 @@ export interface ClientOptions {
 export declare function serverOrigin(raw: string): string;
 /**
  * Starts a sign-in: where to send the browser (the account server's `/v1/signin`), and what to keep until it comes
- * back (`finishSignIn`). `returnUrl`: the page's registered address (`ACCOUNT_WEB_REDIRECTS`), exactly.
+ * back (`finishSignIn`). `returnUrl`: the page's registered address (`ACCOUNT_WEB_REDIRECTS`), exactly. `another`: for
+ * an account other than the ones signed in (`prompt=login`: the sign-in system asks who it is, whatever it remembers).
  */
-export declare function beginSignIn(server: string, returnUrl: string, now?: number): Promise<{
+export declare function beginSignIn(server: string, returnUrl: string, now?: number, o?: {
+    another?: boolean;
+}): Promise<{
     url: string;
     pending: PendingSignIn;
 }>;
@@ -194,7 +209,12 @@ export interface SignInLookup {
     /** The account it would sign in to (this browser's). */
     account: string;
 }
-/** The signed-in account (null: not signed in, or the sign-in ran out). */
+/** The signed-in accounts, in the order they were signed in to (none: not signed in, or every sign-in ran out). */
+export declare function resumeSignIns(o: ClientOptions & {
+    keep: Keep;
+    now?: number;
+}): Promise<AccountClient[]>;
+/** The first signed-in account, for a page with one (null: not signed in, or the sign-in ran out). */
 export declare function resumeSignIn(o: ClientOptions & {
     keep: Keep;
     now?: number;
@@ -253,6 +273,8 @@ export declare class AccountClient {
         id: string;
         name: string;
     };
+    /** Which account this is of the ones signed in here (`accountKey`). */
+    get key(): string;
     get device(): {
         id: string;
         name: string;
@@ -279,11 +301,13 @@ export declare class AccountClient {
     declineSignIn(code: string): Promise<void>;
     /** A ticket into the computer of `linkId` (for a Link `hello`'s `Ticket <ticket>`). One use, two minutes. */
     ticket(linkId: string): Promise<string>;
-    /** Signs out: the session ends and the account's computers stop taking this browser. The key stays. */
+    /** Signs out of this account: its session ends and its computers stop taking this browser. The key and the other
+     *  accounts' sign-ins stay. */
     signOut(): Promise<void>;
 }
-/** The kept sign-in in IndexedDB (`name`, default `yoyo-account`): structured clone keeps the CryptoKey as it is, still
- *  not extractable. */
+/** The kept sign-ins in IndexedDB (`name`, default `yoyo-account`; under `signins`, and the one sign-in a page before
+ *  0.4.0 kept under `signin` reads as the first): structured clone keeps the CryptoKeys as they are, still not
+ *  extractable. */
 export declare function idbKeep(name?: string): Keep;
 /** A sign-in on its way, kept in this tab's sessionStorage under `name` (default `yoyo-account-signin`). */
 export declare function pendingKeep(name?: string): {

@@ -35,6 +35,8 @@ export class WebWire {
         return `${this.hostedProof}\n${server}\n${method}\n${pathQ}\n${ts}\n${bodyHash}`;
     }
 }
+/** Which account a sign-in is of: its account server and the account's id there. */
+export const accountKey = (s) => `${s.server}|${s.account.id}`;
 const b64url = (b) => {
     const bytes = b instanceof Uint8Array ? b : new Uint8Array(b);
     let s = "";
@@ -56,14 +58,17 @@ const CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ";
 const PENDING_MAX_MS = 10 * 60_000;
 /**
  * Starts a sign-in: where to send the browser (the account server's `/v1/signin`), and what to keep until it comes
- * back (`finishSignIn`). `returnUrl`: the page's registered address (`ACCOUNT_WEB_REDIRECTS`), exactly.
+ * back (`finishSignIn`). `returnUrl`: the page's registered address (`ACCOUNT_WEB_REDIRECTS`), exactly. `another`: for
+ * an account other than the ones signed in (`prompt=login`: the sign-in system asks who it is, whatever it remembers).
  */
-export async function beginSignIn(server, returnUrl, now = Date.now()) {
+export async function beginSignIn(server, returnUrl, now = Date.now(), o = {}) {
     const origin = serverOrigin(server);
     const verifier = randomB64(32);
     const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
     const state = randomB64(24);
     const q = new URLSearchParams({ redirect_uri: returnUrl, code_challenge: challenge, code_challenge_method: "S256", state });
+    if (o.another)
+        q.set("prompt", "login");
     return { url: `${origin}/v1/signin?${q}`, pending: { server: origin, returnUrl, state, verifier, at: now } };
 }
 /** Why a sign-in did not finish (`code`: the account server's error, or `state` / `expired` / `no_code` / `unbound`). */
@@ -118,7 +123,7 @@ export async function finishSignIn(returnedUrl, pending, o) {
         throw new SignInError("unbound", "this account server does not bind a web page's session to its key");
     await o.keep.setKey(key);
     const saved = { server: pending.server, session: b.session, expiresAt: b.expiresAt ?? 0, account: b.account, device: b.device, key };
-    await o.keep.set(saved);
+    await o.keep.put(saved);
     return new AccountClient(saved, o.keep, { ...o, fetch: f });
 }
 /** A new session from an account server's own sign-in (`path`: email and password's), bound to this browser's
@@ -142,7 +147,7 @@ async function keyBoundSession(server, path, body, o) {
         throw new SignInError("unbound", "this account server does not bind a web page's session to its key");
     await o.keep.setKey(key);
     const saved = { server: origin, session: b.session, expiresAt: b.expiresAt ?? 0, account: b.account, device: b.device, key };
-    await o.keep.set(saved);
+    await o.keep.put(saved);
     return new AccountClient(saved, o.keep, { ...o, fetch: f });
 }
 /** A request of email and password's that answers no session (`{ sent: true }`). */
@@ -236,7 +241,7 @@ export async function beginQrSignIn(server, o) {
                         throw new SignInError("unbound", "this account server does not bind the session to this browser's key");
                     await o.keep.setKey(key);
                     const saved = { server: origin, session: j.session, expiresAt: j.expiresAt ?? 0, account: j.account, device: j.device, key };
-                    await o.keep.set(saved);
+                    await o.keep.put(saved);
                     return new AccountClient(saved, o.keep, { ...o, fetch: f });
                 }
                 if (j.error === "authorization_pending")
@@ -275,12 +280,14 @@ export function signInCode(raw) {
     const c = (hash >= 0 ? t.slice(hash + 1) : t).toUpperCase().replace(/[^A-Z]/g, "");
     return c.length === 8 && [...c].every((ch) => CODE_ALPHABET.includes(ch)) ? c : "";
 }
-/** The signed-in account (null: not signed in, or the sign-in ran out). */
+/** The signed-in accounts, in the order they were signed in to (none: not signed in, or every sign-in ran out). */
+export async function resumeSignIns(o) {
+    const now = o.now ?? Date.now();
+    return (await o.keep.list()).filter((s) => s.expiresAt > now).map((s) => new AccountClient(s, o.keep, o));
+}
+/** The first signed-in account, for a page with one (null: not signed in, or the sign-in ran out). */
 export async function resumeSignIn(o) {
-    const s = await o.keep.get();
-    if (!s || s.expiresAt <= (o.now ?? Date.now()))
-        return null;
-    return new AccountClient(s, o.keep, o);
+    return (await resumeSignIns(o))[0] ?? null;
 }
 /** How far this browser's clock may be from the server's before the proof's time is set by the server's (s). */
 const SKEW_S = 60;
@@ -326,6 +333,10 @@ export class AccountClient {
     get account() {
         return this.saved.account;
     }
+    /** Which account this is of the ones signed in here (`accountKey`). */
+    get key() {
+        return accountKey(this.saved);
+    }
     get device() {
         return this.saved.device;
     }
@@ -360,8 +371,9 @@ export class AccountClient {
                     continue;
                 }
             }
-            if (res.status === 401 && (await this.keep.get())?.session === this.saved.session)
-                await this.keep.set(null);
+            // (only this sign-in is over: the other accounts' stay)
+            if (res.status === 401)
+                await this.keep.drop(this.saved.session);
             throw new AccountError(res.status, j.error ?? res.statusText);
         }
     }
@@ -443,19 +455,20 @@ export class AccountClient {
             throw new AccountError(502, "no ticket");
         return b.ticket;
     }
-    /** Signs out: the session ends and the account's computers stop taking this browser. The key stays. */
+    /** Signs out of this account: its session ends and its computers stop taking this browser. The key and the other
+     *  accounts' sign-ins stay. */
     async signOut() {
         try {
             await this.request("POST", "/v1/signout", {});
         }
         finally {
-            if ((await this.keep.get())?.session === this.saved.session)
-                await this.keep.set(null);
+            await this.keep.drop(this.saved.session);
         }
     }
 }
-/** The kept sign-in in IndexedDB (`name`, default `yoyo-account`): structured clone keeps the CryptoKey as it is, still
- *  not extractable. */
+/** The kept sign-ins in IndexedDB (`name`, default `yoyo-account`; under `signins`, and the one sign-in a page before
+ *  0.4.0 kept under `signin` reads as the first): structured clone keeps the CryptoKeys as they are, still not
+ *  extractable. */
 export function idbKeep(name = "yoyo-account") {
     const open = () => new Promise((resolve, reject) => {
         const r = indexedDB.open(name, 1);
@@ -478,9 +491,33 @@ export function idbKeep(name = "yoyo-account") {
     };
     const get = (k) => op("readonly", (s) => s.get(k)).then((v) => v ?? null);
     const put = (k, v) => op("readwrite", (s) => (v === null ? s.delete(k) : s.put(v, k))).then(() => { });
+    const list = async () => {
+        const all = await get("signins");
+        if (all)
+            return all;
+        const one = await get("signin");
+        return one ? [one] : [];
+    };
+    const write = async (all) => {
+        await put("signins", all.length ? all : null);
+        await put("signin", null);
+    };
     return {
-        get: () => get("signin"),
-        set: (v) => put("signin", v),
+        list,
+        put: async (v) => {
+            const all = await list();
+            const i = all.findIndex((x) => accountKey(x) === accountKey(v));
+            if (i >= 0)
+                all[i] = v;
+            else
+                all.push(v);
+            await write(all);
+        },
+        drop: async (session) => {
+            const all = await list();
+            if (all.some((x) => x.session === session))
+                await write(all.filter((x) => x.session !== session));
+        },
         getKey: () => get("key"),
         setKey: (k) => put("key", k),
     };

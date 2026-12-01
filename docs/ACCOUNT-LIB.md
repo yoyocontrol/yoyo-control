@@ -44,8 +44,8 @@ App 和网页可以**同时登着几个账号**（自己的、测试用的、帮
 - 加入码带着服务器时只给那台服务器上的账号；登着几个时由使用方的界面问加到哪个。「我的设备」、移除电脑都按电脑所属的账号做。
 - 设备锁开着时，锁钥匙也是每个账号各一把，在各自的链里。
 
-（第一个使用方的 App 和网页这样做；`account-web` 0.4.0 有登录的列表、`prompt=login` 和按账号忘掉，列电脑和对账仍在使用方那边；
-`YoyoAccount` 还没有。）
+（第一个使用方的 App 和网页这样做；`account-web` 0.4.0 有登录的列表、`prompt=login` 和按账号忘掉；`YoyoAccount` 有
+`AccountSessionStore`（登录的列表、设备钥匙）、`AccountSignInRequest` 的 `prompt`；列电脑和对账仍在使用方那边。）
 
 ## 组成
 
@@ -54,7 +54,7 @@ App 和网页可以**同时登着几个账号**（自己的、测试用的、帮
 | `@yoyocontrol/account-server`（`packages/account-server`） | 运营者的服务器 | 账号服务器本身：登录、目录、入场券、撤销名单、设备锁的链、服务、订阅、管理命令 |
 | `@yoyocontrol/account`（`packages/account`） | 电脑（Node：Linux、Windows 服务端，及任何 Node 写的服务）；借出服务的那一端 | 电脑这一半（`AccountMember`）：加入 / 退出、钉主人、验入场券和背书、跟撤销名单、取服务；服务验服务票（`ServiceKeys`） |
 | `YoyoServer` 里的 `AccountMembership` | 电脑（Mac） | 同上，Swift，同一份成员文件，含加入码（`startJoin` / `confirmJoin` / `cancelJoin`）；还没有：服务 |
-| YoyoKit 的 `YoyoAccount` | iPhone / iPad | `AccountClient`：通过 Apple 登录、邮箱、电脑清单、入场券、加入钥匙、订阅、设备、退出、删除、同意扫码登录和加入码（还没有：锁钥匙和批准） |
+| YoyoKit 的 `YoyoAccount` | iPhone / iPad | `AccountClient`（会话由 kit 存）：通过 Apple 登录、邮箱、电脑清单、入场券、加入钥匙、订阅、设备、退出、删除、同意扫码登录和加入码；给自己存登录的 App：`AccountServerClient` + `AccountSignInRequest`（经运营者的登录系统：授权码 + PKCE）+ `AccountSessionStore`（几个账号、设备钥匙）（`AccountServerAPI.swift`）。还没有：锁钥匙和批准 |
 | `@yoyocontrol/account-web`（`packages/account-web`） | 浏览器 | 网页的登录（会话绑在不可导出的设备钥匙上，每个请求签名；含扫码登录）、清单、入场券、同意别的端的码 |
 
 电脑这一半给服务端的只是一个判断：「这个 hello 带的入场券（和背书）放不放行，放行的是账号里的哪部设备」，以及撤销名单变了时「哪些令牌作废」。

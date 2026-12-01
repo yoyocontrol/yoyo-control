@@ -192,7 +192,13 @@ Link 会话的路径：对端地址是私有 / 链路本地 / ULA 算局域网�
 `../docs/ACCOUNT.md`。kit 的 `YoyoAccount`（`AccountClient`，不依赖别的 kit）：一台设备对一个账号服务器（`@yoyocontrol/account-server`）要做的事——
 通过 Apple 登录（`signIn(apple:nonce:deviceName:)`，`appleNonce()` 给请求的 nonce）、`me()`（账号、`entitlements`）、`computers()`（`info` 原样）、
 `ticket(computer:)`、`joinKey()`、`devices()` / `removeDevice`、`removeComputer`、`reportAppStore(transaction:)`、`signOut()`、`deleteAccount(authorizationCode:)`；
-会话存钥匙串（服务名由 App 给，只在本机）。YoyoDirect 为它加了 `YoyoClient.admit(_:ticket:deviceId:deviceName:)`（`hello.credential = "Ticket …"`，
+会话存钥匙串（服务名由 App 给，只在本机）。
+
+自己存登录的 App 用 `AccountServerAPI.swift`：`AccountSignInRequest`（`/v1/signin` → 运营者的登录系统 → App 自己的返回地址，授权码 + PKCE，
+`prompt: "login"` = 再登一个账号）、`AccountServerClient`（一个地址、一个会话：`token(code:verifier:redirect:deviceName:key:)`、`computers()`、
+`ticket(for:)`、`devices()`、`lookup` / `approve` 加入码，宽松解码，错误是 `AccountServerError`：`signedOut`、`rateLimited(retryAfter:)`…，
+给人看的话由 App 说）、`AccountJoinCode`、`AccountSessionStore`（几个账号的登录，`{v:2, sessions}` 存在 App 给的 `AccountSecretStore` 里，
+和设备的 Ed25519 钥匙：同一把钥匙再登录还是同一部设备）。YoyoDirect 为它加了 `YoyoClient.admit(_:ticket:deviceId:deviceName:)`（`hello.credential = "Ticket …"`，
 回来的记录和配对的一样）和 `YoyoInvite(accountComputer:name:relays:direct:info:)`（Mac / Linux 发布的 `info` → 能拨号的邀请）。
 
 App（`AccountStore.swift`、`AccountView.swift`）：工具栏左边的人像按钮 → 通过 Apple 登录（`com.apple.developer.applesignin`，`project.yml` 的

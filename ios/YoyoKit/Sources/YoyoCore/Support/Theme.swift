@@ -90,7 +90,17 @@ package enum Motion {
     @MainActor
     package static func animate(_ response: TimeInterval = tapResponse, _ changes: @escaping () -> Void,
                                 completion: ((Bool) -> Void)? = nil) {
-        UIView.animate(springDuration: response, bounce: 0, initialSpringVelocity: 0, delay: 0,
-                       options: [.allowUserInteraction, .beginFromCurrentState], animations: changes, completion: completion)
+        if #available(iOS 17.0, *) {
+            UIView.animate(springDuration: response, bounce: 0, initialSpringVelocity: 0, delay: 0,
+                           options: [.allowUserInteraction, .beginFromCurrentState], animations: changes, completion: completion)
+        } else {
+            // (before the system took a spring by its feel: the same critically damped spring, by its stiffness)
+            let omega = 2 * CGFloat.pi / CGFloat(max(response, 0.01))
+            let spring = UISpringTimingParameters(mass: 1, stiffness: omega * omega, damping: 2 * omega, initialVelocity: .zero)
+            let animator = UIViewPropertyAnimator(duration: 0, timingParameters: spring)
+            animator.addAnimations(changes)
+            if let completion { animator.addCompletion { completion($0 == .end) } }
+            animator.startAnimation()
+        }
     }
 }

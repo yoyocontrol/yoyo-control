@@ -16,6 +16,7 @@ import simd
 /// edge it doesn't move aside: it runs into the edge like a drop of water touching the side of a glass (`merge`):
 /// the part past the edge is cut off, its rim curves out to meet the edge in a smooth fillet instead of crossing it,
 /// and as it comes close it reaches out and joins the edge before it touches.
+@available(iOS 26.0, *)
 enum ScreenDrop {
     /// Its radius is this much of the loupe's diameter.
     static let sizeScale: CGFloat = 1
@@ -140,6 +141,7 @@ enum ScreenDrop {
 }
 
 /// The drop's shape and place right now (canvas points), as the shader draws it.
+@available(iOS 26.0, *)
 struct ScreenDropShape: Equatable, Sendable {
     /// Its middle: the pointer, what it magnifies around.
     var center: CGPoint
@@ -201,6 +203,7 @@ struct ScreenDropShape: Equatable, Sendable {
 
 /// The springs behind the drop: its place (`ScreenLoupe.follow`), how far it has swelled (`appear` / `disappear`),
 /// its stretch (`ScreenDrop.deform`, from the place's velocity) and its tail (`ScreenDrop.tail`).
+@available(iOS 26.0, *)
 struct ScreenDropMotion: Equatable, Sendable {
     var x = ScreenSpring(0)
     var y = ScreenSpring(0)
@@ -293,6 +296,7 @@ struct ScreenDropMotion: Equatable, Sendable {
 #if DEBUG
 /// `-YoyoLoupePath YES`: a fixed course for the pointer (normalized) so the drop's motion can be filmed in the
 /// simulator without touches: a slow drift, flings that stop dead, a circle, a lift and a new touch, a small jerk.
+@available(iOS 26.0, *)
 enum ScreenDropCourse {
     static let duration = 10.0
 

@@ -13,6 +13,7 @@ import YoyoCore
 /// report (`attach`; one whose ack fails is not sent again).
 /// A 404 (no such stream: it is gone) stops acking; other failures are ignored (the next
 /// picture's receipt sends again). Thread-safe; the transport is called outside the lock.
+@available(iOS 26.0, *)
 final class ScreenAckSender: Sendable {
     enum Outcome: Sendable, Equatable {
         case ok
@@ -114,6 +115,7 @@ final class ScreenAckSender: Sendable {
 }
 
 /// The stream an ack transport sends on, until emptied (the stream holds the acks: emptying it breaks the cycle).
+@available(iOS 26.0, *)
 final class ScreenStreamBox: Sendable {
     private let value = Mutex<(any ScreenStreamConnection)?>(nil)
     init() {}
@@ -131,6 +133,7 @@ final class ScreenStreamBox: Sendable {
 /// (bytes); the server's grade from the ack answers (`netQuality`) is the stats line's third line, and its round trip
 /// the touch budget's source (`freshRttMin`). While a sound stream is open the report also carries the sound's
 /// (`setAudioReport`: `ScreenAudioReport`, asked for only when a report goes).
+@available(iOS 26.0, *)
 final class ScreenStreamStats: Sendable {
     struct Snapshot: Sendable, Equatable {
         var codec: String

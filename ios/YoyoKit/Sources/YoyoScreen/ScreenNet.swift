@@ -8,6 +8,7 @@ import YoyoCore
 /// the route the stream uses, the network path, `POST /input` round trips of the last `window` seconds on that
 /// route (cleared when it changes), input and ack requests that failed on the way in the same window, and the stream's
 /// bytes over the playout report's window (`rxWindow`). Pure (`ScreenStreamStats` holds one under its lock).
+@available(iOS 26.0, *)
 struct ScreenNetSampler {
     /// What the network path says (`ScreenNetPath.from`).
     struct Path: Sendable, Equatable {
@@ -134,6 +135,7 @@ struct ScreenNetSampler {
 
 /// The network path for `ScreenNetSampler.Path`: the interface it uses (wired, Wi-Fi, cellular, else other; nil when
 /// there is no path), its flags, and on cellular the radio of the data service.
+@available(iOS 26.0, *)
 enum ScreenNetPath {
     static func from(_ path: NWPath, radio: @autoclosure () -> ScreenNetReport.Radio?) -> ScreenNetSampler.Path {
         guard path.status == .satisfied else { return .init() }

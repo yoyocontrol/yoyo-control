@@ -13,6 +13,7 @@ import YoyoCore
 /// - Paste sends the iPhone's clipboard (bracketed when the program asks for it); the pencil opens the composer (a
 ///   whole command or message in a native text field: dictation, the Chinese keyboard, autocorrect off).
 @MainActor
+@available(iOS 26.0, *)
 final class TerminalKeyBar: UIInputView {
     enum Key: Sendable {
         case bytes([UInt8])
@@ -227,6 +228,7 @@ final class TerminalKeyBar: UIInputView {
     }
 }
 
+@available(iOS 26.0, *)
 extension TerminalKeyBar: UIInputViewAudioFeedback {
     var enableInputClicksWhenVisible: Bool { true }
 }

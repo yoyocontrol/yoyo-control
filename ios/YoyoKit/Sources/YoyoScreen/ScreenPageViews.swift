@@ -3,6 +3,7 @@ import YoyoClipboard
 import YoyoCore
 
 /// "Agent is using the screen" / "You have control" / "View only", as a small glass capsule over the picture.
+@available(iOS 26.0, *)
 final class ScreenBadgeView: UIView {
     private let glass = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
     private let icon = UIImageView()
@@ -54,6 +55,7 @@ final class ScreenBadgeView: UIView {
 
 /// Over the dimmed still while the picture is on its way back (a spinner, "Reconnecting…", why), or when the display
 /// can't be shown (why, and Retry).
+@available(iOS 26.0, *)
 final class ScreenConnectionOverlay: UIView {
     var onRetry: (() -> Void)?
     private let glass = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
@@ -119,6 +121,7 @@ final class ScreenConnectionOverlay: UIView {
 }
 
 /// A glass note over the picture's bottom edge with a button (the missing Accessibility permission).
+@available(iOS 26.0, *)
 final class ScreenNoteView: UIView {
     var onRequest: (() -> Void)?
     private let glass = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
@@ -167,6 +170,7 @@ final class ScreenNoteView: UIView {
 
 /// The Screen page's navigation controller: the page decides about the system's edge swipes, the Home indicator and
 /// the status bar (it is a trackpad edge to edge).
+@available(iOS 26.0, *)
 final class ScreenNavigationController: UINavigationController {
     override var childForScreenEdgesDeferringSystemGestures: UIViewController? { topViewController }
     override var childForHomeIndicatorAutoHidden: UIViewController? { topViewController }
@@ -179,6 +183,7 @@ final class ScreenNavigationController: UINavigationController {
 
 /// A round Liquid Glass button of the Screen page (a capsule with its title, when it shows one). `isOn` = a toggle that
 /// is on: prominent, tinted.
+@available(iOS 26.0, *)
 final class ScreenGlassButton: UIButton {
     var symbol: String { didSet { if symbol != oldValue { update() } } }
     /// The title, shown when `showsTitle`.
@@ -247,6 +252,7 @@ final class ScreenGlassButton: UIButton {
 /// A hint over the picture, glass like the controller badge but tappable ("iPhone clipboard: text — Paste on Mac"):
 /// slides in from the top (fades with Reduce Motion), goes after a while or when told. One at a time: `show` replaces
 /// what it says.
+@available(iOS 26.0, *)
 final class ScreenHintPill: UIControl {
     private let glass = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
     private let icon = UIImageView()
@@ -342,6 +348,7 @@ final class ScreenHintPill: UIControl {
 
 /// Another page of the same computer, reached from the Screen page (`YoyoScreen.makePage(backend:host:pages:)`): its
 /// terminal (`YoyoTerminal.makePage`), its files. A button in the page's row, `symbol` drawn, `title` said.
+@available(iOS 26.0, *)
 public struct YoyoScreenPage {
     public var symbol: String
     public var title: String
@@ -358,6 +365,7 @@ public struct YoyoScreenPage {
 
 /// The Screen page's keys in trackpad mode (`YoyoScreenKey`), under the trackpad: one row of glass keys, scrolling
 /// sideways when they don't fit. A key is an input like the key bar's.
+@available(iOS 26.0, *)
 final class ScreenKeyRow: UIView {
     static let height: CGFloat = 44
     var onKey: ((YoyoScreenKey) -> Void)?

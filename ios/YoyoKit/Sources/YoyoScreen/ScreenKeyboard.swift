@@ -7,6 +7,7 @@ import YoyoCore
 /// committed text is passed on, then the view empties again. Backspace with nothing here (and nothing being composed)
 /// is passed on as a delete; return comes as "\n". No autocorrection, capitalization or smart punctuation, which would
 /// type things the user didn't.
+@available(iOS 26.0, *)
 final class ScreenKeyInputView: UITextView, UITextViewDelegate {
     var onText: ((String) -> Void)?
     var onDelete: (() -> Void)?
@@ -74,6 +75,7 @@ final class ScreenKeyInputView: UITextView, UITextViewDelegate {
 /// The remote-desktop clipboard moves of the key bar and the clipboard menu (PROTOCOL.md「剪贴板」). Two verbs
 /// everywhere: Paste on Mac (what the iPhone has → the Mac) and Copy from Mac (the Mac → the iPhone); on a user's
 /// Linux desktop, Paste on Computer and Copy from Computer.
+@available(iOS 26.0, *)
 enum ScreenClipboardKey: String, Sendable, Equatable, CaseIterable {
     /// The phone's clipboard onto the Mac's, then ⌘V.
     case pasteOnMac
@@ -99,6 +101,7 @@ enum ScreenClipboardKey: String, Sendable, Equatable, CaseIterable {
 /// the keys a phone keyboard lacks (the host's, `YoyoScreenKeyboard.keys`; by default Esc, Tab, arrows), the clipboard
 /// moves (Paste on Mac — a long press offers Photos… / Files… —, Copy from Mac; with their names, hidden on a server
 /// without the clipboard), then a button that hides the keyboard.
+@available(iOS 26.0, *)
 final class ScreenKeyBar: UIInputView {
     var onModifier: ((ScreenModifier) -> Void)?
     /// One of the keys (`setKeys`).
@@ -279,6 +282,7 @@ final class ScreenKeyBar: UIInputView {
     }
 }
 
+@available(iOS 26.0, *)
 extension ScreenKeyBar: UIInputViewAudioFeedback {
     var enableInputClicksWhenVisible: Bool { true }
 }

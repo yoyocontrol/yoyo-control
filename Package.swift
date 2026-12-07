@@ -25,6 +25,10 @@ let linkFFI: Target.Dependency? = linkLocal || linkRelease != nil ? "YoyoLinkFFI
 /// `canImport(YoyoLinkClient)`).
 let linkClient: [Target.Dependency] = linkFFI == nil ? [] : ["YoyoLinkClient"]
 
+// The kit's own tests exercise the pages too, so they build the whole package for the pages' system: the test command
+// sets `YOYO_KIT_TESTS=1` (ios/README.md). Anything else, an app that uses the package included, gets iOS 15.
+let iosMinimum: SupportedPlatform = ProcessInfo.processInfo.environment["YOYO_KIT_TESTS"] == nil ? .iOS(.v15) : .iOS("26.0")
+
 // (split up: one big expression is too much for the type checker)
 let baseProducts: [Product] = [
         /// The contract: the wire models, `YoyoBackend` (what the page asks of a computer), `YoyoHost` (what the app
@@ -112,7 +116,11 @@ let linkTargets: [Target] = (linkFFI.map { ffi in
 let package = Package(
     name: "YoyoKit",
     defaultLocalization: "en",
-    platforms: [.iOS("26.0"), .macOS(.v14)],  // `.v26` needs tools 6.2; macOS: YoyoServer only (the kits are iOS'),
+    // iOS 15: the kits an app needs to reach a computer and sign in (YoyoCore, YoyoConnect, YoyoLink, YoyoLinkClient,
+    // YoyoAccount) run there. The pages (YoyoScreen, YoyoClipboard, YoyoTerminal, YoyoDirect, YoyoPro) are built on
+    // Liquid Glass and iOS 18's Synchronization: every declaration of theirs is `@available(iOS 26.0, *)`, so an app
+    // with a lower minimum links them and offers them from iOS 26 on. macOS: YoyoServer only (the kits are iOS').
+    platforms: [iosMinimum, .macOS(.v14)],
     products: baseProducts + proProducts + linkProducts,
     // the Terminal page's terminal emulator (MIT); 1.18: no build plugins
     dependencies: [.package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.18.0")],

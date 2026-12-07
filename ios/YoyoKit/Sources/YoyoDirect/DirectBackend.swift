@@ -19,6 +19,7 @@ import YoyoTerminal
 /// - `/events` lines (read by `DirectEvents` while the page shows, streamed over RPC) → `YoyoEvent`s for every
 ///   subscriber of `events()`.
 /// - Control is the session's `control.take` / `control.release`.
+@available(iOS 26.0, *)
 struct DirectBackend: YoyoBackend {
     let token: String
     let serverId: String
@@ -291,6 +292,7 @@ struct DirectBackend: YoyoBackend {
 
 /// The Mac's `/events` (NDJSON), read while the page shows, handed to the backend's subscribers (`YoyoEventHub`).
 /// Reconnects 1 s → 10 s after an end; a 401 goes to `unauthorized` and stops.
+@available(iOS 26.0, *)
 final class DirectEvents: @unchecked Sendable {
     private let backend: DirectBackend
     private var task: Task<Void, Never>?
@@ -349,6 +351,7 @@ final class DirectEvents: @unchecked Sendable {
 }
 
 /// What the app presents for a Mac: the kit's page, plus the Mac's event reader for as long as it shows.
+@available(iOS 26.0, *)
 final class DirectScreenContainer: UIViewController {
     private let page: UIViewController
     private let events: DirectEvents
@@ -395,11 +398,13 @@ final class DirectScreenContainer: UIViewController {
 
 /// The page shown for a Mac, for the 401 handler (one at a time).
 @MainActor
+@available(iOS 26.0, *)
 private final class ShownPage {
     weak var container: DirectScreenContainer?
     var fired = false
 }
 
+@available(iOS 26.0, *)
 extension YoyoClient {
     /// Reaches `mac` over its link, and makes the page that shows and controls it (present it full screen). `mac` comes
     /// back as it said it is now (its binding, its platform: save it). `unpaired`: the Mac stopped knowing this phone

@@ -6,6 +6,7 @@ import YoyoCore
 /// sleeping display is left asleep (a frame would wake it). The app draws the row from `state`, `image` and `computer`;
 /// one per list, shared by the levels that show the row.
 @MainActor
+@available(iOS 26.0, *)
 public final class YoyoScreenPreview {
     public enum State: Equatable, Sendable {
         /// Not answered yet (or only failures so far).

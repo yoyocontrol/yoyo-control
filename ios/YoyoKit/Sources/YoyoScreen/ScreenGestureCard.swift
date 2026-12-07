@@ -7,6 +7,7 @@ import YoyoCore
 /// «Got it». A sheet sized to its content (scrolling when it is taller than the screen); opens by itself the first time
 /// the page takes control, and from the «?» button any time. Without the clipboard (an older server, a desktop whose
 /// helper has none) the clipboard part is left out; on a user's desktop its verbs name "the computer".
+@available(iOS 26.0, *)
 final class ScreenGestureCardController: UIViewController {
     private let stack = UIStackView()
     private let scroll = UIScrollView()
@@ -144,6 +145,7 @@ final class ScreenGestureCardController: UIViewController {
     }
 }
 
+@available(iOS 26.0, *)
 private extension UIFont {
     func withTraits(_ traits: UIFontDescriptor.SymbolicTraits) -> UIFont {
         guard let d = fontDescriptor.withSymbolicTraits(traits) else { return self }

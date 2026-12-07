@@ -6,6 +6,7 @@ import YoyoCore
 /// key-by-key input doesn't. "Send" types it and Return; "Insert" types it only. More than one line goes as a
 /// bracketed paste when the program asked for it (shells and coding agents then take it as one piece).
 @MainActor
+@available(iOS 26.0, *)
 final class TerminalComposer: UIViewController, UITextViewDelegate {
     private let text = UITextView()
     /// The text and whether Return follows.

@@ -736,7 +736,7 @@ cd mac && YOYO_LINK_SERVE=$TMPDIR/serve.json YOYO_LINK_TEST_SERVER=127.0.0.1:479
   [YOYO_LINK_SERVE_DIRECT='[::1]:47952'] swift test --filter LinkServeTests &
 [link/target/release/uu-link-netem --listen '[::1]:47952' --to 127.0.0.1:47942 --profile 5g &]
 TEST_RUNNER_YOYO_LINK_SMOKE=$TMPDIR/serve.json TEST_RUNNER_YOYO_LINK_SMOKE_SECONDS=20 [TEST_RUNNER_YOYO_LINK_BIND=::1] \
-  xcodebuild test -scheme YoyoKit-Package -destination "id=<模拟器>" -collect-test-diagnostics never \
+  YOYO_KIT_TESTS=1 xcodebuild test -scheme YoyoKit-Package -destination "id=<模拟器>" -collect-test-diagnostics never \
   -only-testing:YoyoKitTests/LinkSmokeTests
 ```
 

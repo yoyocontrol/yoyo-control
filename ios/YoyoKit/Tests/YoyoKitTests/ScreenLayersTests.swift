@@ -329,8 +329,8 @@ struct ScreenLayersTests {
         static let route = YoyoRoute(id: "tunnel", isLocalNetwork: false, isDirect: false, label: "tunnel")
         var current = CountingRouting.route
         var isDeciding = false
-        var decisionWait: Duration = .milliseconds(10)
-        var openTimeout: Duration = .seconds(3)
+        var decisionWaitSeconds: TimeInterval = 0.01
+        var openTimeoutSeconds: TimeInterval = 3
         var onChange: (@MainActor () -> Void)?
         var visits = 0, activations = 0, leaves = 0
         func newVisit() { visits += 1 }

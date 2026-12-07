@@ -4,6 +4,7 @@ import YoyoCore
 
 /// Device-wide settings the Screen page keeps, under the host's namespace (`YoyoHost.preferencesNamespace`).
 @MainActor
+@available(iOS 26.0, *)
 enum Preferences {
     /// The Screen page showed its gesture card (the first time it took control). `-<namespace>TrackpadHintShown NO`
     /// shows it again (`YES`: never); that key was also the card's first version (before its clipboard section), whose

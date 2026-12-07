@@ -5,6 +5,7 @@ import YoyoCore
 /// Where a Mac's uu Link binding is asked for when this phone has none (a record from before the code carried it):
 /// the signaling server (docs/RELAY.md「候选」, `GET /v1/candidates/<fp>`), where the Mac keeps it while it listens.
 /// The binding is checked against the pin before it is dialed, as any other (YoyoLinkClient).
+@available(iOS 26.0, *)
 enum SignalLookup {
     /// The room for `fingerprint` ("sha256:<hex>", as paired): 64 lowercase hex digits, or nil when it isn't one.
     static func room(_ fingerprint: String) -> String? { ConnectPin.normalized(fingerprint) }

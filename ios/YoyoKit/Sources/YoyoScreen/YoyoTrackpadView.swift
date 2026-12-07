@@ -20,6 +20,7 @@ import YoyoCore
 /// the screen; under `.explicit` it only nudges). A finger down puts the session's keyboard away (that touch then taps
 /// nothing). Lay it out where it should be; it takes the touches that land on it.
 @MainActor
+@available(iOS 26.0, *)
 public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
     public let session: YoyoScreenSession
     public let picture: YoyoScreenPictureView

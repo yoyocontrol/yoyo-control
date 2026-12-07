@@ -4,6 +4,7 @@ import YoyoCore
 
 /// The headers of one part of the screen stream (docs/PROTOCOL.md「屏幕」). Every value is optional: a value that is
 /// missing or doesn't parse is nil.
+@available(iOS 26.0, *)
 public struct ScreenPartHeaders: Sendable, Equatable {
     public var contentType: String?
     /// Picture size in pixels (the picture covers the whole display).
@@ -64,6 +65,7 @@ public struct ScreenPartHeaders: Sendable, Equatable {
 /// One part of the screen stream: a picture (one H.264 / HEVC access unit), a cursor update, a connection state (`.status`, asked for with `status=1`), a sound packet (`.audio`: `audio/*`, the parts of `GET /audio`;
 /// the picture stream ignores one), or a part of a type this client doesn't know (`.other`, its body dropped: it is only
 /// reported so its `seq` isn't taken for a gap).
+@available(iOS 26.0, *)
 public struct ScreenStreamPart: Sendable, Equatable {
     public enum Kind: Sendable, Equatable {
         case h264, hevc, cursor, status, audio, other
@@ -129,6 +131,7 @@ public struct ScreenStreamPart: Sendable, Equatable {
 /// skipped. Parts are told apart by their `Content-Type` (`ScreenStreamPart.Kind`); one of an unknown type, or larger
 /// than its kind allows, is skipped without being buffered (an unknown one is still reported, bodiless, for its seq).
 /// Memory stays bounded: a buffer that grows past `maxBuffer` without completing a part is dropped.
+@available(iOS 26.0, *)
 struct StreamPartParser {
     static let defaultMaxBuffer = 20 * 1024 * 1024
     /// A part's headers (and a boundary line's padding) larger than this are not a frame: dropped.
@@ -295,6 +298,7 @@ struct StreamPartParser {
 /// under one response (read by `StreamPartParser`), or, when URLSession recognises `multipart/x-mixed-replace` and splits
 /// the stream itself (seen over HTTP/3), one response per part (the part's headers as the response's headers,
 /// boundaries stripped) followed by that part's bytes. Pure and synchronous, like the parser.
+@available(iOS 26.0, *)
 struct StreamPartAssembler {
     /// A part bigger than this is not a frame: dropped (memory stays bounded, as in the parser). Video and cursor
     /// parts have lower limits (`ScreenStreamPart.maxBody`).

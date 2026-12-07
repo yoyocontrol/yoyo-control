@@ -9,6 +9,7 @@ import YoyoCore
 /// a private serial queue; after `cancel()` none fire any more. The server's certificate is checked as the backend's
 /// `trust` says (a custom one: the backend's own check, and redirects are not followed). The sound stream
 /// (`ScreenAudio`, `GET /audio`) is one too: the same framing, its format in the response's headers (`onHead`).
+@available(iOS 26.0, *)
 final class ScreenStream: NSObject, URLSessionDataDelegate, Sendable {
     /// The stream is open; its `X-Stream-Codec` (nil: none).
     typealias OnOpen = @Sendable (String?) -> Void
@@ -170,6 +171,7 @@ final class ScreenStream: NSObject, URLSessionDataDelegate, Sendable {
     }
 }
 
+@available(iOS 26.0, *)
 extension Duration {
     /// This duration in (fractional) milliseconds.
     var milliseconds: Double {
@@ -179,6 +181,7 @@ extension Duration {
 }
 
 /// How a request sent on a stream's session (an ack) went.
+@available(iOS 26.0, *)
 public struct ScreenStreamReply: Sendable {
     /// The HTTP status; nil when it failed on the way or the stream is gone.
     public var status: Int?

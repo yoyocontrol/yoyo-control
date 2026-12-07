@@ -7,6 +7,7 @@ import YoyoLinkClient
 // `{"t":"attached"|"exit"|"detached"}` text messages and the output as binary ones; the phone's typing as binary,
 // `{"t":"resize"}` as text), `GET /term/sessions`, `POST /term/kill`. A terminal page may show while the Screen
 // page's own session is gone (its routing ends it as the page leaves): `DirectWays.liveConnection` dials one then.
+@available(iOS 26.0, *)
 extension DirectBackend {
     var hasTerminal: Bool { ways?.connection()?.serverHas("terminal") ?? false }
 
@@ -60,6 +61,7 @@ extension DirectBackend {
 }
 
 /// One attached terminal: a duplex stream of the link.
+@available(iOS 26.0, *)
 final class DirectTerminalChannel: YoyoTerminalChannel, @unchecked Sendable {
     let events: AsyncStream<YoyoTerminalEvent>
     private let duplex: LinkDuplex
@@ -137,6 +139,7 @@ final class DirectTerminalChannel: YoyoTerminalChannel, @unchecked Sendable {
     deinit { close() }
 }
 
+@available(iOS 26.0, *)
 extension DirectWays {
     /// The Mac's link session now: the Screen page's while it is up, else one of the terminal's own (dialed when none
     /// is up, kept until the page closes).

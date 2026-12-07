@@ -10,7 +10,7 @@ package final class ToastView: UIView {
     package override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
-        glass.cornerConfiguration = .capsule()
+        if #available(iOS 26.0, *) { glass.cornerConfiguration = .capsule() } else { glass.clipsToBounds = true }
         addSubview(glass)
         label.font = .preferredFont(forTextStyle: .subheadline)
         label.adjustsFontForContentSizeCategory = true
@@ -31,6 +31,7 @@ package final class ToastView: UIView {
     package override func layoutSubviews() {
         super.layoutSubviews()
         glass.frame = bounds
+        if #unavailable(iOS 26.0) { glass.layer.cornerRadius = bounds.height / 2 }
         label.frame = bounds.insetBy(dx: 16, dy: 8)
     }
 
@@ -49,7 +50,7 @@ package final class ToastView: UIView {
 
     private func setShown(_ shown: Bool) {
         let changes = {
-            self.glass.effect = shown ? UIGlassEffect(style: .regular) : nil
+            self.glass.effect = shown ? Self.glassEffect() : nil
             self.label.alpha = shown ? 1 : 0
             if !UIAccessibility.isReduceMotionEnabled {
                 self.transform = shown ? .identity : CGAffineTransform(translationX: 0, y: 8).scaledBy(x: 0.96, y: 0.96)
@@ -57,5 +58,11 @@ package final class ToastView: UIView {
         }
         if UIAccessibility.isReduceMotionEnabled { UIView.animate(withDuration: Motion.reducedFade, animations: changes) }
         else { Motion.animate(Motion.quickResponse, changes) }
+    }
+
+    /// The toast's glass: the system's where there is Liquid Glass, its thin material before it.
+    private static func glassEffect() -> UIVisualEffect {
+        if #available(iOS 26.0, *) { return UIGlassEffect(style: .regular) }
+        return UIBlurEffect(style: .systemThinMaterial)
     }
 }

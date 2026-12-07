@@ -1,6 +1,5 @@
 import Foundation
 import Network
-import Synchronization
 import YoyoCore
 
 /// A `YoyoRouting` over candidate ways to one computer (ios/README.md「YoyoConnect」), for one visit of the Screen
@@ -39,8 +38,8 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
     private let source: ConnectSource<Link>
 
     public var onChange: (@MainActor () -> Void)?
-    public var decisionWait: Duration { policy.decisionWait }
-    public var openTimeout: Duration { policy.openTimeout }
+    public var decisionWaitSeconds: TimeInterval { policy.decisionWaitSeconds }
+    public var openTimeoutSeconds: TimeInterval { policy.openTimeoutSeconds }
     public var current: YoyoRoute { ways.current }
     /// A race (or the settling before one) that may move the page off its fallback, or onto the link, is on its way.
     public var isDeciding: Bool {
@@ -67,8 +66,9 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
     private var raceWaits = false
     private var settling: Task<Void, Never>?
     /// No race before this (a failure's, or a race's `retryInterval`); nil: one may start now.
-    private var nextTry: ContinuousClock.Instant?
-    private var renewAt: ContinuousClock.Instant?
+    // (readings of `KitClock`)
+    private var nextTry: TimeInterval?
+    private var renewAt: TimeInterval?
     private var renewing: Task<Void, Never>?
     private var timer: Task<Void, Never>?
     private var reachingFallback: Task<ConnectCandidate?, Never>?
@@ -219,11 +219,11 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
         nextTry = nil
         if new.online {
             raceWaits = true
-            let settle = policy.pathSettle
+            let settle = policy.pathSettleSeconds
             // the way in use may be gone, or (nothing to fall back to) it's the one way: any candidate may replace it
             let anyRank = lost || !ways.hasFallback
             settling = Task { [weak self] in
-                try? await Task.sleep(for: settle)
+                try? await Task.sleep(seconds: settle)
                 guard !Task.isCancelled, let self else { return }
                 self.settling = nil
                 self.tryBetter(wait: true, anyRank: anyRank)
@@ -273,7 +273,7 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
             return
         }
         guard shortcutsAllowed, supported, path.online, anyRank || canImprove else { return }
-        if let nextTry, ContinuousClock.now < nextTry { return }
+        if let nextTry, KitClock.now < nextTry { return }
         settling?.cancel()
         settling = nil
         attempt += 1
@@ -299,7 +299,7 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
                 break
             }
             let held = !supply.fresh
-            let expiring = supply.expires.map { $0.timeIntervalSinceNow < policy.renewBefore.inSeconds } ?? false
+            let expiring = supply.expires.map { $0.timeIntervalSinceNow < policy.renewBeforeSeconds } ?? false
             let candidates = held && expiring ? [] : raceable(supply.candidates, anyRank: anyRank)
             if !candidates.isEmpty {
                 let (outcome, interim) = await reach(candidates, attempt: a, supply: supply)
@@ -321,7 +321,7 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
         racing = nil
         raceWaits = false
         linkRacing = false
-        nextTry = .now + policy.retryInterval
+        nextTry = KitClock.now + policy.retryIntervalSeconds
         schedule()
         changed()
     }
@@ -332,28 +332,28 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
     /// (and the way moves on to it). Cancelling the race cancels every probe.
     private func reach(_ candidates: [ConnectCandidate], attempt a: Int,
                        supply: ConnectSupply) async -> (outcome: ConnectRace.Outcome<Link>, interim: Bool) {
-        let (offsets, source, grace) = (policy.offsets, source, policy.linkGrace)
+        let (offsets, source, grace) = (policy.offsetSeconds, source, policy.linkGraceSeconds)
         let links = candidates.filter { $0.kind == .link }
         let others = candidates.filter { $0.kind != .link }
         guard !links.isEmpty else {
-            return (await ConnectRace.first(candidates, offsets: offsets, probe: source.probe, release: source.release), false)
+            return (await ConnectRace.first(candidates, offsetSeconds: offsets, probe: source.probe, release: source.release), false)
         }
-        let started = ContinuousClock.now
+        let started = KitClock.now
         linkRacing = true
         changed()
         defer { linkRacing = false }
-        let linkTask = Task { await ConnectRace.first(links, offsets: offsets, probe: source.probe, release: source.release) }
+        let linkTask = Task { await ConnectRace.first(links, offsetSeconds: offsets, probe: source.probe, release: source.release) }
         let othersBox = TaskBox<ConnectRace.Outcome<Link>>()
         return await withTaskCancellationHandler {
             guard !others.isEmpty else { return (await linkTask.value, false) }
             // the link alone for its head start
-            let linkAt = offsets[.link] ?? .zero
-            let head = max((others.map { offsets[$0.kind] ?? .zero }.min() ?? .zero) - linkAt, .zero)
+            let linkAt = offsets[.link] ?? 0
+            let head = max((others.map { offsets[$0.kind] ?? 0 }.min() ?? 0) - linkAt, 0)
             if let early = await Await.value(linkTask, orAfter: head) {
                 if case .reached = early { return (early, false) }
-                return (await ConnectRace.first(others, offsets: offsets, probe: source.probe, release: source.release), false)
+                return (await ConnectRace.first(others, offsetSeconds: offsets, probe: source.probe, release: source.release), false)
             }
-            let othersRace = Task { await ConnectRace.first(others, offsets: offsets, probe: source.probe, release: source.release) }
+            let othersRace = Task { await ConnectRace.first(others, offsetSeconds: offsets, probe: source.probe, release: source.release) }
             othersBox.set(othersRace)
             if Task.isCancelled { othersRace.cancel() }
             let (isLink, outcome) = await Await.either(linkTask, othersRace)
@@ -405,8 +405,8 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
 
     /// `renewBefore` the expiry, and no sooner than `retryInterval` (a credential that is always about to expire isn't
     /// renewed in a loop).
-    private func renewDeadline(_ expires: Date) -> ContinuousClock.Instant {
-        .now + .seconds(max(expires.timeIntervalSinceNow - policy.renewBefore.inSeconds, policy.retryInterval.inSeconds))
+    private func renewDeadline(_ expires: Date) -> TimeInterval {
+        KitClock.now + max(expires.timeIntervalSinceNow - policy.renewBeforeSeconds, policy.retryIntervalSeconds)
     }
 
     private func cancelRace() {
@@ -451,7 +451,7 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
     /// Something failed on the shortcut in use: the fallback, and no race for `retryInterval`.
     private func failed() {
         guard current.isShortcut else { return }
-        nextTry = .now + policy.retryInterval
+        nextTry = KitClock.now + policy.retryIntervalSeconds
         demote()
         schedule()
         changed()
@@ -497,9 +497,9 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
         if let fb = ways.heldFallback() { return fb }
         if let reaching = reachingFallback { return await reaching.value }
         guard !closed, !ways.fallbacks.isEmpty else { return nil }
-        let (fallbacks, offsets, source, ways) = (ways.fallbacks, policy.offsets, source, ways)
+        let (fallbacks, offsets, source, ways) = (ways.fallbacks, policy.offsetSeconds, source, ways)
         let task = Task { () -> ConnectCandidate? in
-            let outcome = await ConnectRace.first(fallbacks, offsets: offsets, probe: source.probe, release: source.release)
+            let outcome = await ConnectRace.first(fallbacks, offsetSeconds: offsets, probe: source.probe, release: source.release)
             guard case .reached(let link, let c) = outcome else { return nil }
             guard ways.put(c, link: link, current: false) != nil else {
                 source.release(link)
@@ -524,17 +524,17 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
     /// A way left behind keeps its link `keepRetired` (a request may still be on it), then lets it go.
     private func retire(_ id: String) {
         guard let token = ways.token(of: id) else { return }
-        let (ways, source, keep) = (ways, source, policy.keepRetired)
+        let (ways, source, keep) = (ways, source, policy.keepRetiredSeconds)
         Task {
-            try? await Task.sleep(for: keep)
+            try? await Task.sleep(seconds: keep)
             if let link = ways.remove(id, token: token) { source.release(link) }
         }
     }
 
     private func retire(link: Link) {
-        let (source, keep) = (source, policy.keepRetired)
+        let (source, keep) = (source, policy.keepRetiredSeconds)
         Task {
-            try? await Task.sleep(for: keep)
+            try? await Task.sleep(seconds: keep)
             source.release(link)
         }
     }
@@ -552,7 +552,7 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
             guard self.ways.currentCandidate.id == from.id else { return }
             switch result {
             case .failure:
-                self.renewAt = .now + self.policy.retryInterval
+                self.renewAt = KitClock.now + self.policy.retryIntervalSeconds
             case .success(nil):
                 self.supported = false
                 self.demote()
@@ -576,12 +576,12 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
         timer?.cancel()
         timer = nil
         guard active, !closed else { return }
-        var next: ContinuousClock.Instant?
+        var next: TimeInterval?
         if racing == nil, settling == nil, canImprove, let nextTry { next = nextTry }
         if current.isShortcut, renewing == nil, let renewAt { next = min(next ?? renewAt, renewAt) }
         guard let next else { return }
         timer = Task { [weak self] in
-            try? await Task.sleep(until: next, clock: .continuous)
+            try? await Task.sleep(untilClock: next)
             guard !Task.isCancelled, let self else { return }
             self.timer = nil
             self.fire()
@@ -589,7 +589,7 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
     }
 
     private func fire() {
-        let now = ContinuousClock.now
+        let now = KitClock.now
         if let renewAt, now >= renewAt, current.isShortcut, renewing == nil {
             self.renewAt = nil
             renew()
@@ -618,7 +618,7 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
 
 /// The first of a few results, from any thread (later ones are dropped).
 private final class FirstOf<T: Sendable>: Sendable {
-    private let state = Mutex<(cont: CheckedContinuation<T, Never>?, value: T?)>((nil, nil))
+    private let state = Locked<(cont: CheckedContinuation<T, Never>?, value: T?)>((nil, nil))
 
     func offer(_ value: T) {
         let cont = state.withLock { s -> CheckedContinuation<T, Never>? in
@@ -645,15 +645,15 @@ private final class FirstOf<T: Sendable>: Sendable {
 
 private enum Await {
     /// `task`'s value, or nil when `wait` passes first (the task goes on).
-    static func value<V: Sendable>(_ task: Task<V, Never>, orAfter wait: Duration) async -> V? {
-        await value(task, until: .now + wait)
+    static func value<V: Sendable>(_ task: Task<V, Never>, orAfter wait: TimeInterval) async -> V? {
+        await value(task, until: KitClock.now + wait)
     }
 
-    static func value<V: Sendable>(_ task: Task<V, Never>, until deadline: ContinuousClock.Instant) async -> V? {
+    static func value<V: Sendable>(_ task: Task<V, Never>, until deadline: TimeInterval) async -> V? {
         let f = FirstOf<V?>()
         Task { f.offer(await task.value) }
         let timer = Task {
-            try? await Task.sleep(until: deadline, clock: .continuous)
+            try? await Task.sleep(untilClock: deadline)
             f.offer(nil)
         }
         defer { timer.cancel() }
@@ -671,7 +671,7 @@ private enum Await {
 
 /// A task set later, cancellable from any thread (also before it is set: it is cancelled as it comes).
 private final class TaskBox<V: Sendable>: Sendable {
-    private let state = Mutex<(task: Task<V, Never>?, cancelled: Bool)>((nil, false))
+    private let state = Locked<(task: Task<V, Never>?, cancelled: Bool)>((nil, false))
 
     func set(_ task: Task<V, Never>) {
         if state.withLock({ s -> Bool in s.task = task; return s.cancelled }) { task.cancel() }
@@ -680,9 +680,4 @@ private final class TaskBox<V: Sendable>: Sendable {
     func cancel() {
         state.withLock { s -> Task<V, Never>? in s.cancelled = true; return s.task }?.cancel()
     }
-}
-
-extension Duration {
-    /// Seconds, as a `Double`.
-    var inSeconds: Double { Double(components.seconds) + Double(components.attoseconds) / 1e18 }
 }

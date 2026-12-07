@@ -6,6 +6,7 @@ import YoyoCore
 // computer's, then the paste shortcut while the phone holds control), Copy from Mac (the computer's text / image onto
 // the phone's clipboard; files open the Clipboard page), photos and files onto the computer's clipboard. The keyboard's
 // keys, the page's clipboard menu and its hints all come here.
+@available(iOS 26.0, *)
 extension YoyoScreenSession {
     /// What this run of the app has shown or done with either clipboard (the dot, the hints).
     private static var clipboardMarksByScope: [String: ScreenClipboardMarks] = [:]

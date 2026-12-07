@@ -4,6 +4,7 @@ import YoyoClipboard
 import YoyoCore
 
 /// When a `YoyoScreenSession` takes the screen (docs/PROTOCOL.md「客户端什么时候拿控制权」).
+@available(iOS 26.0, *)
 public enum YoyoControlPolicy: Sendable, Equatable {
     /// The first real input takes it (a finger on the trackpad, the keyboard, a key, typed text, a paste into the
     /// computer), then goes: the user wins over automation. Another phone's control is only taken with `takeControl()`.
@@ -15,6 +16,7 @@ public enum YoyoControlPolicy: Sendable, Equatable {
 }
 
 /// What a `YoyoScreenSession`'s stream carries (`streamMode`).
+@available(iOS 26.0, *)
 public enum YoyoScreenStreamMode: Sendable, Equatable {
     /// The picture, as sharp and smooth as the computer gives it, with the sound (the default).
     case picture
@@ -26,6 +28,7 @@ public enum YoyoScreenStreamMode: Sendable, Equatable {
 }
 
 /// Why this session no longer controls the screen (`YoyoScreenSession.Notice.lostControl`).
+@available(iOS 26.0, *)
 public enum YoyoScreenControlLoss: Sendable, Equatable {
     /// Another phone took control (its name as shown: "Mia's iPhone", "Another iPhone"…).
     case takenOver(by: String)
@@ -59,6 +62,7 @@ public enum YoyoScreenControlLoss: Sendable, Equatable {
 /// back starts it again, unless `continuesInBackground` (Picture in Picture). The kit's Screen page
 /// (`YoyoScreen.makePage`) is made of these. Main actor.
 @MainActor
+@available(iOS 26.0, *)
 public final class YoyoScreenSession {
     /// What changed (an observer's `Update.changed`).
     public struct Changes: OptionSet, Sendable {
@@ -937,6 +941,7 @@ public final class YoyoScreenSession {
     }
 }
 
+@available(iOS 26.0, *)
 extension YoyoScreenSession: ScreenSessionHost {
     var displayIsMain: Bool { currentDisplay?.main ?? true }
 
@@ -966,6 +971,7 @@ extension YoyoScreenSession: ScreenSessionHost {
 
 /// An observer of a `YoyoScreenSession` (`observe`): it hears until `cancel()` or until this is released.
 @MainActor
+@available(iOS 26.0, *)
 public final class YoyoScreenObservation {
     private weak var session: YoyoScreenSession?
     private let id: Int
@@ -985,6 +991,7 @@ public final class YoyoScreenObservation {
 
 /// A sink of a session's pictures (`YoyoScreenSession.addVideoSink`): it gets them until `cancel()` or until this is
 /// released.
+@available(iOS 26.0, *)
 public final class YoyoScreenVideoSink: Sendable {
     private let output: ScreenVideoOutput
     private let id: Int

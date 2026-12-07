@@ -80,8 +80,8 @@ struct ScreenSessionTests {
         static let lan = YoyoRoute(id: "lan", isLocalNetwork: true, isDirect: true, isShortcut: true, label: "LAN")
         var current = Routing.tunnel
         var isDeciding = false
-        var decisionWait: Duration = .milliseconds(200)
-        var openTimeout: Duration = .seconds(3)
+        var decisionWaitSeconds: TimeInterval = 0.2
+        var openTimeoutSeconds: TimeInterval = 3
         var onChange: (@MainActor () -> Void)?
         var failures: [(route: String, unauthorized: Bool)] = []
         var acks: [Int?] = []
@@ -371,7 +371,7 @@ struct ScreenSessionTests {
     @Test func aWaitingStreamOpensOnTheCurrentWayWhenTheTryTakesTooLong() async {
         let routing = Routing()
         routing.isDeciding = true
-        routing.decisionWait = .milliseconds(30)
+        routing.decisionWaitSeconds = 0.03
         let t = Setup(routing: routing)
         t.session.activate()
         #expect(t.net.streams.isEmpty)

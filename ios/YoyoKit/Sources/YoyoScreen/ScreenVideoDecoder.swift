@@ -10,6 +10,7 @@ import YoyoCore
 
 /// The video codecs of the screen stream's `video/h264` / `video/hevc` parts: one access unit (one picture) per part,
 /// Annex-B (start codes), parameter sets in front of every key picture, no reordering.
+@available(iOS 26.0, *)
 enum ScreenVideoCodec: Sendable, Equatable {
     case h264, hevc
 
@@ -62,6 +63,7 @@ enum ScreenVideoCodec: Sendable, Equatable {
 }
 
 /// Annex-B byte streams and their length-prefixed (AVCC / HVCC) form.
+@available(iOS 26.0, *)
 enum AnnexB {
     /// The NAL units of an Annex-B byte stream (3- or 4-byte start codes), without their start codes. Emulation
     /// prevention bytes stay as they are (VideoToolbox wants them); bytes before the first start code are dropped.
@@ -154,6 +156,7 @@ enum AnnexB {
 }
 
 /// "Video keeps failing": `limit` failures within `window` seconds.
+@available(iOS 26.0, *)
 struct VideoFailureTracker {
     var limit = 3
     var window: Duration = .seconds(10)
@@ -174,6 +177,7 @@ struct VideoFailureTracker {
 /// access unit to a length-prefixed sample and decodes it with a real-time VTDecompressionSession, synchronously (no
 /// frames queue up inside VideoToolbox). Until a key picture arrives, and after a decode error or a gap, deltas are
 /// dropped and a key picture is asked for.
+@available(iOS 26.0, *)
 final class ScreenVideoDecoderCore {
     enum Outcome {
         /// A decoded picture and how long decoding took (ms).
@@ -315,6 +319,7 @@ final class ScreenVideoDecoderCore {
 /// the session now (`attach`; none: the pictures are only kept); a renderer attached later gets the newest picture at
 /// once. Any number of sinks get the pictures too (`addSink`: the loupe, which draws them with Metal, only while it
 /// shows; a host's own, e.g. for Picture in Picture), each the newest one at once when it starts.
+@available(iOS 26.0, *)
 final class ScreenVideoOutput: @unchecked Sendable {
     typealias Sink = @Sendable (CVPixelBuffer) -> Void
 
@@ -466,6 +471,7 @@ final class ScreenVideoOutput: @unchecked Sendable {
 /// playback: every picture goes to the `ScreenPlayer` with its `X-Frame-Time` and arrival, which shows each at its
 /// time (and drops what it must); `onPicture` is then not called (the player reports what it shows). After
 /// `invalidate()` nothing more is shown or reported. Thread-safe: the core is only touched on `queue`.
+@available(iOS 26.0, *)
 final class ScreenVideoDecoder: @unchecked Sendable {
     /// A picture was shown: its size in pixels (the part's `X-Frame-Width/Height`, else the decoded size), the decode
     /// time (ms) and its part. Called on the decoder's queue.

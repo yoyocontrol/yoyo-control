@@ -1,6 +1,5 @@
 import Foundation
 import Network
-import Synchronization
 import YoyoCore
 
 /// The ways of one backend to its computer, shared by the backend (any thread: which link a request on a route goes
@@ -22,7 +21,7 @@ public final class ConnectWays<Link: Sendable>: Sendable {
         var closed = false
     }
 
-    private let state: Mutex<State>
+    private let state: Locked<State>
     /// The ways that always work once reached (`relay`, `tunnel`), in order: what a failing shortcut goes back to.
     public let fallbacks: [ConnectCandidate]
     /// A non-fallback way has somewhere to go back to (it's a shortcut, `YoyoRoute.isShortcut`).
@@ -37,7 +36,7 @@ public final class ConnectWays<Link: Sendable>: Sendable {
         var s = State(current: initial)
         s.ways[initial.id] = Way(candidate: initial, link: link, token: 0)
         if let h = initial.host { s.hosts.insert(h) }
-        state = Mutex(s)
+        state = Locked(s)
     }
 
     /// The way requests go now.

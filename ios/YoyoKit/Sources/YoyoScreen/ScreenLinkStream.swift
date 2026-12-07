@@ -10,6 +10,7 @@ import YoyoCore
 /// likewise. The decoder's answers go back (`decoded`, through `ScreenVideoDecoder`'s `onDecoded`), and so do the
 /// playout report every `ScreenStreamStats.reportEvery` and a key picture request. The link's round trip stands in for
 /// the ack answers' (the touch budget, `ScreenStreamStats.freshRttMin`). Callbacks on the link's threads, in order.
+@available(iOS 26.0, *)
 final class ScreenLinkStream: ScreenStreamConnection, @unchecked Sendable {
     private let link: any YoyoScreenLink
     private let query: String
@@ -129,6 +130,7 @@ final class ScreenLinkStream: ScreenStreamConnection, @unchecked Sendable {
 }
 
 /// The link stream the decoder answers to, until emptied (the stream holds the decoder: emptying it breaks the cycle).
+@available(iOS 26.0, *)
 final class ScreenLinkStreamRef: Sendable {
     private let value = Mutex<ScreenLinkStream?>(nil)
     init() {}
@@ -138,6 +140,7 @@ final class ScreenLinkStreamRef: Sendable {
     }
 }
 
+@available(iOS 26.0, *)
 extension ScreenStreamPart {
     /// A link's picture as the decoder takes a part: its codec, size, kind and capture time (`X-Frame-Time`), no seq
     /// (the link delivers them in order with their references intact: no gap to look for).
@@ -155,6 +158,7 @@ extension ScreenStreamPart {
 /// The computer's sound on a uu Link session (`audio.open`): the format from `audio.opened` (as `/audio`'s headers),
 /// each Opus packet decoded into the page's `ScreenAudioOutput` like `ScreenAudio`'s (a gap in `seq` is a lost packet,
 /// filled as there). `onEnd` says why it ended by itself.
+@available(iOS 26.0, *)
 final class ScreenLinkAudio: ScreenAudioConnection, @unchecked Sendable {
     private struct State {
         var stream: (any YoyoLinkAudio)?

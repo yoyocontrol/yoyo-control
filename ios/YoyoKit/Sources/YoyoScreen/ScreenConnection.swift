@@ -16,6 +16,7 @@ import YoyoCore
 /// A reopen is held: when the page reopens a stream that showed pictures (`reopening`: the Mac ended it cleanly, or
 /// the page moved it), the last picture stays as it is, live and undimmed, for up to `reopenHold` from the moment it
 /// stopped being live; only then does the reconnecting overlay show (most reopens bring the next picture well within it).
+@available(iOS 26.0, *)
 struct ScreenConnectionModel: Sendable {
     typealias Instant = ContinuousClock.Instant
 
@@ -248,6 +249,7 @@ struct ScreenConnectionModel: Sendable {
 }
 
 /// The page's words for the connection codes (the server sends codes only). Unknown codes get the generic text.
+@available(iOS 26.0, *)
 enum ScreenConnectionText {
     /// The overlay's headline.
     static func title(_ phase: ScreenConnectionModel.Phase, host: YoyoComputer = .mac) -> String? {
@@ -296,6 +298,7 @@ enum ScreenConnectionText {
     }
 }
 
+@available(iOS 26.0, *)
 extension YoyoComputer {
     /// A connection reason code's words: the Mac's codes as `ScreenConnectionText.text`; another computer has no login
     /// session or macOS permission to miss (those get the generic text), and its screen's server is the desktop itself.

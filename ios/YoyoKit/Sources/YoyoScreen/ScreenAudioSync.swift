@@ -4,6 +4,7 @@ import YoyoClipboard
 import YoyoCore
 
 /// The A/V sync's last output, for the reports made on the stream's queue.
+@available(iOS 26.0, *)
 final class ScreenAudioSyncBox: Sendable {
     private let box = Mutex(ScreenAVSync.Output())
     init() {}
@@ -31,6 +32,7 @@ final class ScreenAudioSyncBox: Sendable {
 /// at once) but it comes back with smooth playback. The sound never chases the video's touch drops: only when the
 /// SMOOTH video delay is above the sound's own does the sound's delay goal become video + `soundLater` (the buffer
 /// moves its depth there by at most 20 ms/s).
+@available(iOS 26.0, *)
 struct ScreenAVSync {
     static let videoEnter = 0.045
     static let soundLater = 0.015
@@ -106,6 +108,7 @@ struct ScreenAVSync {
 
 /// The playout report's `audio` from the output's snapshots: counts since the previous report (a buffer that started
 /// over counts from its own zero).
+@available(iOS 26.0, *)
 struct ScreenAudioReporter {
     private struct Counts: Equatable { var underruns = 0, late = 0, concealed = 0, cuts = 0, cutFrames = 0 }
     private var last: Counts?

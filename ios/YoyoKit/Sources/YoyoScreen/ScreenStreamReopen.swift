@@ -7,6 +7,7 @@ import YoyoCore
 /// stopped, the display changed), and the new stream picks up from there. If that keeps happening quickly (more than
 /// `quickEndsAllowed` streams in a row that lived under `quickLifetime`), reopens wait `backoff`. Anything else (an error,
 /// or a stream that never showed a picture) is tried again later (`ScreenSession.retryStreamAfter`).
+@available(iOS 26.0, *)
 struct ScreenStreamReopenPolicy: Equatable, Sendable {
     enum Action: Equatable, Sendable {
         case reopen(after: Duration)
@@ -39,6 +40,7 @@ struct ScreenStreamReopenPolicy: Equatable, Sendable {
 /// leaves the pointer out of the pictures and sends a cursor part before its first picture. A stream whose first
 /// picture comes without one has the pointer in its pictures: the page drops the one it drew for an earlier stream,
 /// else there would be two.
+@available(iOS 26.0, *)
 struct ScreenStreamCursorPolicy: Equatable, Sendable {
     private(set) var sawCursorPart = false
     private(set) var sawPicture = false

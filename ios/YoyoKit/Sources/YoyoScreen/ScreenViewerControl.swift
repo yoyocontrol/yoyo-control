@@ -9,6 +9,7 @@ import YoyoCore
 
 /// Who holds the screen as this phone sees it (`YoyoScreenSession.controlModel`), and what changes of it are said
 /// out loud. Pure.
+@available(iOS 26.0, *)
 public struct ScreenControlModel: Equatable, Sendable {
     public enum Role: Equatable, Sendable {
         /// Nobody.
@@ -86,6 +87,7 @@ public struct ScreenControlModel: Equatable, Sendable {
 /// taken with the pill's button. Whenever input is possible but this page doesn't control, the pill says who holds it
 /// with an explicit button ("Take Control" when nobody does, "Take Over" from the agent or another phone; in full
 /// screen too, where it leaves full screen into control). Pure.
+@available(iOS 26.0, *)
 enum ScreenControlPolicy {
     enum Answer: Equatable {
         /// In control: the input goes now.
@@ -130,6 +132,7 @@ enum ScreenControlPolicy {
 
 /// A compact glass capsule while this page doesn't control: who holds it and a button to take it ("View only · Take
 /// Control", "Agent is using the screen · Take Over", "<name> is controlling · Take Over").
+@available(iOS 26.0, *)
 final class ScreenControlPill: UIView {
     var onTakeOver: (() -> Void)?
     private let glass = UIVisualEffectView(effect: UIGlassEffect(style: .regular))

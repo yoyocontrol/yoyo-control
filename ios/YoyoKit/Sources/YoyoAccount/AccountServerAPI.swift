@@ -299,7 +299,7 @@ public struct AccountSignInRequest: Equatable, Sendable {
 
     /// `GET /v1/signin?…`.
     public var url: URL {
-        var parts = URLComponents(url: server.appending(path: "v1/signin"), resolvingAgainstBaseURL: false) ?? URLComponents()
+        var parts = URLComponents(url: server.appendingPathComponent("v1/signin"), resolvingAgainstBaseURL: false) ?? URLComponents()
         parts.queryItems = [
             URLQueryItem(name: "redirect_uri", value: redirect.absoluteString),
             URLQueryItem(name: "code_challenge", value: pkce.challenge),
@@ -320,7 +320,7 @@ public struct AccountSignInRequest: Equatable, Sendable {
 
     /// The one-time code a return carries; throws why there is none.
     public func code(from callback: URL) throws -> String {
-        guard callback.scheme?.lowercased() == redirect.scheme?.lowercased(), callback.host()?.lowercased() == redirect.host()?.lowercased() else {
+        guard callback.scheme?.lowercased() == redirect.scheme?.lowercased(), callback.host?.lowercased() == redirect.host?.lowercased() else {
             throw Failure.notOurs
         }
         let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -358,7 +358,7 @@ public struct AccountServerClient: Sendable {
     }()
 
     public func request(_ method: String, _ path: String, query: [URLQueryItem] = [], body: [String: Any]? = nil) -> URLRequest {
-        var parts = URLComponents(url: base.appending(path: path), resolvingAgainstBaseURL: false) ?? URLComponents()
+        var parts = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false) ?? URLComponents()
         if !query.isEmpty { parts.queryItems = query }
         var req = URLRequest(url: parts.url ?? base)
         req.httpMethod = method

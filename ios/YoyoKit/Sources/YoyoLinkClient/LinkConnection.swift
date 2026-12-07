@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 import YoyoCore
 import YoyoLink
 
@@ -33,7 +32,7 @@ public final class YoyoLinkConnection: YoyoScreenLink, @unchecked Sendable {
     }
 
     public var frameCounts: FrameCounts { counts.withLock { $0 } }
-    private let counts = Mutex(FrameCounts())
+    private let counts = Locked(FrameCounts())
 
     private final class Stream: @unchecked Sendable {
         let video: (@Sendable (YoyoLinkVideoEvent) -> Void)?
@@ -52,11 +51,11 @@ public final class YoyoLinkConnection: YoyoScreenLink, @unchecked Sendable {
         /// Why the session ended (nil: it hasn't).
         var ended: String?
     }
-    private let state = Mutex(State())
-    private let readers = Mutex<[Task<Void, Never>]>([])
+    private let state = Locked(State())
+    private let readers = Locked<[Task<Void, Never>]>([])
 
     /// `control` answers wait this long.
-    static let controlTimeout: Duration = .seconds(5)
+    static let controlTimeout: TimeInterval = 5
 
     public init(session: LinkSession) {
         self.session = session
@@ -155,7 +154,7 @@ public final class YoyoLinkConnection: YoyoScreenLink, @unchecked Sendable {
             state.withLock { $0.waiters[rid] = cont }
             send(["t": take ? "control.take" : "control.release", "rid": rid]) { [weak self] _ in self?.answer(rid, nil) }
             Task { [weak self] in
-                try? await Task.sleep(for: Self.controlTimeout)
+                try? await Task.sleep(seconds: Self.controlTimeout)
                 self?.answer(rid, nil)
             }
         }
@@ -239,9 +238,10 @@ public final class YoyoLinkConnection: YoyoScreenLink, @unchecked Sendable {
 
     private func request(for request: URLRequest) async throws -> RpcResponse {
         guard let url = request.url else { throw URLError(.badURL) }
-        var path = url.path(percentEncoded: true)
+        let parts = URLComponents(url: url, resolvingAgainstBaseURL: true)
+        var path = parts?.percentEncodedPath ?? url.path
         if path.isEmpty { path = "/" }
-        if let q = url.query(percentEncoded: true), !q.isEmpty { path += "?" + q }
+        if let q = parts?.percentEncodedQuery, !q.isEmpty { path += "?" + q }
         var headers: [String: String] = [:]
         for (k, v) in request.allHTTPHeaderFields ?? [:] where k.lowercased() != "host" { headers[k.lowercased()] = v }
         return try await self.request(request.httpMethod ?? "GET", path, headers: headers, body: request.httpBody ?? Data())

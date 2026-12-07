@@ -42,6 +42,7 @@ import YoyoCore
 /// the percentile and the queues are reserved up front and capped; played or dropped packets' storage goes to `spent`,
 /// which the owner empties on a thread where freeing is fine: `popSpent` / `releaseSpent`). The netsim copy
 /// (apps/mac-screen/Sources/netsim/ScreenAudioBuffer.swift) is a symlink to this file, so keep it Foundation-only.
+@available(iOS 26.0, *)
 struct ScreenAudioBuffer {
     struct Config: Sendable, Equatable {
         var rate: Double = 48_000

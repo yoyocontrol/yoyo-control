@@ -7,6 +7,7 @@ import YoyoCore
 /// the canvas out with a spring instead of jumping, and the dim of a reconnect lifts with the same fade. Reduce
 /// Motion: a cut.
 @MainActor
+@available(iOS 26.0, *)
 enum ScreenPictureReveal {
     static let fade: TimeInterval = 0.2
 

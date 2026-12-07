@@ -9,6 +9,7 @@ import YoyoCore
 /// `UIPasteboard.general` or pasted item providers into a `PhoneContent`, sending a payload, putting the computer's
 /// item on the phone's clipboard, fetching its image / files.
 @MainActor
+@available(iOS 26.0, *)
 package enum ClipboardTransfer {
     /// What the phone has copied, read once (the pasteboard is only read on a tap: iOS shows a paste notice otherwise).
     package static func phoneContent() -> ClipboardActions.PhoneContent {
@@ -154,6 +155,7 @@ package enum ClipboardTransfer {
 /// key): presents the picker, reads what was picked into files (≤ 20, each ≤ the backend's limit; originals), and hands
 /// them over. The presenter keeps it while it works.
 @MainActor
+@available(iOS 26.0, *)
 package final class ClipboardPicker: NSObject, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
     package enum Source: Sendable { case photos, files }
 

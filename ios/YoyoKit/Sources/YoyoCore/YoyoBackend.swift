@@ -212,9 +212,10 @@ public protocol YoyoRouting: AnyObject {
     var isDeciding: Bool { get }
     /// How long a stream about to open waits for a try on its way (then it opens on `current`, and moves when the way
     /// changes).
-    var decisionWait: Duration { get }
-    /// A stream on a shortcut whose response hasn't come by then counts as failed there.
-    var openTimeout: Duration { get }
+    /// In seconds.
+    var decisionWaitSeconds: TimeInterval { get }
+    /// A stream on a shortcut whose response hasn't come by then (seconds) counts as failed there.
+    var openTimeoutSeconds: TimeInterval { get }
     /// Set by the page: call it whenever `current` or `isDeciding` changed.
     var onChange: (@MainActor () -> Void)? { get set }
 
@@ -286,4 +287,11 @@ public struct YoyoUpload: Sendable, Equatable {
         case .file(let url): try Data(contentsOf: url, options: .mappedIfSafe)
         }
     }
+}
+
+/// The routing's waits as `Duration`s (iOS 16 and later; a routing gives them in seconds).
+@available(iOS 16.0, macOS 13.0, *)
+extension YoyoRouting {
+    public var decisionWait: Duration { .rounded(seconds: decisionWaitSeconds) }
+    public var openTimeout: Duration { .rounded(seconds: openTimeoutSeconds) }
 }

@@ -2,7 +2,6 @@ import Foundation
 import Network
 import OSLog
 import Security
-import Synchronization
 import UIKit
 import YoyoConnect
 import YoyoCore
@@ -49,7 +48,7 @@ public final class YoyoLinkClient: Sendable {
         get { logs.withLock { $0 } }
         set { logs.withLock { $0 = newValue } }
     }
-    private static let logs = Mutex<(@Sendable (String) -> Void)?>(nil)
+    private static let logs = Locked<(@Sendable (String) -> Void)?>(nil)
     static let log = Logger(subsystem: "ca.sarria.yoyocontrol", category: "link")
 
     private struct State {
@@ -57,7 +56,7 @@ public final class YoyoLinkClient: Sendable {
         var monitor: NWPathMonitor?
         var iface: Iface?
     }
-    private let state = Mutex(State())
+    private let state = Locked(State())
 
     init() {}
 
@@ -70,7 +69,7 @@ public final class YoyoLinkClient: Sendable {
         get { relayList.withLock { $0 } }
         set { relayList.withLock { $0 = newValue } }
     }
-    private static let relayList = Mutex<[String]>([])
+    private static let relayList = Locked<[String]>([])
 
     /// The endpoint, bound on first use (UDP on any port; no router mapping; `relays` as its relays).
     public func endpoint() async throws -> LinkEndpoint {
@@ -114,8 +113,16 @@ public final class YoyoLinkClient: Sendable {
     /// nothing is sent). `hints`: more of its addresses (`ip:port`: the pairing link's, Bonjour's) next to the binding's
     /// own; `credential`: what `hello` carries (opaque: `Bearer <token>` for a paired phone, `Pair <code>` to pair);
     /// `device`: who `hello` says this phone is (nil: `ScreenControlDevice.current`). Returns once `welcome` came.
+    @available(iOS 16.0, macOS 13.0, *)
     public func dial(_ binding: ConnectLinkBinding, fingerprint: String, hints: [String] = [], credential: String,
-                     device: ScreenControlDevice? = nil, timeout: Duration = .seconds(6)) async throws -> YoyoLinkConnection {
+                     device: ScreenControlDevice? = nil, timeout: Duration) async throws -> YoyoLinkConnection {
+        try await dial(binding, fingerprint: fingerprint, hints: hints, credential: credential, device: device,
+                       timeoutSeconds: timeout.inSeconds)
+    }
+
+    /// `timeoutSeconds`: how long the dial may take (the same as `timeout`, a `Duration`).
+    public func dial(_ binding: ConnectLinkBinding, fingerprint: String, hints: [String] = [], credential: String,
+                     device: ScreenControlDevice? = nil, timeoutSeconds: TimeInterval = 6) async throws -> YoyoLinkConnection {
         let id: String
         do {
             id = try binding.verified(fingerprint: fingerprint)
@@ -136,10 +143,10 @@ public final class YoyoLinkClient: Sendable {
                                        version: info?["CFBundleShortVersionString"] as? String ?? "0"),
                           features: YoyoLinkConnection.features)
         let target = DialTarget(id: id, relays: binding.relays, direct: direct)
-        let started = ContinuousClock.now
+        let started = KitClock.now
         do {
             let session = try await endpoint.dial(target: target, hello: hello,
-                                                  connectTimeoutMs: UInt64(max(timeout.components.seconds * 1000, 500)))
+                                                  connectTimeoutMs: UInt64(max(timeoutSeconds.rounded(.down) * 1000, 500)))
             let connection = YoyoLinkConnection(session: session)
             Self.emit("link[phone]: connected in \(Self.ms(since: started)) ms, \(connection.pathLabel) "
                       + "\(session.path().remote ?? "?") (\(direct.count) hints)")
@@ -182,7 +189,7 @@ public final class YoyoLinkClient: Sendable {
 
     // MARK: Logs
 
-    private static let logInstalled = Mutex(false)
+    private static let logInstalled = Locked(false)
 
     /// The core's lines (`link: …` are this phone's stats: `link[phone]: …`, as the server logs the ones it gets).
     static func installLog() {
@@ -203,10 +210,7 @@ public final class YoyoLinkClient: Sendable {
         logHandler?(line)
     }
 
-    static func ms(since start: ContinuousClock.Instant) -> Int {
-        let d = ContinuousClock.now - start
-        return Int(d.components.seconds * 1000 + d.components.attoseconds / 1_000_000_000_000_000)
-    }
+    static func ms(since start: TimeInterval) -> Int { KitClock.ms(since: start) }
 
     static func describe(_ error: Error) -> String {
         guard let e = error as? LinkError else { return (error as? LocalizedError)?.errorDescription ?? "\(error)" }
@@ -244,7 +248,7 @@ extension MainActor {
 enum LinkClientKey {
     static var account: String { YoyoHost.key("LinkClientKey") }
     static let service = "YoyoLink"
-    private static let fallback = Mutex<Data?>(nil)
+    private static let fallback = Locked<Data?>(nil)
 
     static func load() -> Data {
         let query: [String: Any] = [

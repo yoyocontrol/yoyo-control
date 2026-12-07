@@ -3,6 +3,7 @@ import YoyoClipboard
 import YoyoCore
 
 /// The kit's Screen page.
+@available(iOS 26.0, *)
 public enum YoyoScreen {
     /// The Screen page for `backend`'s computer, in a navigation controller of its own (`ScreenNavigationController`:
     /// orientation, the status bar, the home indicator and the deferred edge gestures are the page's), its bars hidden:
@@ -69,6 +70,7 @@ public enum YoyoScreen {
 /// permissions); everything else is the same page. The clipboard button, keys and hints show when that computer has a
 /// clipboard (`YoyoComputer.hasClipboard`: `features.clipboard`, else the Mac only). While the screen can't be shown the
 /// backend may offer something to do about it (`ScreenStatus.unavailableAction`: a button that opens a link).
+@available(iOS 26.0, *)
 final class ScreenViewController: UIViewController {
     let session: YoyoScreenSession
     private let picture: YoyoScreenPictureView
@@ -894,6 +896,7 @@ final class ScreenViewController: UIViewController {
     }
 }
 
+@available(iOS 26.0, *)
 extension ScreenViewController: YoyoPageSwipeGate {
     /// A short notice: the host's (`YoyoHost.toast`) or the page's own glass toast.
     func notify(_ text: String) {
@@ -918,6 +921,7 @@ extension ScreenViewController: YoyoPageSwipeGate {
 }
 
 /// Where the Screen page puts the picture and the trackpad. Pure.
+@available(iOS 26.0, *)
 enum ScreenPageLayout {
     /// The trackpad is at least this tall (the picture narrows to leave it that).
     static let minPadHeight: CGFloat = 160

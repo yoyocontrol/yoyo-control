@@ -10,6 +10,7 @@ import simd
 
 /// The video's pictures for the drop, from the decoders' queues (`ScreenVideoOutput`'s mirror): keeps the newest and
 /// wakes the drop on main to draw it.
+@available(iOS 26.0, *)
 final class ScreenDropFrames: @unchecked Sendable {
     private let lock = NSLock()
     private var newest: CVPixelBuffer?
@@ -40,6 +41,7 @@ final class ScreenDropFrames: @unchecked Sendable {
 /// video's decoded pictures), magnified in the middle and refracted with a rainbow at the bevel, with light on its rim
 /// and a faint shadow around it. Outside that the layer is transparent, so the page's own picture shows. Driven by springs every frame while it
 /// moves (`ScreenDropMotion`); a new video picture redraws it at rest. Never takes touches.
+@available(iOS 26.0, *)
 final class ScreenDropView: UIView {
     override class var layerClass: AnyClass { CAMetalLayer.self }
     private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
@@ -229,6 +231,7 @@ final class ScreenDropView: UIView {
 
 /// A value carried across threads where it is only handed over, never shared (a texture made on a background queue,
 /// an image read there).
+@available(iOS 26.0, *)
 struct UncheckedSendable<T>: @unchecked Sendable {
     let value: T
     init(_ value: T) { self.value = value }
@@ -237,6 +240,7 @@ struct UncheckedSendable<T>: @unchecked Sendable {
 /// The Metal side of the drop: one device, queue and pipeline for the app (the shader is compiled from source once,
 /// off the main thread, the first time a screen page opens), the video pictures' texture cache.
 @MainActor
+@available(iOS 26.0, *)
 final class ScreenDropRenderer {
     static let shared = ScreenDropRenderer()
     nonisolated static let log = Logger(subsystem: "ca.sarria.yoyocontrol", category: "screen-drop")
@@ -469,6 +473,7 @@ final class ScreenDropRenderer {
 }
 
 /// The drop's shader (compiled at run time: no Metal toolchain needed to build the app). Mirrors `ScreenDropShape`.
+@available(iOS 26.0, *)
 enum ScreenDropShader {
     static let source = """
     #include <metal_stdlib>

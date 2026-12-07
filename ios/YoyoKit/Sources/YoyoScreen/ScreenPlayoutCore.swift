@@ -52,6 +52,7 @@ import YoyoCore
 /// A/V sync (`syncFloor`, ScreenAVSync): while watching, smooth pictures wait this much longer for the Mac's sound
 /// (Bluetooth's output latency, a deeper sound buffer); the extra wait in use moves to it by at most `rampPerSecond`
 /// either way, is 0 at once when interactive starts, and room is made in the queue for the pictures it holds.
+@available(iOS 26.0, *)
 struct ScreenPlayout<Picture> {
     struct Config: Sendable {
         var window: Double = 3
@@ -409,6 +410,7 @@ struct ScreenPlayout<Picture> {
 /// path's minimum round trip, at most 45 ms (from the latest ack answer's `net.rttMs.min`,
 /// `ScreenStreamStats.freshRttMin`); without one, none on a LAN and 30 ms on a remote path. Under 8 ms it is none: the
 /// LAN keeps showing on arrival.
+@available(iOS 26.0, *)
 enum ScreenTouchBudget {
     static let share = 0.25
     static let cap = 0.045

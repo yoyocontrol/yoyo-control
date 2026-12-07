@@ -2,7 +2,7 @@
 
 Yoyo Control 的手机端：经 uu Link 连 Mac 上的 Yoyo Control.app（配对与远程访问见 `../docs/REMOTE.md`，Link 见 `../docs/LINK.md`，流与输入见 `../docs/PROTOCOL.md`）。
 
-- **`YoyoKit/`**：iOS 的 kit（Swift Package，iOS 26+，包在仓库根 `Package.swift`：SwiftPM 的远程依赖要求包在仓库根），
+- **`YoyoKit/`**：iOS 的 kit（Swift Package，包声明 iOS 15：连接用的 kit 在 15 上能跑，页面的 kit 要 iOS 26，见「Kit」末尾；包在仓库根 `Package.swift`：SwiftPM 的远程依赖要求包在仓库根），
   七个 product，见下「Kit」。屏幕页本身（画面解码与平滑播放、声音与音画同步、手势 / 键盘 / 修饰键、显示器切换、
   控制权与「别的手机在控制」（打开时只看，第一次真正输入或点胶囊上的「开始控制」/「接管」才拿控制权：`ScreenControlPolicy`，`../docs/PROTOCOL.md`「客户端什么时候拿控制权」）、
   剪贴板键与提示）、剪贴板页，加上 Yoyo Control 自己的后端 `YoyoDirect`：配对（`YoyoInvite`、
@@ -13,7 +13,7 @@ Yoyo Control 的手机端：经 uu Link 连 Mac 上的 Yoyo Control.app（配对
 
 ```sh
 cd ios/App && xcodegen generate && open YoyoControl.xcodeproj      # 真机：选自己的 iPhone 运行
-xcodebuild test -scheme YoyoKit-Package -destination 'platform=iOS Simulator,name=iPhone 18 Pro' -collect-test-diagnostics never   # 仓库根，kit 的全部测试
+YOYO_KIT_TESTS=1 xcodebuild test -scheme YoyoKit-Package -destination 'platform=iOS Simulator,name=iPhone 18 Pro' -collect-test-diagnostics never   # 仓库根，kit 的全部测试（YOYO_KIT_TESTS：整包按 iOS 26 构建，见「Kit」）
 python3 ios/Scripts/l10n.py check                                  # 每个 kit 的字符串表：L("…") 都有键和 zh-Hans
 ios/App/testflight.sh                                              # Release 归档、分发签名、上传 TestFlight（要求见脚本开头）
 ```
@@ -129,6 +129,13 @@ takeButton.addAction(UIAction { _ in Task { try? await session.takeControl() } }
 
 版本：私有期按 commit 固定（`revision:`），另打人看的 tag `kit-vX.Y.Z`（不用纯 semver tag：会和 App 的版本混）；
 kit 有改动就升 patch，不挪 tag。
+
+最低系统：包声明 iOS 15。**连接用的 kit**（YoyoCore、YoyoConnect、YoyoLink、YoyoLinkClient、YoyoAccount）在 iOS 15 上能跑：
+锁是 `Locked`（`Mutex` 是 18 的），时间是秒 + `KitClock`（`Duration` / `ContinuousClock` 是 16 的；公开接口里 `Duration` 的写法都留着，
+标成 iOS 16 起可用，存的是旁边 `…Seconds` 那个值；`YoyoRouting` 的两个等待是 `decisionWaitSeconds` / `openTimeoutSeconds`）。
+**页面的 kit**（YoyoScreen、YoyoClipboard、YoyoTerminal、YoyoDirect、YoyoPro）建在 Liquid Glass 和 18 的 Synchronization 上，
+每个顶层声明都是 `@available(iOS 26.0, *)`：最低系统更低的 App 能链接它们，从 iOS 26 起提供这些页面（用处要 `#available`）。
+新加的顶层声明照样标上。kit 自己的测试要用到页面，所以测试时设 `YOYO_KIT_TESTS=1`，`Package.swift` 就把整包的最低系统设成 iOS 26。
 
 ## YoyoConnect
 

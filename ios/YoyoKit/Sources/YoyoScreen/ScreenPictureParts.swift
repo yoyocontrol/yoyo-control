@@ -7,6 +7,7 @@ import YoyoCore
 
 /// The trackpad's panel (`YoyoTrackpadView`): a rounded, faintly filled panel with a hint in the middle; its rim lights
 /// up while a finger is off it. Draws only (the trackpad takes the fingers).
+@available(iOS 26.0, *)
 final class ScreenTrackpadSurface: UIView {
     private let hintLabel = UILabel()
     private let icon = UIImageView(image: UIImage(systemName: "rectangle.and.hand.point.up.left"))
@@ -79,6 +80,7 @@ final class ScreenTrackpadSurface: UIView {
 /// `pointerScale` and springs back while a faint ring (`ringDiameter` pt, alpha `ringAlpha` → 0) spreads from where it
 /// points, over about `duration`. With Reduce Motion nothing scales: the ring only fades. Without a client-drawn pointer
 /// (the pictures carry the Mac's) only the ring shows.
+@available(iOS 26.0, *)
 struct ScreenClickFeedback: Equatable, Sendable {
     static let pointerScale: CGFloat = 0.92
     /// A drag holds the pointer this small until it lets go (`YoyoScreenPictureView.setPressed`).
@@ -104,6 +106,7 @@ struct ScreenClickFeedback: Equatable, Sendable {
 /// Watches the fingers without taking part in any gesture: the first one down, the last one up (a finger down makes
 /// playback show pictures at once, and shows the loupe). Never begins, never prevents or delays another recognizer or
 /// the touches.
+@available(iOS 26.0, *)
 final class ScreenTouchObserver: UIGestureRecognizer {
     var onFirstDown: (() -> Void)?
     var onAllUp: (() -> Void)?
@@ -222,6 +225,7 @@ final class ScreenTouchObserver: UIGestureRecognizer {
 /// the double tap still waits for a second tap (about 0.35 s) it stays failed, so the touch right after a tap could
 /// neither move the pointer nor drag ("tap, then touch and drag" never armed). Unbound, it is reset with each touch.
 /// Taps that moved are kept from clicking by `ScreenTapGate` instead.
+@available(iOS 26.0, *)
 final class ScreenTrackpadPan: UIPanGestureRecognizer {
     override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
     override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
@@ -231,6 +235,7 @@ final class ScreenTrackpadPan: UIPanGestureRecognizer {
 /// fingers are doing, the way a Mac badges its pointer while dragging: a hand while a drag holds the button, arrows
 /// along the scroll's axis while two fingers scroll (both ways until the axis is decided), leaning the way the fingers
 /// go (`lean`). The glass materializes (its effect animates, never its alpha); the pointer itself stays as it is.
+@available(iOS 26.0, *)
 final class ScreenPointerBadge: UIView {
     enum Kind: Equatable {
         case drag
@@ -324,6 +329,7 @@ final class ScreenPointerBadge: UIView {
 }
 
 /// The pointer drawn when the Mac's shape is missing or doesn't decode: a black arrow with a white edge, like the Mac's.
+@available(iOS 26.0, *)
 enum ScreenFallbackPointer {
     /// The arrow's box (points) and its tip, the hotspot, as a fraction of it.
     static let size = CGSize(width: 13, height: 20)
@@ -356,6 +362,7 @@ enum ScreenFallbackPointer {
 }
 
 /// A view whose layer is an `AVSampleBufferDisplayLayer` stretched over its bounds (the picture covers the display).
+@available(iOS 26.0, *)
 final class ScreenVideoLayerView: UIView {
     override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
     var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }

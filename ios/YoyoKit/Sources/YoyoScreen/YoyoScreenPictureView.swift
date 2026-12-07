@@ -20,6 +20,7 @@ import YoyoCore
 /// For a transition, `pictureContentView` is the view that draws the picture and `snapshotView()` a still of it; for
 /// Picture in Picture, `videoDisplayLayer`.
 @MainActor
+@available(iOS 26.0, *)
 public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
     public let session: YoyoScreenSession
 
@@ -781,6 +782,7 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
     }
 }
 
+@available(iOS 26.0, *)
 extension UIView {
     /// The view controller this view is the view of, or inside.
     var hostController: UIViewController? {

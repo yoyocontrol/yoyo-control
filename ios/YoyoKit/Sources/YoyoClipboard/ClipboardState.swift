@@ -7,6 +7,7 @@ import YoyoCore
 /// anyone observes it (`YoyoBackend.events()`). Never kept on disk: what a computer copied is live data and may be
 /// private. Main actor.
 @MainActor
+@available(iOS 26.0, *)
 public final class YoyoClipboardState {
     /// The last answer (nil: none yet, or the last load failed before any answer).
     public private(set) var status: ClipboardStatus?
@@ -165,6 +166,7 @@ public final class YoyoClipboardState {
 }
 
 /// A weak reference.
+@available(iOS 26.0, *)
 final class Weak {
     weak var value: AnyObject?
     init(_ value: AnyObject) { self.value = value }

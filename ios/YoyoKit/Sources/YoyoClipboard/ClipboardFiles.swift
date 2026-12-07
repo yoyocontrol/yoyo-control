@@ -5,6 +5,7 @@ import YoyoCore
 
 /// The files the clipboard's moves keep for a moment: copies of picked items before they are sent, the computer's
 /// files before they are shared or saved. In the app's temporary folder, one folder per file (its name kept).
+@available(iOS 26.0, *)
 package enum ClipboardFiles {
     package static var root: URL { FileManager.default.temporaryDirectory.appending(path: "YoyoClipboard", directoryHint: .isDirectory) }
 
@@ -78,6 +79,7 @@ package enum ClipboardFiles {
 }
 
 /// A file the computer can't take (bigger than the backend's `clipboardFileLimit`).
+@available(iOS 26.0, *)
 package struct ClipboardTooLarge: Error, Equatable {
     package let filename: String
 
@@ -90,6 +92,7 @@ package struct ClipboardTooLarge: Error, Equatable {
 
 /// An item provider carried across the concurrency boundary (`NSItemProvider` isn't `Sendable`; each is used from one
 /// task at a time).
+@available(iOS 26.0, *)
 package struct ClipboardProvider: @unchecked Sendable {
     package let value: NSItemProvider
     package init(_ value: NSItemProvider) { self.value = value }

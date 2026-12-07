@@ -4,6 +4,7 @@ import YoyoCore
 import YoyoLinkClient
 
 /// The way to a Mac: a uu Link session (docs/LINK.md). Requests go over it as RPC, the Screen page's media on it.
+@available(iOS 26.0, *)
 struct DirectLink: Sendable {
     let connection: YoyoLinkConnection
 
@@ -21,6 +22,7 @@ struct DirectLink: Sendable {
 
 /// The way one Screen page reaches a Mac, shared by the backend (the session its requests go over) and the page's
 /// routing (a `YoyoConnector` over `DirectConnect`): one link session at a time, a new one when it ends. Thread-safe.
+@available(iOS 26.0, *)
 final class DirectWays: @unchecked Sendable {
     let connect: ConnectWays<DirectLink>
     /// Whether a path off the local network may be used (Pro, `RemoteAccess`).
@@ -81,6 +83,7 @@ final class DirectWays: @unchecked Sendable {
 }
 
 /// What the routing does on the network, as a closure (tests replace it).
+@available(iOS 26.0, *)
 struct DirectProbes: Sendable {
     /// A link session to the Mac (its binding checked against its pin, `Bearer <token>` in `hello`); `pro`: whether
     /// a path off the local network counts.
@@ -90,6 +93,7 @@ struct DirectProbes: Sendable {
 }
 
 /// Yoyo Control's one candidate for YoyoConnect: the Mac's link session, whatever its path (the stats line says it).
+@available(iOS 26.0, *)
 enum DirectConnect {
     static let linkId = "link"
 

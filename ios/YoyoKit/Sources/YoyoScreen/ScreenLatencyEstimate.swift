@@ -8,6 +8,7 @@ import YoyoCore
 /// picture's way back (half the ack round trip's min; half the input p50 while the server hasn't graded the stream),
 /// the playout's hold (`ScreenStreamStats.Playout.hold`, 0 on arrival), the decode time and one refresh of the display.
 /// Milliseconds; nil when no round trip is known. Pure.
+@available(iOS 26.0, *)
 enum ScreenLatencyEstimate {
     /// The Mac's part: capture 14 + encode ~12 + write.
     static let macMs = 30.0

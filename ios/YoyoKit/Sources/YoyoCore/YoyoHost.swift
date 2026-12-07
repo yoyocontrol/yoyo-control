@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 import UIKit
 
 /// What the app around the kits decides: their colours, what happens to an error, the language, how the Screen page is
@@ -41,7 +40,7 @@ public struct YoyoHost: Sendable {
 
     public init() {}
 
-    private static let state = Mutex(YoyoHost())
+    private static let state = Locked(YoyoHost())
 
     /// The host in use.
     public static var current: YoyoHost {

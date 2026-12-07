@@ -4,6 +4,7 @@ import YoyoCore
 /// Whether the Screen page's computer has a clipboard (`YoyoComputer.hasClipboard`, which can change as `GET /screen`
 /// answers), and which observer of the `clipboard` resource is the current one: an observer can't be removed, so one
 /// from before the clipboard went away (or came back) is told apart by its epoch and ignored.
+@available(iOS 26.0, *)
 public struct ScreenClipboardGate: Equatable, Sendable {
     package enum Change: Equatable, Sendable {
         /// Observe the resource now, as `epoch`.
@@ -45,6 +46,7 @@ public struct ScreenClipboardGate: Equatable, Sendable {
 /// the hints over the picture come from it (plain values; the page feeds them `UIPasteboard.general.changeCount` and the
 /// `clipboard` resource). Nothing is read from the phone's pasteboard but its change count and whether it has strings /
 /// links / images, so no paste notice ever shows for a hint.
+@available(iOS 26.0, *)
 package struct ScreenClipboardMarks: Equatable, Sendable {
     /// The phone's `changeCount` last pasted on the Mac, put there by Copy from Mac, or seen in the open menu (nil: none
     /// this run, so whatever the phone holds counts as new).
@@ -88,6 +90,7 @@ package struct ScreenClipboardMarks: Equatable, Sendable {
 
 /// The hint pills over the picture (one at a time: the newer replaces the older; each goes after `duration` or at any
 /// input). Which one a moment calls for.
+@available(iOS 26.0, *)
 package enum ScreenClipboardHint: Equatable, Sendable {
     /// "iPhone clipboard: text — Paste on Mac": tap = Paste on Mac.
     case phone(ClipboardActions.PhoneKind)

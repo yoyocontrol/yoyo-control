@@ -4,6 +4,7 @@ import YoyoCore
 
 /// The display menu's words (`ScreenViewController.updateDisplayMenu`), kept out of UIKit so they can be tested: the
 /// menu (titled `Display`) lists the displays by name with their size in pixels.
+@available(iOS 26.0, *)
 enum ScreenDisplayMenuText {
     /// A display's name: what macOS calls it, else its kind; when neither is said, the main display or a number
     /// (`index` is its place in the list).

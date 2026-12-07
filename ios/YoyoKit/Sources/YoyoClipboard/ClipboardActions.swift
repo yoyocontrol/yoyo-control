@@ -4,6 +4,7 @@ import YoyoCore
 // MARK: - Actions (pure logic; the Clipboard page, a preview row and the Screen page's keys ask it)
 
 /// What the clipboard UI may do with a status and what a move builds, without UIKit (tested on its own).
+@available(iOS 26.0, *)
 public enum ClipboardActions {
     /// The buttons under the "On your Mac" card, and whether the phone may send anything.
     package struct Enabled: Equatable {
@@ -182,6 +183,7 @@ public enum ClipboardActions {
 
 // MARK: - The Screen page's entries (the bar's menu, the keys, the hints on the picture)
 
+@available(iOS 26.0, *)
 extension ClipboardActions {
     /// What the phone's pasteboard holds, as far as can be told without reading it (`hasImages` / `hasURLs` /
     /// `hasStrings`: no paste notice): the richest of them.
@@ -291,6 +293,7 @@ extension ClipboardActions {
     }
 }
 
+@available(iOS 26.0, *)
 extension ClipboardActions {
     /// "95 MB" (a size limit, in the host's locale).
     package static func sizeText(_ bytes: Int) -> String {

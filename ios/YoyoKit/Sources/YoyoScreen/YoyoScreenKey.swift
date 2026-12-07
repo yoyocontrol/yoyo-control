@@ -4,6 +4,7 @@ import YoyoCore
 /// what it shows and what it presses (a key name of `POST /input`, docs/PROTOCOL.md「输入」, with modifiers of its own).
 /// The armed modifiers apply too. A host picks the keys its users need (Esc and the arrows; Page Up / Page Down and F5
 /// for slides; ⌘Tab…); `standard` is what the kit's bar has without one.
+@available(iOS 26.0, *)
 public struct YoyoScreenKey: Sendable, Equatable, Hashable {
     /// What the button says: a glyph ("←", "⇞") or a short word ("esc", "F5"). Shown when there is no `symbol`.
     public var title: String

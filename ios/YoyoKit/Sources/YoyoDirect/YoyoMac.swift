@@ -6,6 +6,7 @@ import YoyoCore
 /// A Mac this phone paired with (docs/REMOTE.md「配对」): who it is (`id` = its server id), the key it is pinned to,
 /// this phone's token for it, and its uu Link binding (how it is reached, docs/LINK.md). The app keeps it in the
 /// keychain.
+@available(iOS 26.0, *)
 public struct YoyoMac: Codable, Sendable, Equatable, Identifiable {
     /// The Mac's `serverId`.
     public let id: String
@@ -51,6 +52,7 @@ public struct YoyoMac: Codable, Sendable, Equatable, Identifiable {
 }
 
 /// The pairing QR code's URL: `yoyocontrol://pair?v=2&id=&n=&fp=&l=&lk=&ls=[&lp=][&a=]&c=` (docs/REMOTE.md「配对」).
+@available(iOS 26.0, *)
 public struct YoyoInvite: Sendable, Equatable {
     public let id: String
     public let name: String

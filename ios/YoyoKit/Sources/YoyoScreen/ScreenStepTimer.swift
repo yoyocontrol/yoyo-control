@@ -8,6 +8,7 @@ import YoyoCore
 /// (`screen-stop` in the `ca.sarria.yoyocontrol` subsystem, and to `YoyoHost.log` when the host set one). Cheap: a
 /// clock read per step. Main actor.
 @MainActor
+@available(iOS 26.0, *)
 final class ScreenStepTimer {
     nonisolated static let log = Logger(subsystem: "ca.sarria.yoyocontrol", category: "screen-stop")
     nonisolated static let signposter = OSSignposter(subsystem: "ca.sarria.yoyocontrol", category: .pointsOfInterest)

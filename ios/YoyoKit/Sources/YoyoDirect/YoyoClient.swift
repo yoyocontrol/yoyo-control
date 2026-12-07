@@ -6,6 +6,7 @@ import YoyoLinkClient
 
 /// Pairing with a Mac and reaching it (docs/REMOTE.md): both over uu Link (docs/LINK.md), its binding checked against
 /// the Mac's pinned key before every dial.
+@available(iOS 26.0, *)
 public enum YoyoClient {
     public enum Failure: LocalizedError, Equatable {
         /// The Mac didn't answer (asleep or offline, Yoyo Control not running, remote access off).

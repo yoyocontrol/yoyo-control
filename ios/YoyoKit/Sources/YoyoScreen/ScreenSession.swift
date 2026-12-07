@@ -7,6 +7,7 @@ import YoyoCore
 /// The Screen page's view of a `ScreenSession`: what is shown (the display, whether it can be), and where the session's
 /// pictures, pointer and connection state go. Main actor.
 @MainActor
+@available(iOS 26.0, *)
 protocol ScreenSessionHost: AnyObject {
     /// The display shown (nil = the server's default, the main one).
     var displayId: UInt32? { get }
@@ -31,6 +32,7 @@ protocol ScreenSessionHost: AnyObject {
     func sessionAudioChanged()
 }
 
+@available(iOS 26.0, *)
 extension ScreenStreamOptions {
     /// What the screen page asks for, for every display: video (HEVC where it decodes in hardware, else H.264), a fresh
     /// stream id with acks, the pointer as cursor parts (the computer leaves it out of the pictures), and status parts.
@@ -40,10 +42,12 @@ extension ScreenStreamOptions {
 }
 
 /// Video that can't be played on this stream (`ScreenVideoDecoderCore.Outcome.unplayable`): the stream's failure.
+@available(iOS 26.0, *)
 struct ScreenVideoUnplayable: Error {}
 
 /// A screen stream connection as the session uses it (`ScreenStream`; tests and in-process streams fake it:
 /// `YoyoStreamSource`).
+@available(iOS 26.0, *)
 public protocol ScreenStreamConnection: AnyObject, Sendable {
     func start()
     func cancel()
@@ -51,9 +55,11 @@ public protocol ScreenStreamConnection: AnyObject, Sendable {
     func send(_ request: URLRequest, done: @escaping @Sendable (ScreenStreamReply) -> Void)
 }
 
+@available(iOS 26.0, *)
 extension ScreenStream: ScreenStreamConnection {}
 
 /// A sound stream as the session uses it (`ScreenAudio`; tests fake it).
+@available(iOS 26.0, *)
 protocol ScreenAudioConnection: AnyObject, Sendable {
     func start()
     func stop()
@@ -61,10 +67,12 @@ protocol ScreenAudioConnection: AnyObject, Sendable {
     var stats: ScreenAudio.Stats { get }
 }
 
+@available(iOS 26.0, *)
 extension ScreenAudio: ScreenAudioConnection {}
 
 /// A sound stream that plays nothing (`YoyoStreamSource.openAudio` → `.silent`): the speaker button shows as if the
 /// computer had sound.
+@available(iOS 26.0, *)
 final class ScreenSilentAudio: ScreenAudioConnection, @unchecked Sendable {
     func start() {}
     func stop() {}
@@ -74,6 +82,7 @@ final class ScreenSilentAudio: ScreenAudioConnection, @unchecked Sendable {
 
 /// A backend whose streams are served in-process (a demo computer, UI tests) rather than over HTTP: the Screen page
 /// asks it for a stream's and the sound's connection before running their requests itself.
+@available(iOS 26.0, *)
 public protocol YoyoStreamSource: Sendable {
     /// The picture stream `request` asks for: parts to `onPart` (a video part's headers say its codec, size and seq),
     /// `onOpen` once with its `X-Stream-Codec` (nil: none), `onEnd` when it ends (nil: cleanly).
@@ -85,6 +94,7 @@ public protocol YoyoStreamSource: Sendable {
 }
 
 /// What an in-process backend plays as sound.
+@available(iOS 26.0, *)
 public enum YoyoLocalAudio: Sendable {
     /// Nothing (silence), with the speaker button shown.
     case silent
@@ -101,6 +111,7 @@ public enum YoyoLocalAudio: Sendable {
 /// control and focus through `control` / `focus` (the way in use; on a failure the routing may name another).
 /// Pictures, the pointer and the connection state go to the `host` (the page). Main actor.
 @MainActor
+@available(iOS 26.0, *)
 final class ScreenSession {
     /// How the session reaches the network (`live`; tests fake the streams).
     struct Environment {

@@ -9,6 +9,7 @@ import YoyoCore
 /// and tells the decoder about a gap in `X-Frame-Seq` (a lost part), so it waits for a key picture. A due playout
 /// report (`ScreenStreamStats.takeReport`) rides the ack. `stop()` ends it all: no more acks, the decoder is
 /// invalidated.
+@available(iOS 26.0, *)
 final class ScreenStreamRouter: Sendable {
     struct Handlers: Sendable {
         /// A video decoder for `codec` (nil: video isn't possible, the part is dropped).

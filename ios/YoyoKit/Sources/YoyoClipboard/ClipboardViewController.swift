@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 import YoyoCore
 
 /// The kit's pages for a computer's clipboard.
+@available(iOS 26.0, *)
 public enum YoyoClipboard {
     /// The Clipboard page for `backend`'s computer: push it, or present it in a navigation controller (give it a close
     /// button then). `computer`: whose words it uses (the Mac's, or another computer's).
@@ -17,6 +18,7 @@ public enum YoyoClipboard {
 /// files), which land on the computer's clipboard (files in its Downloads too). An app pushes it from its own row; the
 /// Screen page's "Copy from Mac" opens it as a sheet for a files item. Another computer than a Mac: "computer" in the
 /// words (`host`).
+@available(iOS 26.0, *)
 final class ClipboardViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
     private enum Row: Hashable { case card, file(Int), actions, paste, photos, files }
 
@@ -519,6 +521,7 @@ final class ClipboardViewController: UIViewController, UITableViewDataSource, UI
 // MARK: - Cells
 
 /// The "On your Mac" card: the kind's glyph and title, the content (text / thumbnail / a quiet state line), the footer.
+@available(iOS 26.0, *)
 final class ClipboardCardCell: UITableViewCell {
     private let glyph = UIImageView()
     private let titleLabel = UILabel()
@@ -660,6 +663,7 @@ final class ClipboardCardCell: UITableViewCell {
 }
 
 /// Copy · Share · Save under the card.
+@available(iOS 26.0, *)
 final class ClipboardActionsCell: UITableViewCell {
     var onCopy: (() -> Void)?
     var onShare: (() -> Void)?

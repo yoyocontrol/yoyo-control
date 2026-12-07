@@ -13,6 +13,7 @@ import YoyoCore
 /// takes the screen first), and it comes up by itself when a click focuses something that takes typing
 /// (`showsForFocus`). It goes when the session stops controlling the screen or stops.
 @MainActor
+@available(iOS 26.0, *)
 public final class YoyoScreenKeyboard: UIView {
     public let session: YoyoScreenSession
     /// It may come up (false: never, e.g. a landscape layout without room for it; it goes now).

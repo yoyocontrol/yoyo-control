@@ -12,6 +12,7 @@ import YoyoCore
 /// is a gap between two shown live pictures (`macTime`: their `X-Frame-Time`, seconds) that is longer than the gap
 /// between their macTimes by 150 / 300 ms or more (`stalls`): the picture froze while the Mac's content moved (a pause of the content
 /// is not one). Pure (`ScreenStreamStats` holds one under its lock).
+@available(iOS 26.0, *)
 struct ScreenPlayoutMeter {
     var window: Double = 3
     var pause: Double = 0.25
@@ -98,6 +99,7 @@ struct ScreenPlayoutMeter {
 /// at up to 120 Hz while pictures come, and pauses after `idleAfter` without one. Pictures go to the
 /// `ScreenVideoOutput` (whose snapshot is therefore the last one shown); `onShown` is called after each, on the
 /// playout thread. After `stop()` nothing more is shown and the waiting pictures are let go. Thread-safe.
+@available(iOS 26.0, *)
 final class ScreenPlayer: @unchecked Sendable {
     /// A decoded picture: the pixel buffer, its size in pixels (as the decoder reports it) and its decode time (ms).
     struct Picture: @unchecked Sendable {
@@ -296,6 +298,7 @@ final class ScreenPlayer: @unchecked Sendable {
 }
 
 /// The display link's target: holds the player weakly (a link retains its target until invalidated).
+@available(iOS 26.0, *)
 private final class ScreenPlayerTarget: NSObject {
     weak var player: ScreenPlayer?
     init(_ player: ScreenPlayer) { self.player = player }
@@ -307,6 +310,7 @@ private final class ScreenPlayerTarget: NSObject {
 
 /// The thread the players' display links run on, with its own run loop: a busy main thread never delays a picture.
 /// Made on first use and kept.
+@available(iOS 26.0, *)
 final class ScreenPlayoutThread: Thread, @unchecked Sendable {
     static let shared: ScreenPlayoutThread = {
         let t = ScreenPlayoutThread()

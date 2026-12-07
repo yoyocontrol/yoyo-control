@@ -12,6 +12,7 @@ import YoyoCore
 /// the page opens a new one when its sound ends or is turned on (its certificate checked like the video stream's, `trust`) and the
 /// output plays on, starting the new stream in its jitter buffer (`tuning`: the route's). `stop()` ends the stream
 /// (not the output); `onEnd` (on the stream's queue) says why the stream ended by itself.
+@available(iOS 26.0, *)
 final class ScreenAudio: Sendable {
     typealias OnEnd = @Sendable (Error?) -> Void
 
@@ -139,6 +140,7 @@ final class ScreenAudio: Sendable {
 }
 
 /// How a stream's jitter buffer is set up: the route's floor (`ScreenAudioBuffer.Config.route`).
+@available(iOS 26.0, *)
 struct ScreenAudioTuning: Sendable, Equatable {
     var lan = false
     /// The stream follows one that ended by itself: its sound fades in over `ScreenAudioBuffer.resumeFadeIn`.
@@ -160,6 +162,7 @@ struct ScreenAudioTuning: Sendable, Equatable {
 /// The format of the sound stream, from its response's `X-Audio-*` headers. Missing or garbled values take the
 /// defaults (Opus, 48 kHz, stereo, 960 frames a packet); nil when the codec or the channel count is one this client
 /// doesn't play.
+@available(iOS 26.0, *)
 struct ScreenAudioFormat: Sendable, Equatable {
     var codec = "opus"
     var rate: Double = 48_000
@@ -220,6 +223,7 @@ struct ScreenAudioFormat: Sendable, Equatable {
 /// - 503: the Mac can't capture its sound now (no permission, sound off, the tap failed): in `unavailableRetry`;
 /// - any other end (clean, or a failure): at once; when that keeps happening (more than `quickEndsAllowed` streams in a
 ///   row that lived under `quickLifetime`), in `failedRetry`.
+@available(iOS 26.0, *)
 struct ScreenAudioPolicy: Equatable, Sendable {
     enum Action: Equatable, Sendable {
         case giveUp
@@ -253,6 +257,7 @@ struct ScreenAudioPolicy: Equatable, Sendable {
 
 /// Opus packets to Float32 PCM, interleaved (AVAudioConverter; no priming trimmed, so every packet keeps its length
 /// and its place in time). Used on one queue at a time.
+@available(iOS 26.0, *)
 final class ScreenAudioDecoder: @unchecked Sendable {
     let format: ScreenAudioFormat
     private let input: AVAudioFormat
@@ -320,6 +325,7 @@ final class ScreenAudioDecoder: @unchecked Sendable {
 /// it in and leaves the caller its own reference; a full ring takes nothing). Elements left at the end are let go
 /// in `deinit`, on whichever thread drops the ring. One thread pushes and one pops at a time (the users serialize
 /// their side).
+@available(iOS 26.0, *)
 final class ScreenAudioRing<Element>: @unchecked Sendable {
     let capacity: Int
     private let slots: UnsafeMutablePointer<Element>
@@ -371,6 +377,7 @@ final class ScreenAudioRing<Element>: @unchecked Sendable {
 /// The render thread's numbers for everyone else: a sequence lock over atomic words (the writer makes the count odd,
 /// writes, makes it even; a reader retries while it is odd or changed), so a reader gets one callback's numbers whole
 /// and the writer never waits. Doubles as their bits (NaN = none).
+@available(iOS 26.0, *)
 final class ScreenAudioPublished: @unchecked Sendable {
     enum Field: Int, CaseIterable {
         case depth, buffered, need, floor, bump, lead, leadFormula, leadMeasured, sync, jitter, base, playing, delay,
@@ -419,6 +426,7 @@ final class ScreenAudioPublished: @unchecked Sendable {
 }
 
 /// An item from the stream's queue to the render thread, in stream order.
+@available(iOS 26.0, *)
 enum ScreenAudioInboxItem {
     case packet(seq: Int, macTime: Double, arrival: Double, samples: [Float])
     /// A new stream begins (its buffer config; `fadeIn`: its first sound fades in over that long, seconds).
@@ -432,6 +440,7 @@ enum ScreenAudioInboxItem {
 /// stream's queue (to be freed there), the published numbers, and the atomics the control queue sets. No locks, no
 /// allocation, no freeing (see `render`). Made per format; the control queue takes the buffer over only after
 /// `disable()` (the callback in progress, if any, has finished).
+@available(iOS 26.0, *)
 final class ScreenAudioRender: @unchecked Sendable {
     let format: ScreenAudioFormat
     let inbox = ScreenAudioRing<ScreenAudioInboxItem>(capacity: 512)
@@ -612,6 +621,7 @@ final class ScreenAudioRender: @unchecked Sendable {
 /// change restarts the engine (the IO buffer, output latency and Bluetooth are read again), and the buffer starts over
 /// from the next packet's slot (no burst of what waited meanwhile). Engine and session work happens on one queue
 /// shared by every instance (a stopping one gives the session back before the next takes it).
+@available(iOS 26.0, *)
 final class ScreenAudioOutput: @unchecked Sendable {
     /// Whether the Mac's sound mixes with the phone's other sound (the user decided 2026-10-25: no, it stops the
     /// phone's music as video players do).

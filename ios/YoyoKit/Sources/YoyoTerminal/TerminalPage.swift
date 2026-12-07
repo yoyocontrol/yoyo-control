@@ -3,6 +3,7 @@ import UIKit
 import YoyoCore
 
 /// The kit's Terminal page.
+@available(iOS 26.0, *)
 public enum YoyoTerminal {
     /// The Terminal page for `backend`'s computer (`YoyoBackend.hasTerminal`), to push on a navigation controller (the
     /// Screen page's: `YoyoScreen.makePage(backend:host:pages:)`). It shows the navigation bar while it is on top.
@@ -22,6 +23,7 @@ public enum YoyoTerminal {
 /// (kept). The navigation bar's menu lists the computer's terminals (switch to one), opens a new one, or ends this one.
 /// When the shell exits, a card says so and offers a new one.
 @MainActor
+@available(iOS 26.0, *)
 final class TerminalPage: UIViewController, @preconcurrency TerminalViewDelegate {
     private let backend: any YoyoBackend
     private let terminal: PageTerminalView
@@ -508,6 +510,7 @@ final class TerminalPage: UIViewController, @preconcurrency TerminalViewDelegate
 }
 
 /// SwiftTerm's view, saying when it takes the keyboard.
+@available(iOS 26.0, *)
 final class PageTerminalView: TerminalView {
     var onFocus: (() -> Void)?
 
@@ -519,6 +522,7 @@ final class PageTerminalView: TerminalView {
 }
 
 /// A deferred menu's completion, handed to the main actor's task.
+@available(iOS 26.0, *)
 private struct MenuReply: @unchecked Sendable {
     let done: ([UIMenuElement]) -> Void
     init(_ done: @escaping ([UIMenuElement]) -> Void) { self.done = done }
@@ -526,6 +530,7 @@ private struct MenuReply: @unchecked Sendable {
 
 /// The card over the terminal when it can't go on (ended, off, elsewhere): what happened and the one thing to do.
 @MainActor
+@available(iOS 26.0, *)
 final class TerminalCard: UIView {
     private let effect = UIVisualEffectView(effect: UIGlassEffect())
     private let title = UILabel()

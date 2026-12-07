@@ -31,6 +31,7 @@ import YoyoCore
 /// a `changed`; scrolls without a phase add up as before). A refusal comes back later (`ScreenSession.onInputError`);
 /// a send that throws (too many unacknowledged events: 429) goes to `failed` at once.
 @MainActor
+@available(iOS 26.0, *)
 final class ScreenInputQueue {
     typealias Send = @Sendable (ScreenInput) async throws -> Void
 

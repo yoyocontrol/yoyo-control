@@ -349,8 +349,11 @@ public final class AccountClient: @unchecked Sendable {
     // MARK: HTTP
 
     private func call(_ method: String, _ path: String, query: [String: String] = [:], body: [String: Any]? = nil, auth: Bool = true) async throws -> [String: Any] {
-        var url = server.appending(path: path)
-        if !query.isEmpty { url.append(queryItems: query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }) }
+        var url = server.appendingPathComponent(path)
+        if !query.isEmpty, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            parts.queryItems = (parts.queryItems ?? []) + query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+            url = parts.url ?? url
+        }
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.httpMethod = method
         if auth {

@@ -21,6 +21,7 @@ import YoyoCore
 /// they do what they do); no touch at all lets go when the window runs out. Fingers resting on the glass hold the window open until they move or lift.
 /// Interrupted (the gesture cancelled, the page went away): `up` where the pointer was. Times are the caller's clock
 /// (seconds), so this stays a plain value.
+@available(iOS 26.0, *)
 struct ScreenDrag: Equatable, Sendable {
     enum Phase: Equatable, Sendable {
         case idle
@@ -118,6 +119,7 @@ struct ScreenDrag: Equatable, Sendable {
 /// A tap, then a touch within `window` of it and near where the tap was: armed while that touch is down, and if it
 /// moves (the one-finger pan begins) it drags (`take`) — a Mac trackpad's "tap to drag". The tap before it clicks
 /// nothing then. A second finger disarms it.
+@available(iOS 26.0, *)
 struct ScreenTapToDrag: Equatable, Sendable {
     /// The longest from the tap's lift to the next touch (seconds): a double tap's tempo. A finger coming back later to
     /// move the pointer on after a click only moves it.
@@ -166,6 +168,7 @@ struct ScreenTapToDrag: Equatable, Sendable {
 /// never comes to rest, however short its way). A finger that moves more than `stillness` first, or a second finger,
 /// disarms it for this touch; lifting an armed finger without moving does nothing (it was no tap:
 /// `ScreenTapSpotter.maxDuration` is the same delay).
+@available(iOS 26.0, *)
 struct ScreenHoldToDrag: Equatable, Sendable {
     /// How long the finger rests before the drag arms (seconds): iOS's own long press.
     static let delay: TimeInterval = 0.5
@@ -235,6 +238,7 @@ struct ScreenHoldToDrag: Equatable, Sendable {
 /// also answer for a touch that moved. Its answer counts only for touches the spotter saw as taps (`ScreenTapSpotter`):
 /// a single tap for the newest tap not yet clicked (the tap before a touch that moves is still a click), a double tap
 /// only when the last two touches were both taps, each tap clicked once. Times are the caller's clock (seconds).
+@available(iOS 26.0, *)
 struct ScreenTapGate: Equatable, Sendable {
     /// An answer this long after its tap is stale (the recognizers decide in about 0.35 s).
     static let maxAge: TimeInterval = 1
@@ -289,6 +293,7 @@ struct ScreenTapGate: Equatable, Sendable {
 /// display. The acceleration is relative to the picture, not to the Mac's points: at a normal speed the pointer covers
 /// as much of the picture as the finger covers of the phone, so a full-width swipe crosses the whole display however
 /// small the picture is drawn (a 1728-pt display drawn 870 pt wide in landscape, 440 pt wide in portrait).
+@available(iOS 26.0, *)
 enum ScreenTrackpad {
     /// The curve's speeds (phone points per second): flat at `preciseGain` below `preciseSpeed` (fine work, such as
     /// placing the pointer between two letters), exactly 1 at `normalSpeed` (the pointer tracks the finger on the
@@ -353,6 +358,7 @@ enum ScreenTrackpad {
 /// the screen took, not just one per frame): the path it travelled over the last `window` divided by the time. Faster
 /// to follow than a pan recognizer's velocity. A finger that stopped
 /// sends no samples; its next one, after the pause, counts the pause (it starts slow).
+@available(iOS 26.0, *)
 struct ScreenFingerSpeed: Equatable, Sendable {
     struct Sample: Equatable, Sendable {
         var time: TimeInterval
@@ -420,6 +426,7 @@ struct ScreenFingerSpeed: Equatable, Sendable {
 /// trackpad's gain (about 2 display points per phone point in portrait) turns that into a pointer shaking between two
 /// letters; slow, the cutoff is low and the wobble is gone at the cost of a lag under a point. Fast, the cutoff is
 /// high and the lag stays under `maxLag` points however fast the finger goes.
+@available(iOS 26.0, *)
 struct ScreenFingerSmoother: Equatable, Sendable {
     /// The cutoff (Hz) of a finger at rest.
     static let restCutoff: Double = 3
@@ -460,6 +467,7 @@ struct ScreenFingerSmoother: Equatable, Sendable {
 /// While dragging, a finger resting near the edge of the trackpad (its panel) keeps the pointer moving
 /// that way, faster the closer it is to the edge: so a selection can go on past what one swipe covers (a Mac app
 /// scrolls by itself when a selection's drag reaches its window's edge).
+@available(iOS 26.0, *)
 enum ScreenEdgeMove {
     /// How deep (points) the band along each edge is.
     static let band: CGFloat = 36
@@ -489,6 +497,7 @@ enum ScreenEdgeMove {
 
 /// The loupe over the pointer (`YoyoTrackpadView` on the picture, drawn as a liquid drop: `ScreenDrop`): how big, how much it
 /// magnifies, how it moves.
+@available(iOS 26.0, *)
 enum ScreenLoupe {
     /// The size the loupe aims for: this many phone points per display point (a 1728-pt display on a 440-pt-wide
     /// phone: about 1.8×).
@@ -517,6 +526,7 @@ enum ScreenLoupe {
 
 /// A damped spring toward a target, stepped by the frame (the loupe's position and its presence): Apple's
 /// response / damping-ratio parameters, unit mass. Retargets keep the velocity, so a move or a new touch never jumps.
+@available(iOS 26.0, *)
 struct ScreenSpring: Equatable, Sendable {
     struct Parameters: Equatable, Sendable {
         /// Seconds for one undamped oscillation.
@@ -557,6 +567,7 @@ struct ScreenSpring: Equatable, Sendable {
 /// One step of a two-finger scroll (`YoyoTrackpadView`). `delta`: fractions of the picture's width / height
 /// (positive = see content further right / down: the content moves with the fingers); `velocity`, on `ended`: the
 /// fingers' at lift, in fractions per second, same signs (the Mac scrolls on with it: momentum).
+@available(iOS 26.0, *)
 struct ScreenScrollStep: Equatable, Sendable {
     var delta: CGVector
     var phase: ScreenInput.ScrollPhase
@@ -567,6 +578,7 @@ struct ScreenScrollStep: Equatable, Sendable {
 /// `size`: `began` carries the movement the recognizer needed to start, `changed` the moves since, `ended` the velocity
 /// at lift (zero when cancelled). While not `reporting` (not controlling) the translation is followed but nothing is
 /// reported; a move reported first after that begins the gesture, and only a gesture that began ends.
+@available(iOS 26.0, *)
 struct ScreenTwoFingerScroll: Equatable, Sendable {
     /// The axis a gesture keeps to (UIScrollView's directional lock): decided once the fingers have travelled
     /// `lockDistance`; one axis when its travel is at least `lockRatio` times the other's, else both (a diagonal).
@@ -647,6 +659,7 @@ struct ScreenTwoFingerScroll: Equatable, Sendable {
 /// Tells a tap from the touches alone, the moment the last finger lifts (`ScreenTouchObserver`): quick, still, and how
 /// many fingers were down at most. The tap recognizers answer later (a single tap waits to see whether a second one
 /// follows); this lets the click's feedback show at once.
+@available(iOS 26.0, *)
 struct ScreenTapSpotter: Equatable, Sendable {
     /// Down at most this long: a longer hold arms a drag (`ScreenHoldToDrag.delay`), it doesn't click.
     static let maxDuration: TimeInterval = ScreenHoldToDrag.delay
@@ -680,6 +693,7 @@ struct ScreenTapSpotter: Equatable, Sendable {
 }
 
 /// The gesture card shows once: the first time the page takes control (`Preferences.screenGestureCardSeen`).
+@available(iOS 26.0, *)
 struct ScreenGestureHints: Equatable, Sendable {
     var seen: Bool
 
@@ -697,6 +711,7 @@ struct ScreenGestureHints: Equatable, Sendable {
 /// the last key (the buffer ramps up from what it measured meanwhile). A finger down keeps it on whatever the keys do.
 /// 600 ms covers the Mac's answer to the last input (a round trip and an encode, ~250 ms on 5G) with room for a
 /// second tap or key; longer would keep showing a calm screen without its smoothing.
+@available(iOS 26.0, *)
 struct ScreenInteractivity: Equatable, Sendable {
     static let linger: Duration = .milliseconds(600)
 
@@ -748,6 +763,7 @@ struct ScreenInteractivity: Equatable, Sendable {
 }
 
 /// One row of the gesture card.
+@available(iOS 26.0, *)
 struct ScreenGestureRow: Equatable, Sendable {
     var symbol: String
     var gesture: String
@@ -777,6 +793,7 @@ struct ScreenGestureRow: Equatable, Sendable {
 /// The Screen page's picture zoom: `scale` (1 = fitted) and the display's point (normalized) in the middle of what
 /// shows. Zoomed in, the picture always covers its frame (`clampCenter`); below 1 (a pinch's rubber band) it is
 /// centered.
+@available(iOS 26.0, *)
 struct ScreenZoom: Equatable, Sendable {
     var scale: CGFloat = 1
     var center = CGPoint(x: 0.5, y: 0.5)

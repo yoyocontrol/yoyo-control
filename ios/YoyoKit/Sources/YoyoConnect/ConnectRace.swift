@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 import YoyoCore
 
 /// What came of probing one candidate.
@@ -97,33 +96,78 @@ public struct ConnectPolicy: Sendable {
     /// Happy eyeballs: when each kind's probes start after a race begins, relative to the best kind present (so with
     /// no `lan` candidate the `direct` ones start at once). A `link` candidate starts 250 ms ahead of the others (they
     /// start only when it isn't reached by then; `linkGrace`).
-    public var offsets: [ConnectCandidate.Kind: Duration] = [
-        .link: .milliseconds(-250), .lan: .zero, .direct: .milliseconds(150), .relay: .milliseconds(300),
-        .tunnel: .milliseconds(300),
+    /// In seconds (`offsets` is the same as `Duration`s).
+    public var offsetSeconds: [ConnectCandidate.Kind: TimeInterval] = [
+        .link: -0.25, .lan: 0, .direct: 0.15, .relay: 0.3, .tunnel: 0.3,
     ]
     /// A `link` candidate reached within this long of its race's start still becomes the way when another one won
     /// meanwhile (the stream moves to it); later, it is let go and tried again after `retryInterval`. While it may
     /// still win, a stream about to open waits for it (`decisionWait`).
-    public var linkGrace: Duration = .milliseconds(1500)
+    /// In seconds (`linkGrace` is the same as a `Duration`).
+    public var linkGraceSeconds: TimeInterval = 1.5
     /// A stream about to open while a race may give a better way waits this long for it (`YoyoRouting.decisionWait`).
-    public var decisionWait: Duration = .milliseconds(600)
+    /// In seconds (`decisionWait` is the same as a `Duration`).
+    public var decisionWaitSeconds: TimeInterval = 0.6
     /// A stream on a shortcut whose response hasn't come by then counts as failed there.
-    public var openTimeout: Duration = .seconds(3)
+    /// In seconds (`openTimeout` is the same as a `Duration`).
+    public var openTimeoutSeconds: TimeInterval = 3
     /// After a race that left a better way untried or unreached, or a failure on a shortcut, the next race waits this
     /// long; while on a worse way than the network allows, races run this often.
-    public var retryInterval: Duration = .seconds(30)
+    /// In seconds (`retryInterval` is the same as a `Duration`).
+    public var retryIntervalSeconds: TimeInterval = 30
     /// Acks lost in a row on a shortcut that make it fail.
     public var ackFailuresToLeave = 3
     /// A credential is renewed this long before it expires.
-    public var renewBefore: Duration = .seconds(10 * 60)
+    /// In seconds (`renewBefore` is the same as a `Duration`).
+    public var renewBeforeSeconds: TimeInterval = 10 * 60
     /// After a change of network path, the race waits this long for it to settle.
-    public var pathSettle: Duration = .milliseconds(300)
+    /// In seconds (`pathSettle` is the same as a `Duration`).
+    public var pathSettleSeconds: TimeInterval = 0.3
     /// A shortcut left behind keeps its link this long (a request may still be on it, e.g. a release of control).
-    public var keepRetired: Duration = .seconds(5)
+    /// In seconds (`keepRetired` is the same as a `Duration`).
+    public var keepRetiredSeconds: TimeInterval = 5
     /// What a failed request on a shortcut means.
     public var classify: @Sendable (Error) -> ConnectFailure = ConnectFailure.classify
 
     public init() {}
+}
+
+/// The policy's lengths of time as `Duration`s, as they were first given (iOS 16 and later; the stored values are the
+/// `…Seconds` ones).
+@available(iOS 16.0, macOS 13.0, *)
+extension ConnectPolicy {
+    public var offsets: [ConnectCandidate.Kind: Duration] {
+        get { offsetSeconds.mapValues { .rounded(seconds: $0) } }
+        set { offsetSeconds = newValue.mapValues(\.inSeconds) }
+    }
+    public var linkGrace: Duration {
+        get { .rounded(seconds: linkGraceSeconds) }
+        set { linkGraceSeconds = newValue.inSeconds }
+    }
+    public var decisionWait: Duration {
+        get { .rounded(seconds: decisionWaitSeconds) }
+        set { decisionWaitSeconds = newValue.inSeconds }
+    }
+    public var openTimeout: Duration {
+        get { .rounded(seconds: openTimeoutSeconds) }
+        set { openTimeoutSeconds = newValue.inSeconds }
+    }
+    public var retryInterval: Duration {
+        get { .rounded(seconds: retryIntervalSeconds) }
+        set { retryIntervalSeconds = newValue.inSeconds }
+    }
+    public var renewBefore: Duration {
+        get { .rounded(seconds: renewBeforeSeconds) }
+        set { renewBeforeSeconds = newValue.inSeconds }
+    }
+    public var pathSettle: Duration {
+        get { .rounded(seconds: pathSettleSeconds) }
+        set { pathSettleSeconds = newValue.inSeconds }
+    }
+    public var keepRetired: Duration {
+        get { .rounded(seconds: keepRetiredSeconds) }
+        set { keepRetiredSeconds = newValue.inSeconds }
+    }
 }
 
 /// Racing candidates happy-eyeballs style: each kind starts at its offset, the first to be reached wins, the rest are
@@ -137,22 +181,38 @@ public enum ConnectRace {
     }
 
     /// When each candidate starts: ordered by its kind's offset (then as given), relative to the earliest.
+    public static func plan(_ candidates: [ConnectCandidate], offsetSeconds offsets: [ConnectCandidate.Kind: TimeInterval])
+        -> [(candidate: ConnectCandidate, delay: TimeInterval)] {
+        let start = candidates.map { offsets[$0.kind] ?? 0 }.min() ?? 0
+        return candidates.enumerated()
+            .sorted { (offsets[$0.element.kind] ?? 0, $0.offset) < (offsets[$1.element.kind] ?? 0, $1.offset) }
+            .map { ($0.element, max((offsets[$0.element.kind] ?? 0) - start, 0)) }
+    }
+
+    /// `plan(_:offsetSeconds:)` with `Duration`s.
+    @available(iOS 16.0, macOS 13.0, *)
     public static func plan(_ candidates: [ConnectCandidate], offsets: [ConnectCandidate.Kind: Duration])
         -> [(candidate: ConnectCandidate, delay: Duration)] {
-        let start = candidates.map { offsets[$0.kind] ?? .zero }.min() ?? .zero
-        return candidates.enumerated()
-            .sorted { (offsets[$0.element.kind] ?? .zero, $0.offset) < (offsets[$1.element.kind] ?? .zero, $1.offset) }
-            .map { ($0.element, max((offsets[$0.element.kind] ?? .zero) - start, .zero)) }
+        plan(candidates, offsetSeconds: offsets.mapValues(\.inSeconds)).map { ($0.candidate, .rounded(seconds: $0.delay)) }
     }
 
     /// The first of `candidates` to be reached. `sequential`: one after another in the plan's order (the next only
     /// when the one before failed) instead of the offsets. Returns as soon as one is reached (the others are cancelled,
     /// not waited for); cancelling the caller cancels them all.
+    @available(iOS 16.0, macOS 13.0, *)
     public static func first<Link: Sendable>(_ candidates: [ConnectCandidate], offsets: [ConnectCandidate.Kind: Duration],
                                              sequential: Bool = false,
                                              probe: @escaping @Sendable (ConnectCandidate) async -> ConnectProbe<Link>,
                                              release: @escaping @Sendable (Link) -> Void) async -> Outcome<Link> {
-        let plan = plan(candidates, offsets: offsets)
+        await first(candidates, offsetSeconds: offsets.mapValues(\.inSeconds), sequential: sequential, probe: probe, release: release)
+    }
+
+    /// `first(_:offsets:…)` with the offsets in seconds.
+    public static func first<Link: Sendable>(_ candidates: [ConnectCandidate], offsetSeconds offsets: [ConnectCandidate.Kind: TimeInterval],
+                                             sequential: Bool = false,
+                                             probe: @escaping @Sendable (ConnectCandidate) async -> ConnectProbe<Link>,
+                                             release: @escaping @Sendable (Link) -> Void) async -> Outcome<Link> {
+        let plan = plan(candidates, offsetSeconds: offsets)
         guard !plan.isEmpty else { return .unreachable }
         if sequential {
             var unauthorized = false
@@ -177,7 +237,7 @@ public enum ConnectRace {
                 race.wait(cont)
                 for (c, delay) in plan {
                     race.add(Task {
-                        if delay > .zero { try? await Task.sleep(for: delay) }
+                        if delay > 0 { try? await Task.sleep(seconds: delay) }
                         if Task.isCancelled {
                             race.finish(c, .unreachable)
                             return
@@ -202,11 +262,11 @@ public enum ConnectRace {
             var outcome: Outcome<Link>?
         }
 
-        private let state: Mutex<State>
+        private let state: Locked<State>
         private let release: @Sendable (Link) -> Void
 
         init(count: Int, release: @escaping @Sendable (Link) -> Void) {
-            state = Mutex(State(pending: count))
+            state = Locked(State(pending: count))
             self.release = release
         }
 

@@ -26,6 +26,12 @@ export declare const AUDIO_DECODER_STUCK_MS = 150;
 /** `X-Audio-Video-Offset` when the server doesn't say (ms). */
 export declare const DEFAULT_VIDEO_OFFSET_MS = 31;
 /** `X-Audio-Cookie` as an Opus description: only an OpusHead (else the decoder's defaults for 48 kHz stereo). */
+/**
+ * The gain a volume gives (`ScreenAudio.setVolume`): the volume is the slider's position, 0…1, and loudness is heard
+ * by ratio, so the gain is its square — half way down the slider sounds about half as loud, not barely quieter.
+ * Anything that is no number counts as full. Pure.
+ */
+export declare function volumeGain(volume: number): number;
 export declare function opusDescription(cookie: string | null): Uint8Array | undefined;
 /** `X-Audio-Video-Offset` (ms, may be negative); missing, garbled or beyond ±2 s: DEFAULT_VIDEO_OFFSET_MS. */
 export declare function videoOffsetMs(value: string | null | undefined): number;
@@ -49,6 +55,9 @@ export declare class ScreenAudio implements AVSyncAudio {
     private timer;
     private readonly policy;
     private on;
+    /** The volume here, 0…1 (`setVolume`), and the node that applies it. */
+    private level;
+    private gain;
     /** Which `start()` is under way: one held at `resume()` and overtaken (stopped, started again) opens nothing. */
     private startRun;
     private gaveUp;
@@ -76,6 +85,10 @@ export declare class ScreenAudio implements AVSyncAudio {
     /** `options` (additive): a link to open the sound on, the route's floor. */
     constructor(transport: ScreenTransport, onState: (s: AudioState) => void, options?: ScreenAudioOptions);
     get given(): boolean;
+    /** How loud the computer's sound plays here, 0…1 (1: as it comes; `volumeGain`). It stays across stops and starts,
+     *  and a change is eased over a few milliseconds (no click). The stream, its buffer and the A/V sync don't change. */
+    get volume(): number;
+    setVolume(volume: number): void;
     /** Sound was heard — a packet that is not silence — within `withinMs` of `now`: what a speaker shows as "playing
      *  now", as apart from the stream being open (a computer that plays nothing sends silence, or nothing). */
     heard(now?: number, withinMs?: number): boolean;

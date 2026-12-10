@@ -55,6 +55,15 @@ class YoyoTimedRing extends AudioWorkletProcessor {
 registerProcessor("yoyo-timed-ring", YoyoTimedRing);
 `;
 /** `X-Audio-Cookie` as an Opus description: only an OpusHead (else the decoder's defaults for 48 kHz stereo). */
+/**
+ * The gain a volume gives (`ScreenAudio.setVolume`): the volume is the slider's position, 0…1, and loudness is heard
+ * by ratio, so the gain is its square — half way down the slider sounds about half as loud, not barely quieter.
+ * Anything that is no number counts as full. Pure.
+ */
+export function volumeGain(volume) {
+    const v = Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1;
+    return v * v;
+}
 export function opusDescription(cookie) {
     if (!cookie)
         return undefined;
@@ -84,6 +93,9 @@ export class ScreenAudio {
     timer = null;
     policy = new AudioPolicy();
     on = false;
+    /** The volume here, 0…1 (`setVolume`), and the node that applies it. */
+    level = 1;
+    gain = null;
     /** Which `start()` is under way: one held at `resume()` and overtaken (stopped, started again) opens nothing. */
     startRun = 0;
     gaveUp = false;
@@ -118,6 +130,16 @@ export class ScreenAudio {
     get given() {
         return this.gaveUp;
     }
+    /** How loud the computer's sound plays here, 0…1 (1: as it comes; `volumeGain`). It stays across stops and starts,
+     *  and a change is eased over a few milliseconds (no click). The stream, its buffer and the A/V sync don't change. */
+    get volume() {
+        return this.level;
+    }
+    setVolume(volume) {
+        this.level = Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1;
+        if (this.gain && this.ctx)
+            this.gain.gain.setTargetAtTime(volumeGain(this.level), this.ctx.currentTime, 0.015);
+    }
     /** Sound was heard — a packet that is not silence — within `withinMs` of `now`: what a speaker shows as "playing
      *  now", as apart from the stream being open (a computer that plays nothing sends silence, or nothing). */
     heard(now = performance.now(), withinMs = 1500) {
@@ -147,7 +169,10 @@ export class ScreenAudio {
                     processorOptions: { config: audioSchedulerConfig(this.ctx.sampleRate) },
                 });
                 this.node.port.onmessage = (e) => this.fromWorklet(e.data);
-                this.node.connect(this.ctx.destination);
+                this.gain = this.ctx.createGain();
+                this.gain.gain.value = volumeGain(this.level);
+                this.node.connect(this.gain);
+                this.gain.connect(this.ctx.destination);
             }
             await this.ctx.resume();
         }
@@ -181,6 +206,7 @@ export class ScreenAudio {
         void this.ctx?.close().catch(() => { });
         this.ctx = null;
         this.node = null;
+        this.gain = null;
     }
     /** The stats line's numbers (`audioStatsLine`). */
     stats(now = performance.now()) {

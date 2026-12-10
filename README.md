@@ -39,7 +39,17 @@ What the page does:
 - the dock: one capsule at the bottom (close | trackpad / touch, keyboard, More); More holds full screen, the sound
   toggle (remembered), the display menu, the clipboard menu and the gestures card (the dot for clipboard news shows on
   More too); full screen (a phone: view only like a video, also when turned
-  to landscape; a desktop: keeps control, the picture alone with the dock away); hidden pages / the back-forward cache give control back and close the stream.
+  to landscape; a desktop: keeps control, the picture alone with the dock away); hidden pages / the back-forward cache give control back and close the stream;
+- the device's display stays on while the page shows the computer (the Screen Wake Lock API where the browser has it:
+  a canvas is no video to a browser, so a device left watching would dim and lock; `host.keepAwake: false` leaves it
+  to the system);
+- a page that watches until asked (`host.controlPolicy: "explicit"`): an input without control is dropped and the pill
+  nudged, only the pill's button takes the screen, and in control the pill reads "You have control · Stop" — Stop
+  gives the screen back and the page watches again. The picture and its stream are the same through both: nothing
+  reopens between watching and controlling;
+- the picture alone in the element's box (`immersive`, property and attribute): what full screen shows, without asking
+  the browser for full screen — for a host whose page is the whole view already. A touch device: view only, the
+  pill's button leaves it into control; a mouse: the control policy as it is. Its exit button leaves it.
 
 ## Quick start
 
@@ -161,6 +171,8 @@ screen.host = {
   deviceName: undefined,               // default: "Chrome on Mac"
   onClose: () => history.back(),       // shows the close button (or set the `closable` attribute)
   autoKeyboard: true,                  // false: the soft keyboard only from its button, never by itself
+  keepAwake: true,                     // false: this device's display dims and locks as its system says while the page shows
+  controlPolicy: "input",              // "explicit": watches until asked — only the pill's button takes the screen, Stop gives it back
 };
 ```
 
@@ -195,9 +207,10 @@ here). Keys ending in `Mac` have an `Other` twin for a computer that isn't a Mac
 | `yoyo-close` | — (the close button) |
 | `yoyo-control` | `{ controller, mine }` after every render |
 | `yoyo-status` | the `ScreenStatus` after every answer |
+| `yoyo-immersive` | `{ on: false, by: "exit" \| "control" }` when the page left `immersive` by itself (its exit button; a touch device going into control) |
 | `yoyo-toast` (from `<yoyo-clipboard>`) | the text, when the host has no `toast`; `preventDefault()` to show it yourself |
 
-Methods: `toggleStats()`, `showGestures()`.
+Methods: `toggleStats()`, `showGestures()`. Property: `immersive` (also the attribute).
 
 ## `<yoyo-clipboard>`
 
@@ -251,7 +264,7 @@ the browser's encoder). Kill the probe and the page falls back to the in-memory 
 npm -w packages/screen-ui test
 npm -w packages/screen-ui run typecheck
 npm -w packages/screen-ui run e2e      # headless Chrome: <yoyo-screen>, the Connector, link-web ↔ uu-link-probe serve-rtc
-npm -w packages/screen-ui run e2e:control   # headless Chrome on the demo: who takes the screen (no take on open, the pill's button, full screen, first input)
+npm -w packages/screen-ui run e2e:control   # headless Chrome on the demo: who takes the screen (no take on open, the pill's button, full screen, first input, the explicit policy, immersive; `-- --devtools <port>`: a Chrome already running)
 ```
 
 The end-to-end test (`test/e2e/run.mjs`) mounts `<yoyo-screen>` with the demo's two-way backend, checks the page goes
@@ -261,12 +274,10 @@ the page plays on the HTTP way, starts the probe again (same identity) and check
 
 ## Install
 
-Private for now: published as a git tag (`scripts/git-dist.sh screen-ui <version>` → branch `dist/screen-ui`, tag
-`screen-ui-v<version>`). Its dependency on `@yoyocontrol/screen-web` points at screen-web's tag in the dist; add
-`@yoyocontrol/link-web` yourself when a backend has a link way:
+From npm: It depends on `@yoyocontrol/screen-web`; add `@yoyocontrol/link-web` yourself when a backend has a link way.
 
-```json
-"@yoyocontrol/screen-ui": "git+https://github.com/yoyocontrol/yoyo-control.git#screen-ui-v0.1.0"
+```sh
+npm install @yoyocontrol/screen-ui
 ```
 
 ESM only, typed. Importing the package registers the two elements (its one side effect); `defineElements({ screen,

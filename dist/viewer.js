@@ -57,14 +57,20 @@ export class ControlModel {
  *
  * `controlling`: input goes now; `viewer`: another device holds control; `canTake`: input is possible here
  * (Accessibility granted, not view only, not a viewer). `"go"`: the input goes; `"take"`: take the screen, then it goes;
- * `"nudge"`: the Take Over pill is nudged, nothing goes; `"ignore"`: nothing can take it. Pure.
+ * `"nudge"`: the pill with the button is nudged, nothing goes; `"ignore"`: nothing can take it.
+ *
+ * `explicit` (`host.controlPolicy: "explicit"`, iOS `YoyoControlPolicy.explicit`): a page that watches until asked. An
+ * input without control never takes the screen and is dropped here: the pill is nudged, and only its button takes
+ * (Take Control, Take Over). Pure.
  */
-export function controlAnswer(controlling, viewer, canTake) {
+export function controlAnswer(controlling, viewer, canTake, explicit = false) {
     if (controlling)
         return "go";
     if (viewer)
         return "nudge";
-    return canTake ? "take" : "ignore";
+    if (!canTake)
+        return "ignore";
+    return explicit ? "nudge" : "take";
 }
 /**
  * What the pill at the top says (with its button) while the page doesn't control (iOS `ScreenControlPolicy.pill`):

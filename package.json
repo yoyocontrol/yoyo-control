@@ -1,6 +1,6 @@
 {
   "name": "@yoyocontrol/screen-ui",
-  "version": "0.1.8",
+  "version": "0.1.10",
   "description": "The Screen page and the Clipboard page of a Yoyo Control computer as framework-free Web Components (<yoyo-screen>, <yoyo-clipboard>), on @yoyocontrol/screen-web",
   "keywords": [
     "yoyo-control",
@@ -34,5 +34,5 @@
   "dependencies": {
     "@yoyocontrol/screen-web": "git+https://github.com/yoyocontrol/yoyo-control.git#screen-web-v0.3.6"
   },
-  "gitHead": "f60f4ec8e3116a2e3486cc7a12f0a10e9c57d28a"
+  "gitHead": "73bd64d232cbd77c5364100125dee14c673fcad4"
 }

@@ -63,6 +63,10 @@ export declare const STRINGS: {
         readonly en: "Exit full screen";
         readonly zh: "退出全屏";
     };
+    readonly exitImmersive: {
+        readonly en: "Exit";
+        readonly zh: "退出";
+    };
     readonly modeTrackpad: {
         readonly en: "Trackpad";
         readonly zh: "触控板";
@@ -150,6 +154,10 @@ export declare const STRINGS: {
     readonly takeControl: {
         readonly en: "Take Control";
         readonly zh: "开始控制";
+    };
+    readonly stopControl: {
+        readonly en: "Stop";
+        readonly zh: "停止";
     };
     readonly anotherDevice: {
         readonly en: "Another device";

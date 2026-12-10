@@ -168,6 +168,8 @@ export const SCREEN_STYLE = `
 .pad-hint svg { width: 28px; height: 28px; }
 .clip { position: absolute; overflow: hidden; background: var(--yoyo-picture-background); border-radius: 4px; }
 :host([fullscreen]) .clip { border-radius: 0; background: #000; }
+:host([immersive]) { background: #000; }
+:host([immersive]) .clip { border-radius: 0; background: #000; }
 .zoom { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
 .zoom.animate { transition: transform 0.35s cubic-bezier(.2,.9,.25,1); }
 video, canvas.video { display: block; width: 100%; height: 100%; }
@@ -205,6 +207,7 @@ video, canvas.video { display: block; width: 100%; height: 100%; }
 .vpill .icon { display: inline-flex; }
 .vpill svg { color: var(--yoyo-text-secondary); }
 .vpill.agent svg { color: var(--yoyo-accent); }
+.vpill.mine svg { color: var(--yoyo-success); }
 .vpill button { background: none; border: 0; color: var(--yoyo-accent); font-weight: 600; font-size: 13px; cursor: pointer; padding: 4px; }
 .vpill.nudge { animation: nudge 0.45s cubic-bezier(.3,1.5,.5,1); }
 @keyframes nudge { 30% { transform: scale(1.06); } }

@@ -23,6 +23,7 @@ export declare class YoyoScreenElement extends HTMLElement {
     private badges;
     private badge;
     private vpill;
+    private cpill;
     private hintPill;
     private zoomHint;
     private stats;
@@ -54,6 +55,8 @@ export declare class YoyoScreenElement extends HTMLElement {
     private afterTake;
     private fullScreen;
     private desktopFull;
+    /** The host asked for the picture alone in the element's box (`immersive`). */
+    private immersiveOn;
     private mode;
     private modifiers;
     private readonly viewers;
@@ -100,6 +103,8 @@ export declare class YoyoScreenElement extends HTMLElement {
     private clipboardBusy;
     private phoneHintAsked;
     private activeFlag;
+    /** The device's display, kept on while the page is active (`host.keepAwake`). */
+    private readonly wake;
     private resize;
     private layoutQueued;
     private readonly off;
@@ -111,6 +116,17 @@ export declare class YoyoScreenElement extends HTMLElement {
     set host(h: ScreenHost);
     connectedCallback(): void;
     disconnectedCallback(): void;
+    static readonly observedAttributes: string[];
+    attributeChangedCallback(name: string, _was: string | null, value: string | null): void;
+    /**
+     * The picture alone in the element's box, as full screen shows it, without asking the browser for full screen: for
+     * a host whose page is the whole view already (also the `immersive` attribute). A touch device: view only, as full
+     * screen is there (the pill's button leaves it into control). A mouse: the control policy stays as it is. The
+     * button that leaves full screen leaves it; `yoyo-immersive` (`detail: { on: false, by: "exit" | "control" }`) says
+     * so when the page left by itself (not when the host set it).
+     */
+    get immersive(): boolean;
+    set immersive(on: boolean);
     /** Shows / hides the stats line (a three-finger tap does it on touch devices). */
     toggleStats(): void;
     /** The gesture card for the current mode. */
@@ -143,6 +159,10 @@ export declare class YoyoScreenElement extends HTMLElement {
     private get canShow();
     private get canControl();
     private get viewOnly();
+    /** The picture alone with a mouse (still to the control policy): full screen there, or the host's `immersive`. */
+    private get alone();
+    /** `host.controlPolicy: "explicit"`: only the pill's button takes the screen. */
+    private get explicit();
     /** A finger on the picture clicks where it lands: touch mode, and mouse mode on a device with a touch screen too (an
      *  iPad, a touch laptop: the mouse clicks, drags and scrolls as always, a finger taps, drags and scrolls with two). */
     private get directTouch();
@@ -153,7 +173,8 @@ export declare class YoyoScreenElement extends HTMLElement {
     /** A real input (the first touch on the trackpad or the picture, a click, a scroll, the keyboard button, a key, typed
      *  text, a paste into the computer): in control, `then` runs now; else the page takes the screen if it can (over the
      *  agent too: the user wins) and `then` runs once it controls. Watching another device's control, the Take Over pill
-     *  is nudged (only it takes the screen then). Nothing else takes the screen. */
+     *  is nudged (only it takes the screen then). Nothing else takes the screen. Under the explicit policy an input
+     *  without control is dropped and the pill nudged: only its button takes. */
     private userInput;
     private followEvents;
     private stopEvents;
@@ -161,6 +182,9 @@ export declare class YoyoScreenElement extends HTMLElement {
     /** The pill's button (Take Control / Take Over: explicit, so another device's control too). In full screen: back to
      *  the page first, then the take. */
     private takeControlTapped;
+    /** The control pill's button (the explicit policy): the keyboard and any drag go, the screen goes back, and the
+     *  page watches again — the same picture, nothing reopened. */
+    private stopControlTapped;
     /** Takes the screen (at a real input, or the pill's button), then runs `then` if it controls. Given back with `releaseControl`. */
     private setControl;
     /** Gives the screen back if this page took it (`leaving`: the page may be going away — keepalive). */
@@ -277,6 +301,10 @@ export declare class YoyoScreenElement extends HTMLElement {
     private toggleFullScreen;
     /** Full screen on a touch device: the picture alone, view only (control given back), landscape where it can lock. */
     private setFullScreen;
+    /** The host's `immersive`: the picture alone in the element's box (no browser full screen asked). */
+    private setImmersive;
+    /** The page leaves the host's picture alone by itself: its exit button, or (a touch device) into control. */
+    private leaveImmersive;
     /** Full screen with a mouse: the picture alone, still in control. */
     private setDesktopFull;
     private fullscreenChanged;

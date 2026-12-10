@@ -1,6 +1,6 @@
 {
   "name": "@yoyocontrol/screen-web",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "description": "Transport-free web client of a Yoyo Control screen: stream parts, H.264 on WebCodecs, acks, cursor, timed sound, input, status model, media over a uu Link, stats line, A/V sync",
   "keywords": [
     "yoyo-control",
@@ -33,5 +33,5 @@
   "dependencies": {
     "opus-decoder": "^0.7.12"
   },
-  "gitHead": "ae9bbc8862a8ecc1d3da01185d0a13741cca1c0a"
+  "gitHead": "999a84ca0bfb8bcc5e68e82bdc06aefba3181fb4"
 }

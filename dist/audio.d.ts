@@ -76,6 +76,9 @@ export declare class ScreenAudio implements AVSyncAudio {
     /** `options` (additive): a link to open the sound on, the route's floor. */
     constructor(transport: ScreenTransport, onState: (s: AudioState) => void, options?: ScreenAudioOptions);
     get given(): boolean;
+    /** Sound was heard — a packet that is not silence — within `withinMs` of `now`: what a speaker shows as "playing
+     *  now", as apart from the stream being open (a computer that plays nothing sends silence, or nothing). */
+    heard(now?: number, withinMs?: number): boolean;
     /**
      * Turn the sound on. From a click it starts at once. Called without one (a page reached by a gesture, which most
      * browsers count: `navigator.userActivation.hasBeenActive`) it starts if the browser lets the AudioContext run, and

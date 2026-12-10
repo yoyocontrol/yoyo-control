@@ -43,6 +43,8 @@ What the page does:
 - the device's display stays on while the page shows the computer (the Screen Wake Lock API where the browser has it:
   a canvas is no video to a browser, so a device left watching would dim and lock; `host.keepAwake: false` leaves it
   to the system);
+- the computer's sound (when it is on) starts by itself on a page reached by a tap in the same document — a host's
+  own button opened it — as well as at the first touch on the page: a page that is only watched is never touched;
 - a page that watches until asked (`host.controlPolicy: "explicit"`): an input without control is dropped and the pill
   nudged, only the pill's button takes the screen, and in control the pill reads "You have control · Stop" — Stop
   gives the screen back and the page watches again. The picture and its stream are the same through both: nothing

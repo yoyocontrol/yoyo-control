@@ -127,6 +127,8 @@ export class ScreenAudio implements AVSyncAudio {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly policy = new AudioPolicy();
   private on = false;
+  /** Which `start()` is under way: one held at `resume()` and overtaken (stopped, started again) opens nothing. */
+  private startRun = 0;
   private gaveUp = false;
   private ts = 0;
   private generation = 0;
@@ -162,10 +164,15 @@ export class ScreenAudio implements AVSyncAudio {
     return this.gaveUp;
   }
 
-  /** Turn the sound on: call it from a click (the AudioContext needs a user gesture). */
+  /**
+   * Turn the sound on. From a click it starts at once. Called without one (a page reached by a gesture, which most
+   * browsers count: `navigator.userActivation.hasBeenActive`) it starts if the browser lets the AudioContext run, and
+   * is otherwise held there, "starting", until `unlock()` at the next gesture.
+   */
   async start(): Promise<void> {
     if (this.on || this.gaveUp) return;
     this.on = true;
+    const run = ++this.startRun;
     this.policy.reset();
     this.onState("starting");
     try {
@@ -184,15 +191,23 @@ export class ScreenAudio implements AVSyncAudio {
       }
       await this.ctx.resume();
     } catch {
-      this.giveUp();
+      if (run === this.startRun) this.giveUp();
       return;
     }
+    // (held at `resume()` meanwhile, and stopped or started again: that start opens the sound, or nothing does)
+    if (run !== this.startRun || !this.on) return;
     void this.open();
+  }
+
+  /** A user gesture on the page: a sound still held at its start by the browser (no gesture then) goes now. */
+  unlock(): void {
+    if (this.on && this.ctx?.state === "suspended") void this.ctx.resume().catch(() => {});
   }
 
   /** Turn it off (the stream closes; the context is kept for the next start). */
   stop(): void {
     this.on = false;
+    this.startRun++;
     this.closeStream();
     void this.ctx?.suspend().catch(() => {});
     if (!this.gaveUp) this.onState("off");

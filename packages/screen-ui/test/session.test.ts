@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ScreenLink, ScreenLinkControlAnswer } from "@yoyocontrol/screen-web";
 import { DIRECT_ROUTE, type ScreenBackend, type ScreenStatus } from "../src/contracts.js";
-import { ScreenSession } from "../src/session.js";
+import { ScreenSession, startsByItself } from "../src/session.js";
 
 const status: ScreenStatus = { available: true, screenRecording: true, accessibility: true, displays: [], controller: "none" };
 
@@ -80,4 +80,15 @@ test("the stats line without a stream says the way and the connection", () => {
   const f = fakeLink({ granted: true, holder: null });
   assert.match(session({ screenLink: () => f.link }).statsText(), /^link lan · /);
   assert.match(session({}).statsText(), /^direct · /);
+});
+
+test("the sound starts at a gesture, once it has played, or by itself on a page reached by a gesture", () => {
+  // a page opened cold (a reload, a link): nothing until the page is touched
+  assert.equal(startsByItself(false, false, false), false);
+  // a gesture on the page (the speaker button, a touch, a click)
+  assert.equal(startsByItself(true, false, false), true);
+  // it played before in this visit: a reopen, another route
+  assert.equal(startsByItself(false, true, false), true);
+  // the page was reached by a tap in the same document (a host's own button): a watched page is never touched
+  assert.equal(startsByItself(false, false, true), true);
 });

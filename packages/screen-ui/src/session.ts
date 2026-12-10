@@ -489,9 +489,12 @@ export class ScreenSession {
     this.cb.audio();
   }
 
-  /** A user gesture on the page: a sound that is on but couldn't start without one starts now. */
+  /** A user gesture on the page: a sound that is on but couldn't start without one starts now (one started by itself
+   *  and still held by the browser goes). */
   gesture(): void {
-    if (this.audioOnPref && this.audioState === "off" && this.video) this.syncAudio(true);
+    if (!this.audioOnPref || !this.video) return;
+    if (this.audioState === "off") this.syncAudio(true);
+    else if (this.audioState === "starting") this.audio.unlock();
   }
 
   private syncAudio(gesture = false): void {
@@ -503,10 +506,13 @@ export class ScreenSession {
     // the sound moves with the stream: the same ScreenAudio (its AudioContext lasts the visit) on the new way
     if (this.audioState !== "off") this.audio.stop();
     this.audioRoute = this.streamRoute;
-    if (gesture || this.audioUnlocked) void this.audio.start();
+    // by itself when the page was reached by a gesture (a tap on the host's own button opened it): a page that is
+    // only watched is never touched, and would stay silent
+    if (startsByItself(gesture, this.audioUnlocked, pageHadGesture())) void this.audio.start();
   }
 
-  /** Browsers start sound only after a gesture on the page; once one came, a reopen may start it by itself. */
+  /** Browsers start sound only after a gesture on the page (most count one made before this page opened, in the same
+   *  document); once it played, a reopen may start it by itself. */
   private audioUnlocked = false;
 
   private stopAudio(): void {
@@ -646,4 +652,20 @@ function writePref(key: string | null, value: string): void {
   } catch {
     /* private mode: not kept */
   }
+}
+
+/** The document has had a user gesture (`navigator.userActivation.hasBeenActive`, sticky): most browsers let sound
+ *  start then, whoever asks. false where the browser doesn't say. */
+export function pageHadGesture(): boolean {
+  const n = typeof navigator === "undefined" ? null : (navigator as Navigator & { userActivation?: { hasBeenActive?: boolean } });
+  return n?.userActivation?.hasBeenActive === true;
+}
+
+/**
+ * Whether the sound (on, the picture showing) starts now: at a gesture on the page; once it has played this visit
+ * (a reopen, a change of route); or by itself when the page was reached by a gesture — a watched page is not touched.
+ * A start the browser still holds goes at the next gesture (`ScreenAudio.unlock`). Pure.
+ */
+export function startsByItself(gesture: boolean, unlocked: boolean, pageHadGesture: boolean): boolean {
+  return gesture || unlocked || pageHadGesture;
 }

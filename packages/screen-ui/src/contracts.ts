@@ -246,6 +246,16 @@ export interface ScreenHost {
   /** Whether the soft keyboard comes up by itself when a click focuses a text field on the computer (default true;
    *  false: only the keyboard button brings it up). */
   autoKeyboard?: boolean;
+  /**
+   * When the Screen page takes the screen. `"input"` (default): it opens as a viewer and takes it at the first real
+   * input (a touch on the trackpad, a click, a key…). `"explicit"`: a page that watches until asked — an input without
+   * control is dropped, only the pill's button takes the screen (Take Control, Take Over), and while it controls the
+   * pill says so with a button that gives the screen back.
+   */
+  controlPolicy?: "input" | "explicit";
   /** The close button's action (default: none shown). */
   onClose?: (() => void) | null;
+  /** Whether this device's display stays on while the Screen page shows the computer (default true; the Screen Wake
+   *  Lock API, where the browser has it). false: it dims and locks as the system says. */
+  keepAwake?: boolean;
 }

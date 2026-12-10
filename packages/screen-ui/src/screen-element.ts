@@ -30,6 +30,7 @@ import { Words, type StringKey } from "./strings.js";
 import { COMMON, SCREEN_STYLE, THEME } from "./styles.js";
 import { TrackpadGestures, type Click, type TrackpadHost } from "./trackpad.js";
 import { ControlModel, controlAnswer, controlledElsewhere, controlPill } from "./viewer.js";
+import { WakeKeeper } from "./wake.js";
 import { tagNames, type YoyoClipboardElement } from "./clipboard-element.js";
 
 /**
@@ -54,10 +55,16 @@ import { tagNames, type YoyoClipboardElement } from "./clipboard-element.js";
  * click focuses a text field (`focus`). The dock: close | mode, keyboard, More (full screen, sound, display, clipboard, gestures). Full
  * screen: on a phone the picture alone, view only (control given back), also when the phone is turned to landscape;
  * on a desktop the element fills the screen and keeps control. Leaving the page (hidden, the back-forward cache)
- * gives control back and closes the stream.
+ * gives control back and closes the stream. While the page is active the device's display is kept on (`wake.ts`;
+ * `host.keepAwake: false` turns that off).
+ *
+ * A page that watches until asked: `host.controlPolicy: "explicit"` — an input without control is dropped (the pill
+ * is nudged), only the pill's button takes the screen, and in control the pill says so with a button that gives it
+ * back; the picture and its stream stay as they are either way. `immersive` (property and attribute): the picture
+ * alone in the element's box, for a host whose page is the whole view (`yoyo-immersive` when the page leaves it).
  *
  * The close button shows with `host.onClose` or the `closable` attribute. Events (bubbling, composed): `yoyo-close`, `yoyo-control` (`detail: { controller, mine }`), `yoyo-status`
- * (`detail: ScreenStatus`).
+ * (`detail: ScreenStatus`), `yoyo-immersive` (`detail: { on: false, by: "exit" | "control" }`).
  */
 
 type Mode = "trackpad" | "touch" | "mouse";
@@ -121,6 +128,7 @@ export class YoyoScreenElement extends HTMLElement {
   private badges!: HTMLDivElement;
   private badge!: HTMLDivElement;
   private vpill!: HTMLDivElement;
+  private cpill!: HTMLDivElement;
   private hintPill!: HTMLButtonElement;
   private zoomHint!: HTMLDivElement;
   private stats!: HTMLDivElement;
@@ -154,6 +162,8 @@ export class YoyoScreenElement extends HTMLElement {
   private afterTake: (() => void)[] = [];
   private fullScreen = false;
   private desktopFull = false;
+  /** The host asked for the picture alone in the element's box (`immersive`). */
+  private immersiveOn = false;
   private mode: Mode = "mouse";
   private modifiers: Modifiers = new Set();
   private readonly viewers = new ControlModel();
@@ -200,6 +210,8 @@ export class YoyoScreenElement extends HTMLElement {
   private clipboardBusy = false;
   private phoneHintAsked = false;
   private activeFlag = false;
+  /** The device's display, kept on while the page is active (`host.keepAwake`). */
+  private readonly wake = new WakeKeeper();
   private resize: ResizeObserver | null = null;
   private layoutQueued = false;
   private readonly off: (() => void)[] = [];
@@ -238,6 +250,26 @@ export class YoyoScreenElement extends HTMLElement {
   }
 
   // ---------------------------------------------------------------- public
+
+  static readonly observedAttributes = ["immersive"];
+
+  attributeChangedCallback(name: string, _was: string | null, value: string | null): void {
+    if (name === "immersive") this.setImmersive(value !== null);
+  }
+
+  /**
+   * The picture alone in the element's box, as full screen shows it, without asking the browser for full screen: for
+   * a host whose page is the whole view already (also the `immersive` attribute). A touch device: view only, as full
+   * screen is there (the pill's button leaves it into control). A mouse: the control policy stays as it is. The
+   * button that leaves full screen leaves it; `yoyo-immersive` (`detail: { on: false, by: "exit" | "control" }`) says
+   * so when the page left by itself (not when the host set it).
+   */
+  get immersive(): boolean {
+    return this.immersiveOn;
+  }
+  set immersive(on: boolean) {
+    this.setImmersive(!!on);
+  }
 
   /** Shows / hides the stats line (a three-finger tap does it on touch devices). */
   toggleStats(): void {
@@ -346,7 +378,17 @@ export class YoyoScreenElement extends HTMLElement {
       e.stopPropagation();
       this.takeControlTapped();
     });
-    this.badges.append(this.badge, this.vpill);
+    // in control under the explicit policy: the same pill, with the button that gives the screen back
+    this.cpill = el("div", "vpill mine glass");
+    this.cpill.hidden = true;
+    this.cpill.innerHTML = `<span class="icon">${ICONS.handTap}</span><span class="name"></span><span class="sep">·</span><button type="button" class="stop"></button>`;
+    this.cpill.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.cpill.addEventListener("touchstart", (e) => e.stopPropagation(), { passive: true });
+    this.cpill.querySelector("button")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.stopControlTapped();
+    });
+    this.badges.append(this.badge, this.vpill, this.cpill);
     this.hintPill = el("button", "hint glass");
     this.hintPill.addEventListener("click", () => this.hintTapped());
     this.zoomHint = el("div", "hint zhint glass");
@@ -516,6 +558,7 @@ export class YoyoScreenElement extends HTMLElement {
     const s = this.session;
     if (!s || this.activeFlag) return;
     this.activeFlag = true;
+    this.wake.set(this._host.keepAwake !== false);
     this.statusTimer = setInterval(() => void this.refreshStatus(), STATUS_EVERY_MS);
     s.activate();
     this.followEvents();
@@ -524,12 +567,16 @@ export class YoyoScreenElement extends HTMLElement {
     this.phoneHintAsked = false;
     void this.showPhoneHintIfNew();
     this.updateClipboardDot();
+    // a page that starts with the picture alone (`immersive` set before it began): its chrome fades as it would
+    // after going there
+    this.showChrome();
   }
 
   private deactivate(release: boolean): void {
     const s = this.session;
     if (!s || !this.activeFlag) return;
     this.activeFlag = false;
+    this.wake.set(false);
     s.deactivate();
     this.stopEvents();
     this.hideHint();
@@ -662,7 +709,15 @@ export class YoyoScreenElement extends HTMLElement {
     return this.canShow && this.status?.accessibility === true;
   }
   private get viewOnly(): boolean {
-    return this.fullScreen || this.layoutBox.phoneLandscape;
+    return this.fullScreen || this.layoutBox.phoneLandscape || (this.immersiveOn && this.mode !== "mouse");
+  }
+  /** The picture alone with a mouse (still to the control policy): full screen there, or the host's `immersive`. */
+  private get alone(): boolean {
+    return this.desktopFull || (this.immersiveOn && this.mode === "mouse");
+  }
+  /** `host.controlPolicy: "explicit"`: only the pill's button takes the screen. */
+  private get explicit(): boolean {
+    return this._host.controlPolicy === "explicit";
   }
   /** A finger on the picture clicks where it lands: touch mode, and mouse mode on a device with a touch screen too (an
    *  iPad, a touch laptop: the mouse clicks, drags and scrolls as always, a finger taps, drags and scrolls with two). */
@@ -681,9 +736,10 @@ export class YoyoScreenElement extends HTMLElement {
   /** A real input (the first touch on the trackpad or the picture, a click, a scroll, the keyboard button, a key, typed
    *  text, a paste into the computer): in control, `then` runs now; else the page takes the screen if it can (over the
    *  agent too: the user wins) and `then` runs once it controls. Watching another device's control, the Take Over pill
-   *  is nudged (only it takes the screen then). Nothing else takes the screen. */
+   *  is nudged (only it takes the screen then). Nothing else takes the screen. Under the explicit policy an input
+   *  without control is dropped and the pill nudged: only its button takes. */
   private userInput(then?: () => void): void {
-    switch (controlAnswer(this.controlling, this.viewers.isViewer, this.canTake)) {
+    switch (controlAnswer(this.controlling, this.viewers.isViewer, this.canTake, this.explicit)) {
       case "go":
         then?.();
         break;
@@ -746,7 +802,23 @@ export class YoyoScreenElement extends HTMLElement {
   private takeControlTapped(): void {
     this.vibrate(8);
     if (this.fullScreen) this.setFullScreen(false);
+    // a touch device controls with the trackpad and the keys: the picture alone has neither
+    if (this.immersiveOn && this.mode !== "mouse") this.leaveImmersive("control");
     void this.setControl();
+  }
+
+  /** The control pill's button (the explicit policy): the keyboard and any drag go, the screen goes back, and the
+   *  page watches again — the same picture, nothing reopened. */
+  private stopControlTapped(): void {
+    this.vibrate(8);
+    this.dropFocusLook();
+    this.keys.blur();
+    this.trackpad.reset();
+    this.liftDrag();
+    // (control this device held before this page opened is this page's to give back too)
+    if (this.controlling) this.heldByMe = true;
+    this.releaseControl(false);
+    this.showChrome();
   }
 
   /** Takes the screen (at a real input, or the pill's button), then runs `then` if it controls. Given back with `releaseControl`. */
@@ -834,14 +906,22 @@ export class YoyoScreenElement extends HTMLElement {
       this.vpill.querySelector(".name")!.textContent = label;
       this.vpill.querySelector("button")!.textContent = title;
     }
+    // in control under the explicit policy: the pill says so, with the button that gives the screen back
+    const mine = showing && controlling && this.explicit;
+    this.cpill.hidden = !mine;
+    if (mine) {
+      this.cpill.querySelector(".name")!.textContent = w.t("badgeYou");
+      this.cpill.querySelector("button")!.textContent = w.t("stopControl");
+    }
     const c = this.viewers.isViewer ? "none" : (this.status?.controller ?? "none");
-    this.badge.hidden = !showing || !!pill;
+    this.badge.hidden = !showing || !!pill || mine;
     this.badge.className = `badge glass ${c === "agent" ? "agent" : c === "user" ? "user" : "none"}`;
     const [icon, text] = c === "agent" ? [ICONS.sparkle, agent] : c === "user" ? [ICONS.handTap, w.t("badgeYou")] : [ICONS.eye, w.t("badgeViewOnly")];
     this.badge.innerHTML = `${icon}<span></span>`;
     this.badge.querySelector("span")!.textContent = text;
     // the pad's hint: watching (the page opens so), what takes the screen
-    const watching = !controlling && this.canTake ? this.status?.controller : undefined;
+    // (not under the explicit policy: a touch takes nothing there, the pill's button does)
+    const watching = !controlling && this.canTake && !this.explicit ? this.status?.controller : undefined;
     const watchHint = watching === "agent" ? "agentTouchToTakeOver" : watching === "none" ? "touchToControl" : null;
     // until the pad was used once: what it is (people tap the picture and think the input is broken)
     const padNew = controlling && this.mode === "trackpad" && this.pref("PadUsed") !== "1";
@@ -983,7 +1063,7 @@ export class YoyoScreenElement extends HTMLElement {
 
   private updateChrome(): void {
     const full = this.viewOnly;
-    this.bar.hidden = full || this.desktopFull;
+    this.bar.hidden = full || this.alone;
     const touchDevice = this.mode !== "mouse";
     this.buttons.close.hidden = !this._host.onClose && !this.hasAttribute("closable");
     (this.bar.querySelector(".divider") as HTMLElement).hidden = this.buttons.close.hidden;
@@ -1037,7 +1117,7 @@ export class YoyoScreenElement extends HTMLElement {
     // the dock: at the bottom, in the middle, under the picture / the trackpad (never over the computer's own dock);
     // full screen on a desktop: the picture alone
     const size = 52;
-    this.bar.hidden = full || this.desktopFull;
+    this.bar.hidden = full || this.alone;
     if (!this.bar.hidden) {
       const top = H - safe.bottom - 10 - size;
       Object.assign(this.bar.style, { left: `${safe.left + (W - safe.left - safe.right) / 2}px`, top: `${top}px` });
@@ -1045,7 +1125,7 @@ export class YoyoScreenElement extends HTMLElement {
     }
     const aspect = this.imageSize.width > 0 && this.imageSize.height > 0 ? this.imageSize.width / this.imageSize.height : this.displayAspect();
     const badgeH = this.badges.offsetHeight || 34;
-    const wantsPad = this.mode === "trackpad" && !full && !this.desktopFull;
+    const wantsPad = this.mode === "trackpad" && !full && !this.alone;
     const { picture, pad } = pageLayout(area, aspect, wantsPad ? badgeH + 16 : 0, wantsPad);
     this.layoutBox.picture = picture;
     this.layoutBox.pad = pad;
@@ -1377,6 +1457,8 @@ export class YoyoScreenElement extends HTMLElement {
 
   private nudgePill(): void {
     this.vibrate(5);
+    // (faded with the rest in full screen / the picture alone)
+    this.showChrome();
     if (reducedMotion()) return;
     this.vpill.classList.remove("nudge");
     void this.vpill.offsetWidth;
@@ -1456,7 +1538,7 @@ export class YoyoScreenElement extends HTMLElement {
   }
 
   private pointerMove(e: PointerEvent): void {
-    if (e.pointerType === "mouse" && this.desktopFull) this.showChrome();
+    if (e.pointerType === "mouse" && this.alone) this.showChrome();
     if (this.padPointers.has(e.pointerId)) {
       const samples = (e.getCoalescedEvents?.() ?? []).map((c) => ({ p: this.local(c), t: c.timeStamp / 1000 }));
       this.trackpad.move(e.pointerId, this.local(e), samples, e.timeStamp / 1000);
@@ -1589,7 +1671,7 @@ export class YoyoScreenElement extends HTMLElement {
     const first = this.pictureTouches.size === 0;
     this.pictureTouches.set(id, { start: p, pos: p, t });
     if (first && this.directTouch) this.touches(true, true);
-    if (first && (this.viewOnly || this.desktopFull)) this.showChrome();
+    if (first && (this.viewOnly || this.alone)) this.showChrome();
     if (this.pictureTouches.size === 2) {
       this.touch.cancel();
       const [a, b] = [...this.pictureTouches.values()];
@@ -2192,6 +2274,11 @@ export class YoyoScreenElement extends HTMLElement {
   }
 
   private toggleFullScreen(): void {
+    // the host's picture alone: its button is the way out
+    if (this.immersiveOn) {
+      this.leaveImmersive("exit");
+      return;
+    }
     if (this.mode === "mouse") {
       if (document.fullscreenElement === this) void document.exitFullscreen?.().catch(() => {});
       else if (this.desktopFull) this.setDesktopFull(false);
@@ -2222,6 +2309,31 @@ export class YoyoScreenElement extends HTMLElement {
     this.vibrate(8);
     this.viewOnlyChanged();
     this.layout();
+  }
+
+  /** The host's `immersive`: the picture alone in the element's box (no browser full screen asked). */
+  private setImmersive(on: boolean): void {
+    if (on === this.immersiveOn) return;
+    this.immersiveOn = on;
+    if (this.hasAttribute("immersive") !== on) this.toggleAttribute("immersive", on);
+    if (!this.built) return;
+    this.updateFsButton();
+    if (!this.session) return;
+    if (this.mode === "mouse") {
+      this.render();
+      this.layout();
+      this.showChrome();
+    } else {
+      this.viewOnlyChanged();
+      this.layout();
+    }
+  }
+
+  /** The page leaves the host's picture alone by itself: its exit button, or (a touch device) into control. */
+  private leaveImmersive(by: "exit" | "control"): void {
+    if (!this.immersiveOn) return;
+    this.setImmersive(false);
+    this.dispatchEvent(new CustomEvent("yoyo-immersive", { bubbles: true, composed: true, detail: { on: false, by } }));
   }
 
   /** Full screen with a mouse: the picture alone, still in control. */
@@ -2260,8 +2372,8 @@ export class YoyoScreenElement extends HTMLElement {
 
   private updateFsButton(): void {
     if (!this.built) return;
-    const on = this.mode === "mouse" ? this.desktopFull : this.fullScreen;
-    const label = this.words.t(on ? "exitFullScreen" : this.mode === "mouse" ? "fullScreenDesktop" : "fullScreen");
+    const on = this.immersiveOn || (this.mode === "mouse" ? this.desktopFull : this.fullScreen);
+    const label = this.words.t(this.immersiveOn ? "exitImmersive" : on ? "exitFullScreen" : this.mode === "mouse" ? "fullScreenDesktop" : "fullScreen");
     // in full screen the way out says so
     this.setIcon(this.fsButton, on ? "exitFull" : "enterFull");
     this.fsButton.classList.toggle("labeled", on);
@@ -2283,7 +2395,7 @@ export class YoyoScreenElement extends HTMLElement {
     this.chromeFade = null;
     this.fsButton.classList.remove("faded");
     this.badges.classList.remove("faded");
-    if (!this.viewOnly && !this.desktopFull) return;
+    if (!this.viewOnly && !this.alone) return;
     this.chromeFade = setTimeout(() => {
       this.fsButton.classList.add("faded");
       this.badges.classList.add("faded");

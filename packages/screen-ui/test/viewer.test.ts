@@ -31,6 +31,20 @@ test("the page opens watching: only a real input takes the screen, over the agen
   assert.equal(controlAnswer(false, false, false), "ignore");
 });
 
+test("the explicit policy: a page that watches until asked — an input without control takes nothing, the pill is nudged", () => {
+  // in control: the input goes, as always
+  assert.equal(controlAnswer(true, false, true, true), "go");
+  // watching (nobody's, or the agent's): nothing is taken, the pill with the button is nudged
+  assert.equal(controlAnswer(false, false, true, true), "nudge");
+  // another device's control: the same pill, as without the policy
+  assert.equal(controlAnswer(false, true, false, true), "nudge");
+  // nothing could take it here (view only, no Accessibility)
+  assert.equal(controlAnswer(false, false, false, true), "ignore");
+  const w = new Words({ language: "zh-Hans" });
+  assert.equal(w.t("stopControl"), "停止");
+  assert.equal(new Words({ language: "en" }).t("stopControl"), "Stop");
+});
+
 test("not in control (and able to be): the pill says who holds it, with Take Control / Take Over", () => {
   assert.deepEqual(controlPill(false, true, { t: "free" }), { t: "free" });
   assert.deepEqual(controlPill(false, true, { t: "agent" }), { t: "agent" });

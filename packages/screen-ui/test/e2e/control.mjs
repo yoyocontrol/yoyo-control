@@ -5,9 +5,16 @@
 //   2. while not in control the pill shows with its button — "Take Control" (nobody), "Take Over" (the agent, another
 //      device) — and a click on it takes the screen with exactly one control("user"), after which the pill goes;
 //   3. in full screen (a phone) the pill shows too and its button leaves full screen into control;
-//   4. the first real input still takes control (a key on a desktop), but not another device's.
+//   4. the first real input still takes control (a key on a desktop), but not another device's;
+//   5. the explicit policy (`host.controlPolicy`): a key and a click on the picture take nothing, the pill's button
+//      takes the screen, the control pill's button gives it back with one control("none"), the canvas the same node;
+//   6. `immersive`: the picture alone in the page (no dock, the picture over the whole box), with a mouse the explicit
+//      take and give-back work in it, its exit button leaves it and says so (`yoyo-immersive`); on a phone it is view
+//      only and the pill's button leaves it into control.
 //
-//   npm -w packages/screen-ui run e2e:control -- [--chrome <path>] [--shots <dir>]
+//   npm -w packages/screen-ui run e2e:control -- [--chrome <path>] [--devtools <port>] [--port <demo's port>] [--shots <dir>]
+//
+// `--devtools <port>`: a Chrome already running with remote debugging there (none is started, a tab of its own is used).
 //
 // Needs the built dist of screen-ui and screen-web (the script builds both). `--shots` saves a PNG of each pill.
 
@@ -24,8 +31,9 @@ const arg = (name, fallback) => {
 };
 const chromePath = arg("--chrome", process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "google-chrome");
 const shots = arg("--shots", null);
-const port = 8700 + Math.floor(Math.random() * 90);
-const devtools = port + 1000;
+const port = Number(arg("--port", 8700 + Math.floor(Math.random() * 90)));
+const given = arg("--devtools", null);
+const devtools = given ? Number(given) : port + 1000;
 
 const profile = mkdtempSync(join(tmpdir(), "screen-ui-control-"));
 const children = [];
@@ -37,12 +45,16 @@ process.on("exit", cleanup);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 children.push(spawn(process.execPath, [join(here, "..", "..", "demo", "serve.mjs")], { env: { ...process.env, PORT: String(port) }, stdio: "ignore" }));
-children.push(spawn(chromePath, ["--headless=new", `--remote-debugging-port=${devtools}`, `--user-data-dir=${profile}`, "--no-first-run", "about:blank"], { stdio: "ignore" }));
+if (!given) children.push(spawn(chromePath, ["--headless=new", `--remote-debugging-port=${devtools}`, `--user-data-dir=${profile}`, "--no-first-run", "about:blank"], { stdio: "ignore" }));
 
 let ws;
+let ownTab = null;
 for (let i = 0; i < 100 && !ws; i++) {
   try {
-    const page = (await (await fetch(`http://127.0.0.1:${devtools}/json/list`)).json()).find((t) => t.type === "page");
+    // a Chrome that was there already: a tab of this run's own (closed at the end)
+    const page = given
+      ? (ownTab = await (await fetch(`http://127.0.0.1:${devtools}/json/new?about:blank`, { method: "PUT" })).json())
+      : (await (await fetch(`http://127.0.0.1:${devtools}/json/list`)).json()).find((t) => t.type === "page");
     if (page) ws = new WebSocket(page.webSocketDebuggerUrl);
   } catch {
     /* not up yet */
@@ -75,10 +87,10 @@ const check = (name, ok, detail) => {
 };
 
 /** The page on `state` (none / agent / viewer), its control requests counted. */
-async function open(state, phone) {
+async function open(state, phone, more = "") {
   await send("Emulation.setTouchEmulationEnabled", { enabled: phone, maxTouchPoints: phone ? 5 : 0 });
   await send("Emulation.setDeviceMetricsOverride", phone ? { width: 390, height: 844, deviceScaleFactor: 3, mobile: true } : { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-  await send("Page.navigate", { url: `http://localhost:${port}/?state=${state}` });
+  await send("Page.navigate", { url: `http://localhost:${port}/?state=${state}${more}` });
   for (let i = 0; i < 50; i++) {
     if (await evaluate("!!window.demo?.screen?.backend")) break;
     await sleep(100);
@@ -92,9 +104,9 @@ async function open(state, phone) {
   await sleep(1500);
   return state;
 }
-const pill = () =>
+const pill = (which = ".vpill:not(.mine)") =>
   evaluate(`(() => {
-    const p = demo.screen.shadowRoot.querySelector(".vpill");
+    const p = demo.screen.shadowRoot.querySelector("${which}");
     const b = p?.querySelector("button");
     const r = b?.getBoundingClientRect();
     return { shown: !!p && !p.hidden, text: p?.querySelector(".name")?.textContent ?? null, button: b?.textContent ?? null,
@@ -119,6 +131,66 @@ const shot = async (name) => {
 
 await send("Page.enable");
 await send("Runtime.enable");
+
+// ---- the explicit policy and the picture alone, with a mouse (before any phone: Chrome's touch emulation leaves a
+// page's pointer coarse afterwards)
+const key = async () => {
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+};
+const look = () =>
+  evaluate(`(() => {
+    const r = demo.screen.shadowRoot;
+    const box = (e) => { const b = e?.getBoundingClientRect(); return b ? [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)] : null; };
+    window.canvas0 ??= r.querySelector("canvas");
+    return { dock: !r.querySelector(".bar").hidden, clip: box(r.querySelector(".clip")), sameCanvas: window.canvas0 === r.querySelector("canvas"),
+             immersive: demo.screen.immersive, attr: demo.screen.hasAttribute("immersive"), full: demo.screen.hasAttribute("fullscreen"),
+             left: window.left ?? null, opens: demo.pc.streamsOpened ?? null };
+  })()`);
+for (const [s, button, immersive] of [["none", "Take Control", false], ["agent", "Take Over", false], ["agent", "Take Over", true]]) {
+  const where = `desktop/${s}/explicit${immersive ? "/immersive" : ""}`;
+  await open(s, false, `&policy=explicit${immersive ? "&immersive=1" : ""}`);
+  const before = await look();
+  // (the picture keeps its shape: it reaches the box's sides or its top and bottom; no browser full screen is asked)
+  if (immersive) {
+    // opened so: its pill and its exit button fade by themselves (nothing moved), and a mouse move brings them back
+    await sleep(2200);
+    const faded = () => evaluate(`(() => { const r = demo.screen.shadowRoot; return r.querySelector(".badges").classList.contains("faded") && r.querySelector(".fs").classList.contains("faded"); })()`);
+    check(`${where}: left alone, the pill and the exit button fade`, await faded(), null);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 600, y: 300 });
+    await sleep(200);
+    check(`${where}: a mouse move brings them back`, !(await faded()), null);
+  }
+  if (immersive) check(`${where}: the picture alone in the page (no dock, as large as the box takes, no full screen asked)`, !before.dock && before.attr && !before.full && (before.clip[2] >= 1270 || before.clip[3] >= 790), before);
+  await key();
+  const p = await pill();
+  await click(640, 400, false);
+  await sleep(500);
+  let st = await state();
+  check(`${where}: a key and a click on the picture take nothing`, st.controls.length === 0 && st.controller === s, st);
+  check(`${where}: the pill says ${button}`, p.shown && p.button === button, p);
+  await shot(where.replaceAll("/", "-"));
+  await click(p.x, p.y, false);
+  await sleep(600);
+  st = await state();
+  const mine = await pill(".vpill.mine");
+  check(`${where}: its button takes the screen once`, st.controls.length === 1 && st.controls[0] === "user" && st.controller === "user", st);
+  check(`${where}: in control the pill says so, with Stop`, mine.shown && mine.text === "You have control" && mine.button === "Stop", mine);
+  await shot(`${where.replaceAll("/", "-")}-in-control`);
+  await click(mine.x, mine.y, false);
+  await sleep(600);
+  st = await state();
+  const back = await pill();
+  const after = await look();
+  check(`${where}: Stop gives the screen back once and the page watches again`, st.controls.length === 2 && st.controls[1] === "none" && st.controller === "none" && back.shown && back.button === "Take Control", { st, back });
+  check(`${where}: the same picture through it all`, after.sameCanvas && JSON.stringify(after.clip) === JSON.stringify(before.clip) && after.dock === before.dock, { before, after });
+  if (immersive) {
+    await evaluate(`demo.screen.shadowRoot.querySelector(".fs").click()`);
+    await sleep(400);
+    const out = await look();
+    check(`${where}: its exit button leaves it and says so`, !out.immersive && !out.attr && out.dock && out.left?.on === false && out.left?.by === "exit", out);
+  }
+}
 
 // the first real input still takes it (a key on a desktop)
 await open("none", false);
@@ -158,6 +230,18 @@ await sleep(600);
 st = await state();
 check("phone/full screen: its button leaves full screen into control", !st.full && st.controls.length === 1 && st.controller === "user", st);
 
+// the picture alone on a phone: view only, the pill's button leaves it into control
+await open("agent", true, "&immersive=1");
+st = await state();
+const ip = await pill();
+let il = await look();
+check("phone/immersive: the picture alone, view only, the pill shows", !il.dock && il.attr && st.controls.length === 0 && ip.shown && ip.button === "Take Over", { il, st, ip });
+await click(ip.x, ip.y, true);
+await sleep(600);
+st = await state();
+il = await look();
+check("phone/immersive: its button leaves it into control and says so", !il.immersive && il.dock && st.controls.length === 1 && st.controller === "user" && il.left?.by === "control", { il, st });
+
 // not another device's control by a touch
 await open("viewer", true);
 const pad = await evaluate(`(() => { const r = demo.screen.shadowRoot.querySelector(".pad").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
@@ -166,5 +250,6 @@ await sleep(500);
 st = await state();
 check("phone/viewer: a touch on the pad doesn't take another device's control", st.controls.length === 0 && st.device === "someone-else", st);
 
+if (ownTab) await fetch(`http://127.0.0.1:${devtools}/json/close/${ownTab.id}`).catch(() => {});
 console.log(failures.length ? `${failures.length} failed` : "all passed");
 process.exit(failures.length ? 1 : 0);

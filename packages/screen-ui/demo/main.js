@@ -1,6 +1,7 @@
 // The demo page: <yoyo-screen> on the in-memory computer. Query: `?lang=zh` (Chinese), `?scheme=dark`,
 // `?state=agent|viewer|unavailable|permission`, `?clipboard=1` (open the Clipboard sheet's page instead),
 // `?link=<signal url>&fp=<fingerprint>[&token=probe]` (a uu Link way next to the in-memory one: README「Demo」).
+// `?policy=explicit` (a page that watches until asked), `?immersive=1` (the picture alone in the page).
 import "@yoyocontrol/screen-ui";
 import { FakeComputer, fakeBackend } from "./fake-backend.js";
 
@@ -22,6 +23,7 @@ const host = {
   agentName: q.get("agent") ?? null,
   preferencesNamespace: "YoyoDemo",
   onClose: () => history.back(),
+  ...(q.get("policy") === "explicit" ? { controlPolicy: "explicit" } : {}),
 };
 if (q.get("clipboard")) {
   const screen = document.querySelector("yoyo-screen");
@@ -35,6 +37,8 @@ if (q.get("clipboard")) {
 } else {
   const screen = document.querySelector("yoyo-screen");
   screen.host = host;
+  if (q.get("immersive")) screen.immersive = true;
+  screen.addEventListener("yoyo-immersive", (e) => (window.left = e.detail));
   screen.backend = backend;
   if (q.get("stats")) setTimeout(() => screen.toggleStats(), 500);
   if (q.get("card")) setTimeout(() => screen.showGestures(), 800);

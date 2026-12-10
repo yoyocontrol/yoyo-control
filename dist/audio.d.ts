@@ -49,6 +49,8 @@ export declare class ScreenAudio implements AVSyncAudio {
     private timer;
     private readonly policy;
     private on;
+    /** Which `start()` is under way: one held at `resume()` and overtaken (stopped, started again) opens nothing. */
+    private startRun;
     private gaveUp;
     private ts;
     private generation;
@@ -74,8 +76,14 @@ export declare class ScreenAudio implements AVSyncAudio {
     /** `options` (additive): a link to open the sound on, the route's floor. */
     constructor(transport: ScreenTransport, onState: (s: AudioState) => void, options?: ScreenAudioOptions);
     get given(): boolean;
-    /** Turn the sound on: call it from a click (the AudioContext needs a user gesture). */
+    /**
+     * Turn the sound on. From a click it starts at once. Called without one (a page reached by a gesture, which most
+     * browsers count: `navigator.userActivation.hasBeenActive`) it starts if the browser lets the AudioContext run, and
+     * is otherwise held there, "starting", until `unlock()` at the next gesture.
+     */
     start(): Promise<void>;
+    /** A user gesture on the page: a sound still held at its start by the browser (no gesture then) goes now. */
+    unlock(): void;
     /** Turn it off (the stream closes; the context is kept for the next start). */
     stop(): void;
     /** The page is gone. */

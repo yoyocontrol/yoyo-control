@@ -185,11 +185,10 @@ technical English.
 
 ## Install
 
-Private for now: published as a git tag (`scripts/git-dist.sh screen-web <version>` → branch `dist/screen-web`,
-tag `screen-web-v<version>`):
+From npm:
 
-```json
-"@yoyocontrol/screen-web": "git+https://github.com/yoyocontrol/yoyo-control.git#screen-web-v0.3.0"
+```sh
+npm install @yoyocontrol/screen-web
 ```
 
 ESM only, typed (`dist/*.d.ts`), no dependencies, `sideEffects: false`.

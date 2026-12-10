@@ -172,6 +172,9 @@ export const SCREEN_STYLE = `
 :host([fullscreen]) .clip { border-radius: 0; background: #000; }
 :host([immersive]) { background: #000; }
 :host([immersive]) .clip { border-radius: 0; background: #000; }
+:host([bare]) { background: transparent; pointer-events: none; }
+:host([bare]) .clip { border-radius: 0; background: transparent; }
+:host([bare]) :is(.badges, .fs, .bar, .hint, .toast, .keybar, .note, .stats, .pad, .scrim, .sheet, .menu) { display: none !important; }
 .zoom { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
 .zoom.animate { transition: transform 0.35s cubic-bezier(.2,.9,.25,1); }
 video, canvas.video { display: block; width: 100%; height: 100%; }
@@ -274,4 +277,17 @@ video, canvas.video { display: block; width: 100%; height: 100%; }
 .card h3 { font-size: 17px; margin: 24px 0 8px; }
 .card .foot { font-size: 13px; color: var(--yoyo-text-secondary); margin: 8px 0 0; }
 .card .done { display: block; width: 100%; margin-top: 22px; padding: 14px; font-size: 17px; }
+/* a device with a touch screen (also a computer whose touch monitor is not its main pointer): the pills' buttons, the
+   speaker, its slider and the corner button a finger's size; a computer with only a mouse keeps the small ones */
+@media (any-pointer: coarse) {
+  .fs { width: 44px; height: 44px; min-width: 44px; border-radius: 22px; }
+  .fs.labeled { padding: 0 16px 0 12px; font-size: 15px; }
+  .badge, .vpill { font-size: 14px; }
+  .vpill { padding: 2px 4px 2px 14px; }
+  .vpill button { min-height: 40px; padding: 0 12px; font-size: 14px; }
+  .snd { font-size: 14px; }
+  .snd .tog { min-height: 40px; padding: 0 10px 0 10px; }
+  .snd svg { width: 17px; height: 17px; }
+  .snd .vol { width: 104px; height: 40px; margin-right: 10px; }
+}
 `;

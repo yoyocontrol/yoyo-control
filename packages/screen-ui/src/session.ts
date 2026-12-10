@@ -114,6 +114,7 @@ export class ScreenSession {
   private audioGaveUp = false;
   private readonly sync: AVSyncDriver;
   private inputLink: ScreenLink | null = null;
+  private quietOn = false;
 
   constructor(
     readonly backend: ScreenBackend,
@@ -502,16 +503,28 @@ export class ScreenSession {
     this.cb.audio();
   }
 
+  /** The page shows the picture alone inside its host's page (`bare`): the computer's sound is not played (on again, it
+   *  starts as it would when the page opens: by itself after a gesture on the page). */
+  get quiet(): boolean {
+    return this.quietOn;
+  }
+  set quiet(on: boolean) {
+    if (on === this.quietOn) return;
+    this.quietOn = on;
+    this.syncAudio();
+    this.cb.audio();
+  }
+
   /** A user gesture on the page: a sound that is on but couldn't start without one starts now (one started by itself
    *  and still held by the browser goes). */
   gesture(): void {
-    if (!this.audioOnPref || !this.video) return;
+    if (!this.audioOnPref || !this.video || this.quietOn) return;
     if (this.audioState === "off") this.syncAudio(true);
     else if (this.audioState === "starting") this.audio.unlock();
   }
 
   private syncAudio(gesture = false): void {
-    if (!this.active || !this.video || !this.audioOnPref || this.audioOffByServer || this.audioGaveUp) {
+    if (!this.active || !this.video || !this.audioOnPref || this.audioOffByServer || this.audioGaveUp || this.quietOn) {
       this.stopAudio();
       return;
     }

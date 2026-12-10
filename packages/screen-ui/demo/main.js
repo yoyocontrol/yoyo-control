@@ -2,7 +2,8 @@
 // `?state=agent|viewer|unavailable|permission`, `?clipboard=1` (open the Clipboard sheet's page instead),
 // `?link=<signal url>&fp=<fingerprint>[&token=probe]` (a uu Link way next to the in-memory one: README「Demo」).
 // `?policy=explicit` (a page that watches until asked), `?immersive=1` (the picture alone in the page).
-// `?tone=1`: the computer plays a soft tone (its sound is silence otherwise).
+// `?tone=1`: the computer plays a soft tone (its sound is silence otherwise). `?bare=1`: the picture and nothing else
+// (a host's own page around it). `?csp=1`: the page under a strict policy (serve.mjs).
 import "@yoyocontrol/screen-ui";
 import { FakeComputer, fakeBackend } from "./fake-backend.js";
 
@@ -39,6 +40,9 @@ if (q.get("clipboard")) {
   const screen = document.querySelector("yoyo-screen");
   screen.host = host;
   if (q.get("immersive")) screen.immersive = true;
+  if (q.get("bare")) screen.bare = true;
+  window.violations = [];
+  document.addEventListener("securitypolicyviolation", (e) => window.violations.push(`${e.violatedDirective} ${e.blockedURI}`));
   screen.addEventListener("yoyo-immersive", (e) => (window.left = e.detail));
   screen.backend = backend;
   if (q.get("stats")) setTimeout(() => screen.toggleStats(), 500);

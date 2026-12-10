@@ -10,7 +10,11 @@
 //      takes the screen, the control pill's button gives it back with one control("none"), the canvas the same node;
 //   6. `immersive`: the picture alone in the page (no dock, the picture over the whole box), with a mouse the explicit
 //      take and give-back work in it, its exit button leaves it and says so (`yoyo-immersive`); on a phone it is view
-//      only and the pill's button leaves it into control.
+//      only and the pill's button leaves it into control;
+//   7. `bare`: the picture and nothing else (no pill, no buttons, a click goes through and takes nothing, no sound),
+//      then `bare` off on the same stream and canvas: the pill and the speaker, the sound starts; `takeControl()`
+//      takes once, `bare` on again gives it back;
+//   8. under a strict page policy (`?csp=1`, a host's hosted page): no violation, and the computer is heard.
 //
 //   npm -w packages/screen-ui run e2e:control -- [--chrome <path>] [--devtools <port>] [--port <demo's port>] [--shots <dir>]
 //
@@ -235,6 +239,51 @@ await sleep(500);
 const gain = await evaluate(`demo.screen.session?.audio?.gain?.gain.value ?? null`);
 check("desktop/immersive/tone: the slider at 30 plays it at about a tenth of the gain", gain !== null && gain > 0.07 && gain < 0.11, gain);
 await evaluate(`localStorage.removeItem("YoyoDemoAudioVolume")`);
+
+// ---- `bare`: the host's own page around the picture (a call's picture), then the page in place on the same stream
+await open("agent", false, "&policy=explicit&immersive=1&bare=1&tone=1");
+await click(640, 400, false);
+await sleep(1200);
+const bareLook = () =>
+  evaluate(`(() => {
+    const r = demo.screen.shadowRoot;
+    const seen = (e) => !!e && !e.hidden && e.getClientRects().length > 0;
+    window.canvas0 ??= r.querySelector("canvas");
+    return { pill: seen(r.querySelector(".vpill:not(.mine)")), fs: seen(r.querySelector(".fs")), snd: seen(r.querySelector(".snd")), dock: seen(r.querySelector(".bar")),
+             through: getComputedStyle(demo.screen).pointerEvents, focus: r.activeElement?.className ?? null, sameCanvas: window.canvas0 === r.querySelector("canvas"),
+             audio: demo.screen.session?.audioState ?? null, opens: demo.pc.streamsOpened ?? null, frame: demo.screen.session?.hasFrame ?? false };
+  })()`);
+let b0 = await bareLook();
+let bst = await state();
+check("desktop/bare: the picture and nothing else — no pill, buttons, dock or speaker; pointers go through", b0.frame && !b0.pill && !b0.fs && !b0.dock && !b0.snd && b0.through === "none", b0);
+check("desktop/bare: a click takes nothing, the keys aren't focused, no sound", bst.controls.length === 0 && bst.controller === "agent" && b0.focus !== "keys" && (b0.audio === "off" || b0.audio === null), { bst, b0 });
+await shot("desktop-bare");
+await evaluate(`demo.screen.bare = false`);
+let b1 = null;
+for (let i = 0; i < 12 && b1?.audio !== "playing"; i++) {
+  await sleep(250);
+  b1 = await bareLook();
+}
+check("desktop/bare off: the pill and the speaker on the same canvas and stream, the sound starts", b1.pill && b1.fs && b1.sameCanvas && b1.opens === b0.opens && (b1.audio === "playing" || b1.audio === "starting"), { b0, b1 });
+await evaluate(`demo.screen.takeControl()`);
+await sleep(600);
+bst = await state();
+check("desktop/takeControl(): the screen taken once", bst.controls.length === 1 && bst.controls[0] === "user" && bst.controller === "user", bst);
+await evaluate(`demo.screen.bare = true`);
+await sleep(600);
+bst = await state();
+const b2 = await bareLook();
+check("desktop/bare again: control given back, the sound stops, the same stream", bst.controls.length === 2 && bst.controls[1] === "none" && b2.sameCanvas && b2.opens === b0.opens && b2.audio === "off" && !b2.pill, { bst, b2 });
+
+// ---- under a strict page policy (a host's hosted page): nothing refused, the computer heard
+await open("none", false, "&policy=explicit&immersive=1&tone=1&csp=1");
+await click(640, 400, false);
+let strict = null;
+for (let i = 0; i < 16 && strict?.state !== "heard"; i++) {
+  await sleep(500);
+  strict = await evaluate(`(() => { const b = demo.screen.shadowRoot.querySelector(".snd"); return { state: b.dataset.state ?? null, violations: window.violations, policy: !!window.violations }; })()`);
+}
+check("desktop/strict policy: no violation and the computer is heard", strict?.state === "heard" && strict.violations.length === 0, strict);
 
 // the first real input still takes it (a key on a desktop)
 await open("none", false);

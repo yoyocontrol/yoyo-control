@@ -1,6 +1,6 @@
 {
   "name": "@yoyocontrol/screen-ui",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "The Screen page and the Clipboard page of a Yoyo Control computer as framework-free Web Components (<yoyo-screen>, <yoyo-clipboard>), on @yoyocontrol/screen-web",
   "keywords": [
     "yoyo-control",
@@ -32,7 +32,7 @@
     "./dist/index.js"
   ],
   "dependencies": {
-    "@yoyocontrol/screen-web": "^0.3.9"
+    "@yoyocontrol/screen-web": "^0.3.10"
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",

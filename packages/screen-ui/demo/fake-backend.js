@@ -188,7 +188,10 @@ export function fakeBackend(pc) {
       return {
         fetch: async (path, init) => {
           const route = path.split("?", 1)[0];
-          if (route === "/stream") return stream(pc, init);
+          if (route === "/stream") {
+            pc.streamsOpened = (pc.streamsOpened ?? 0) + 1;
+            return stream(pc, init);
+          }
           if (route === "/stream/ack") {
             const a = JSON.parse(init.body);
             if (a.keyframe) pc.wantKey = true;

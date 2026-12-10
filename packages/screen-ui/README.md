@@ -55,7 +55,17 @@ What the page does:
   reopens between watching and controlling;
 - the picture alone in the element's box (`immersive`, property and attribute): what full screen shows, without asking
   the browser for full screen — for a host whose page is the whole view already. A touch device: view only, the
-  pill's button leaves it into control; a mouse: the control policy as it is. Its exit button leaves it.
+  pill's button leaves it into control; a mouse: the control policy as it is. Its exit button leaves it;
+- the picture and nothing else (`bare`, property and attribute): no pill, buttons, dock, hints or toasts, pointers go
+  through to the host, the keys are never focused and the computer's sound isn't started — for a host that shows the
+  live picture inside its own page (a call's picture) and turns it into the page in place: `bare` off, the same stream
+  and canvas, the sound starts. Control this page held is given back when `bare` goes on. `takeControl()` is the
+  pill's button from the host's own ("Take over"; asked before the computer's status, it takes it when it comes);
+  `pictureRect` is where the picture is in the element at its current size (read it after moving the element, to
+  animate between two boxes); `yoyo-picture` says when the picture's size changes;
+- a device with a touch screen (`any-pointer: coarse`, also a computer whose touch monitor isn't its main pointer):
+  the pills' buttons, the speaker, its slider and the corner button are a finger's size; a computer with only a mouse
+  keeps the small ones.
 
 ## Quick start
 
@@ -214,9 +224,11 @@ here). Keys ending in `Mac` have an `Other` twin for a computer that isn't a Mac
 | `yoyo-control` | `{ controller, mine }` after every render |
 | `yoyo-status` | the `ScreenStatus` after every answer |
 | `yoyo-immersive` | `{ on: false, by: "exit" \| "control" }` when the page left `immersive` by itself (its exit button; a touch device going into control) |
+| `yoyo-picture` | `{ width, height }` when the picture's size changes |
 | `yoyo-toast` (from `<yoyo-clipboard>`) | the text, when the host has no `toast`; `preventDefault()` to show it yourself |
 
-Methods: `toggleStats()`, `showGestures()`. Property: `immersive` (also the attribute).
+Methods: `toggleStats()`, `showGestures()`, `takeControl()`. Properties: `immersive`, `bare` (also attributes),
+`pictureRect`, `pictureSize` (read only).
 
 ## `<yoyo-clipboard>`
 
@@ -270,7 +282,7 @@ the browser's encoder). Kill the probe and the page falls back to the in-memory 
 npm -w packages/screen-ui test
 npm -w packages/screen-ui run typecheck
 npm -w packages/screen-ui run e2e      # headless Chrome: <yoyo-screen>, the Connector, link-web ↔ uu-link-probe serve-rtc
-npm -w packages/screen-ui run e2e:control   # headless Chrome on the demo: who takes the screen (no take on open, the pill's button, full screen, first input, the explicit policy, immersive; `-- --devtools <port>`: a Chrome already running)
+npm -w packages/screen-ui run e2e:control   # headless Chrome on the demo: who takes the screen (no take on open, the pill's button, full screen, first input, the explicit policy, immersive, bare, a strict page policy (`?csp=1`); `-- --devtools <port>`: a Chrome already running)
 ```
 
 The end-to-end test (`test/e2e/run.mjs`) mounts `<yoyo-screen>` with the demo's two-way backend, checks the page goes

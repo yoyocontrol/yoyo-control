@@ -62,6 +62,12 @@ import { tagNames, type YoyoClipboardElement } from "./clipboard-element.js";
  * is nudged), only the pill's button takes the screen, and in control the pill says so with a button that gives it
  * back; the picture and its stream stay as they are either way. `immersive` (property and attribute): the picture
  * alone in the element's box, for a host whose page is the whole view (`yoyo-immersive` when the page leaves it).
+ * `bare` (property and attribute): the picture and nothing else — no pill, buttons, dock, hints or toasts, no input
+ * (touches go through to the host), the keys never focused, the computer's sound not started — for a host that shows
+ * the live picture inside its own page (a call's picture) and turns it into the page in place (`bare` off): the same
+ * stream, nothing reopened. `takeControl()` is the pill's button from the host's own (its "Take over");
+ * `pictureRect` where the picture is in the element (now, laid out at the element's current size); `yoyo-picture`
+ * (`detail: { width, height }`) when the picture's size changes.
  *
  * The close button shows with `host.onClose` or the `closable` attribute. Events (bubbling, composed): `yoyo-close`, `yoyo-control` (`detail: { controller, mine }`), `yoyo-status`
  * (`detail: ScreenStatus`), `yoyo-immersive` (`detail: { on: false, by: "exit" | "control" }`).
@@ -167,6 +173,10 @@ export class YoyoScreenElement extends HTMLElement {
   private desktopFull = false;
   /** The host asked for the picture alone in the element's box (`immersive`). */
   private immersiveOn = false;
+  /** The host shows the picture alone inside its own page (`bare`). */
+  private bareOn = false;
+  /** `takeControl()` came before the computer's status: taken when it comes. */
+  private takeWhenKnown = false;
   private mode: Mode = "mouse";
   private modifiers: Modifiers = new Set();
   private readonly viewers = new ControlModel();
@@ -254,10 +264,51 @@ export class YoyoScreenElement extends HTMLElement {
 
   // ---------------------------------------------------------------- public
 
-  static readonly observedAttributes = ["immersive"];
+  static readonly observedAttributes = ["immersive", "bare"];
 
   attributeChangedCallback(name: string, _was: string | null, value: string | null): void {
     if (name === "immersive") this.setImmersive(value !== null);
+    else if (name === "bare") this.setBare(value !== null);
+  }
+
+  /**
+   * The picture and nothing else, for a host that shows it inside its own page (also the `bare` attribute): no pill,
+   * buttons, dock, hints or toasts, no input (the element lets pointers through to the host), the keys never focused,
+   * the computer's sound not started (it starts when `bare` goes off, as the page opening would). Control this page
+   * held is given back as it goes on. Off again: the page as it was set (`immersive`, the control policy), on the same
+   * stream.
+   */
+  get bare(): boolean {
+    return this.bareOn;
+  }
+  set bare(on: boolean) {
+    this.setBare(!!on);
+  }
+
+  /** The pill's button from the host's own ("Take over" on its page): takes the screen as that button does (a touch
+   *  device leaves `immersive` for the page's trackpad and keys, `yoyo-immersive` says so). Asked before the page knows
+   *  the computer, it takes it as soon as it does. Nothing while `bare`, or when the screen is this page's already. */
+  takeControl(): void {
+    if (this.bareOn) return;
+    if (!this.session || !this.status) {
+      this.takeWhenKnown = true;
+      return;
+    }
+    if (!this.canControl || this.controlling || this.taking) return;
+    this.takeControlTapped();
+  }
+
+  /** Where the picture is in the element (px, the element's own coordinates), laid out at its current size now — a
+   *  host animating the element between two boxes reads it after the change, before the next frame. */
+  get pictureRect(): { x: number; y: number; width: number; height: number } {
+    this.layout();
+    const r = this.layoutBox.picture;
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  }
+
+  /** The picture's own size in px (0 × 0 before the first). */
+  get pictureSize(): { width: number; height: number } {
+    return { ...this.imageSize };
   }
 
   /**
@@ -541,6 +592,7 @@ export class YoyoScreenElement extends HTMLElement {
         handleError: (e) => this.handleError(e),
       },
     );
+    this.session.quiet = this.bareOn;
     // over a link input goes at once into its media layer (merged per turn); over HTTP one request at a time
     this.input = new InputQueue(
       (i) => this.session!.deliver(i),
@@ -721,6 +773,10 @@ export class YoyoScreenElement extends HTMLElement {
     s0.updateFrames();
     s0.updateConnection();
     this.dispatchEvent(new CustomEvent("yoyo-status", { bubbles: true, composed: true, detail: s }));
+    if (this.takeWhenKnown) {
+      this.takeWhenKnown = false;
+      this.takeControl();
+    }
   }
 
   private get currentDisplay(): Display | null {
@@ -733,11 +789,11 @@ export class YoyoScreenElement extends HTMLElement {
     return this.canShow && this.status?.accessibility === true;
   }
   private get viewOnly(): boolean {
-    return this.fullScreen || this.layoutBox.phoneLandscape || (this.immersiveOn && this.mode !== "mouse");
+    return this.bareOn || this.fullScreen || this.layoutBox.phoneLandscape || (this.immersiveOn && this.mode !== "mouse");
   }
   /** The picture alone with a mouse (still to the control policy): full screen there, or the host's `immersive`. */
   private get alone(): boolean {
-    return this.desktopFull || (this.immersiveOn && this.mode === "mouse");
+    return this.bareOn || this.desktopFull || (this.immersiveOn && this.mode === "mouse");
   }
   /** `host.controlPolicy: "explicit"`: only the pill's button takes the screen. */
   private get explicit(): boolean {
@@ -1234,6 +1290,7 @@ export class YoyoScreenElement extends HTMLElement {
         this.setZoom(new Zoom(), false);
         this.layout();
       }
+      this.dispatchEvent(new CustomEvent("yoyo-picture", { bubbles: true, composed: true, detail: { width: w, height: h } }));
     }
     if (this.cursor.picture()) this.cursorPart = null;
     this.loupe.setSource(this.canvas);
@@ -1944,6 +2001,7 @@ export class YoyoScreenElement extends HTMLElement {
   /** With a mouse and keyboard, typing goes to the hidden field: it keeps the focus. On a device with a touch screen
    *  too, only a mouse press focuses it (else its soft keyboard would come back each time it is put away). */
   private refocusKeys(now = false, mousePress = false): void {
+    if (this.bareOn) return;
     if (this.mode !== "mouse" || !(this.controlling || this.canTake) || !this.activeFlag) return;
     if (!mousePress && touchCapable()) return;
     const go = () => {
@@ -2354,6 +2412,25 @@ export class YoyoScreenElement extends HTMLElement {
     }
   }
 
+  /** The host's `bare`: the picture and nothing else, view only; off: the page as it is set, on the same stream. */
+  private setBare(on: boolean): void {
+    if (on === this.bareOn) return;
+    this.bareOn = on;
+    if (this.hasAttribute("bare") !== on) this.toggleAttribute("bare", on);
+    if (!this.built) return;
+    if (on) {
+      this.takeWhenKnown = false;
+      this.closeOverlays();
+      this.hideHint();
+      this.hideZoomHint();
+    }
+    if (this.session) {
+      this.session.quiet = on;
+      this.viewOnlyChanged();
+      this.layout();
+    } else this.updateFsButton();
+  }
+
   /** The page leaves the host's picture alone by itself: its exit button, or (a touch device) into control. */
   private leaveImmersive(by: "exit" | "control"): void {
     if (!this.immersiveOn) return;
@@ -2449,14 +2526,14 @@ export class YoyoScreenElement extends HTMLElement {
   }
 
   /** The speaker beside the pill while the dock is away (`soundBadge`): heard now / quiet / muted; a tap is its switch.
-   *  "Heard" follows the sound itself, so it is looked at twice a second while it shows. */
+   *  "Heard" follows the sound itself, so it is looked at four times a second while it shows. */
   private updateSoundBadge(): void {
     if (!this.built) return;
     const s = this.session;
-    const state = soundBadge(this.viewOnly || this.alone, !!s?.audioShown && this.canShow, s?.audioOn ?? true, s?.audioHeard ?? false);
+    const state = this.bareOn ? null : soundBadge(this.viewOnly || this.alone, !!s?.audioShown && this.canShow, s?.audioOn ?? true, s?.audioHeard ?? false);
     this.snd.hidden = !state;
     const watch = state === "heard" || state === "quiet";
-    if (watch && !this.sndTimer) this.sndTimer = setInterval(() => this.updateSoundBadge(), 500);
+    if (watch && !this.sndTimer) this.sndTimer = setInterval(() => this.updateSoundBadge(), 250);
     else if (!watch && this.sndTimer) {
       clearInterval(this.sndTimer);
       this.sndTimer = null;
@@ -2884,6 +2961,7 @@ export class YoyoScreenElement extends HTMLElement {
   }
 
   private toast(text: string, ms = 2600): void {
+    if (this.bareOn) return;
     if (this._host.toast) return this._host.toast(text);
     this.toastEl.textContent = text;
     this.toastEl.classList.add("shown");

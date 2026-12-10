@@ -25,7 +25,10 @@ export declare const AUDIO_DECODER_STUCK_PACKETS = 5;
 export declare const AUDIO_DECODER_STUCK_MS = 150;
 /** `X-Audio-Video-Offset` when the server doesn't say (ms). */
 export declare const DEFAULT_VIDEO_OFFSET_MS = 31;
-/** `X-Audio-Cookie` as an Opus description: only an OpusHead (else the decoder's defaults for 48 kHz stereo). */
+/** The worklet: `AudioScheduler`'s own source, run on the audio thread (`__name`: what a bundler keeping names may
+ *  have put into that source). The build also writes it out as `timed-ring.worklet.js` beside this module
+ *  (scripts/worklet.mjs): `addWorklet` loads that file first. */
+export declare const AUDIO_WORKLET_SOURCE: string;
 /**
  * The gain a volume gives (`ScreenAudio.setVolume`): the volume is the slider's position, 0…1, and loudness is heard
  * by ratio, so the gain is its square — half way down the slider sounds about half as loud, not barely quieter.

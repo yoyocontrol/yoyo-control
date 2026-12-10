@@ -25,6 +25,11 @@ The web client of a Yoyo Control screen, without UI and without a transport of i
 | `decodeload` | `DecodeWatch` (the decoder keeps up?), `StreamLevels` (the stream's size and rate for it) |
 | `audiobuffer` | the sound's timed jitter buffer: `AudioJitter` (depth), `AudioScheduler` (the AudioWorklet's player) |
 
+> The sound's player is an AudioWorklet. Its module ships as a file, `dist/timed-ring.worklet.js`, loaded from beside
+> `audio.js` (`new URL(…, import.meta.url)`: Vite, webpack 5 and Rollup's asset plugins carry it along). A page whose
+> Content-Security-Policy takes script from its own origin only gets the sound this way; where the file is not there
+> (a dev server that pre-bundles the package) the module comes from a `blob:` URL, which such a policy refuses.
+
 ## Quick start
 
 ```ts

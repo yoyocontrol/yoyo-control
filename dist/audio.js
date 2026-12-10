@@ -30,8 +30,9 @@ const RATE = 48_000;
 /** How often the worklet reports its state (render quanta of 128 frames ≈ 2.7 ms). */
 const REPORT_QUANTA = 32;
 /** The worklet: `AudioScheduler`'s own source, run on the audio thread (`__name`: what a bundler keeping names may
- *  have put into that source). */
-const WORKLET = `
+ *  have put into that source). The build also writes it out as `timed-ring.worklet.js` beside this module
+ *  (scripts/worklet.mjs): `addWorklet` loads that file first. */
+export const AUDIO_WORKLET_SOURCE = `
 const __name = (target) => target;
 const Scheduler = (${AudioScheduler.toString()});
 class YoyoTimedRing extends AudioWorkletProcessor {
@@ -55,6 +56,28 @@ class YoyoTimedRing extends AudioWorkletProcessor {
 registerProcessor("yoyo-timed-ring", YoyoTimedRing);
 `;
 /** `X-Audio-Cookie` as an Opus description: only an OpusHead (else the decoder's defaults for 48 kHz stereo). */
+/**
+ * The worklet's module into `ctx`. First the file beside this module: a page whose policy takes script from its own
+ * origin only (`script-src 'self'`) refuses a worklet from a `blob:` URL — the sound then never started, silently.
+ * Else from a blob: a bundler that moved this module away from the file (a dev server's pre-bundling), a host that
+ * did not ship it. A bundler that follows `new URL(…, import.meta.url)` carries the file along.
+ */
+async function addWorklet(ctx) {
+    try {
+        await ctx.audioWorklet.addModule(new URL("./timed-ring.worklet.js", import.meta.url));
+        return;
+    }
+    catch {
+        /* the blob then */
+    }
+    const url = URL.createObjectURL(new Blob([AUDIO_WORKLET_SOURCE], { type: "text/javascript" }));
+    try {
+        await ctx.audioWorklet.addModule(url);
+    }
+    finally {
+        URL.revokeObjectURL(url);
+    }
+}
 /**
  * The gain a volume gives (`ScreenAudio.setVolume`): the volume is the slider's position, 0…1, and loudness is heard
  * by ratio, so the gain is its square — half way down the slider sounds about half as loud, not barely quieter.
@@ -160,9 +183,7 @@ export class ScreenAudio {
         try {
             if (!this.ctx) {
                 this.ctx = new AudioContext({ sampleRate: RATE, latencyHint: "interactive" });
-                const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
-                await this.ctx.audioWorklet.addModule(url);
-                URL.revokeObjectURL(url);
+                await addWorklet(this.ctx);
                 this.node = new AudioWorkletNode(this.ctx, "yoyo-timed-ring", {
                     numberOfInputs: 0,
                     outputChannelCount: [2],

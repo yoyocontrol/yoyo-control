@@ -1,0 +1,205 @@
+const __name = (target) => target;
+const Scheduler = (class AudioScheduler {
+    config;
+    queue = [];
+    pos = 0;
+    playing = false;
+    expectedSeq = null;
+    concealLeft = 0;
+    fadeIn = 0;
+    /** The head packet's boundary was handled (its gap concealed, the cut decided). */
+    entered = false;
+    lagFrom = null;
+    aheadFrom = null;
+    /** A pad waits for the playhead to be far enough into a packet. */
+    padPending = false;
+    lastCut = -Infinity;
+    cut = null;
+    stats = { playing: false, playingMacTime: null, bufferedFrames: 0, underruns: 0, late: 0, overflow: 0, concealed: 0, cuts: 0, cutFrames: 0, pads: 0, padFrames: 0 };
+    constructor(config) {
+        this.config = config;
+    }
+    push(p) {
+        this.queue.push(p);
+        let queued = -this.pos;
+        for (const q of this.queue)
+            queued += q.l.length;
+        if (queued > this.config.maxQueuedFrames) {
+            // the output stopped pulling: what waits is stale
+            this.queue.shift();
+            this.pos = 0;
+            this.playing = false;
+            this.entered = false;
+            this.stats.overflow++;
+        }
+    }
+    /** Fills `l` / `r` (one render quantum) whose first sample is heard at context frame `frame`. */
+    render(l, r, frame) {
+        const c = this.config;
+        for (let i = 0; i < l.length; i++) {
+            const f = frame + i;
+            if (!this.playing && !this.start(f)) {
+                l[i] = 0;
+                r[i] = 0;
+                continue;
+            }
+            if (this.concealLeft > 0) {
+                this.concealLeft--;
+                l[i] = 0;
+                r[i] = 0;
+                continue;
+            }
+            let head = this.queue[0];
+            if (!head) {
+                this.playing = false;
+                this.stats.underruns++;
+                l[i] = 0;
+                r[i] = 0;
+                continue;
+            }
+            if (!this.entered)
+                this.atBoundary(f, head);
+            head = this.queue[0];
+            if (!head || !this.playing) {
+                l[i] = 0;
+                r[i] = 0;
+                continue;
+            }
+            if (this.concealLeft > 0) {
+                this.concealLeft--;
+                l[i] = 0;
+                r[i] = 0;
+                continue;
+            }
+            if (this.padPending && !this.cut && this.pos >= c.cutFrames && this.pos + c.crossfadeFrames < head.l.length) {
+                // play the last cutFrames again, crossfading into them
+                this.cut = { left: c.crossfadeFrames, skip: -c.cutFrames };
+                this.padPending = false;
+                this.stats.pads++;
+                this.stats.padFrames += c.cutFrames;
+            }
+            let a = head.l[this.pos], b = head.r[this.pos];
+            const x = this.cut;
+            if (x) {
+                const t = 1 - x.left / c.crossfadeFrames;
+                const j = this.pos + x.skip;
+                a = a * (1 - t) + (head.l[j] ?? 0) * t;
+                b = b * (1 - t) + (head.r[j] ?? 0) * t;
+                if (--x.left <= 0) {
+                    this.pos += x.skip;
+                    this.cut = null;
+                }
+            }
+            let gain = 1;
+            if (this.fadeIn > 0) {
+                gain = 1 - this.fadeIn / c.fadeFrames;
+                this.fadeIn--;
+            }
+            const ahead = this.buffered();
+            if (ahead < c.fadeFrames && this.queue.length === 1)
+                gain *= ahead / c.fadeFrames;
+            l[i] = a * gain;
+            r[i] = b * gain;
+            this.pos++;
+            if (this.pos >= head.l.length) {
+                this.queue.shift();
+                this.pos = 0;
+                this.cut = null;
+                this.entered = false;
+            }
+        }
+        this.stats.playing = this.playing;
+        const h = this.queue[0];
+        this.stats.playingMacTime = this.playing && h && h.macTime !== null ? h.macTime + (this.pos / c.rate) * 1000 : null;
+        this.stats.bufferedFrames = this.buffered();
+    }
+    buffered() {
+        let n = this.concealLeft - this.pos;
+        for (const q of this.queue)
+            n += q.l.length;
+        return Math.max(n, 0);
+    }
+    /** Not playing: drop what is past its slot, start when the head's slot comes. */
+    start(f) {
+        while (this.queue.length && this.queue[0].at + this.config.lateFrames < f) {
+            this.queue.shift();
+            this.stats.late++;
+        }
+        const head = this.queue[0];
+        if (!head || f < head.at)
+            return false;
+        this.playing = true;
+        this.pos = Math.min(f - head.at, head.l.length - 1);
+        this.expectedSeq = head.seq + 1;
+        this.concealLeft = 0;
+        this.fadeIn = this.config.fadeFrames;
+        this.lagFrom = null;
+        this.aheadFrom = null;
+        this.padPending = false;
+        this.entered = true;
+        return true;
+    }
+    /** A new packet starts: conceal a seq gap, cut when playback lags its slots. */
+    atBoundary(f, head) {
+        const c = this.config;
+        this.entered = true;
+        if (this.expectedSeq !== null && head.seq !== this.expectedSeq) {
+            const n = head.seq - this.expectedSeq;
+            if (n > 0 && n <= c.maxConcealed) {
+                this.concealLeft = n * c.packetFrames;
+                this.stats.concealed += n;
+            }
+            else if (n !== 0) {
+                // too much missing (or a new stream): start over from the slots
+                this.playing = false;
+                this.expectedSeq = null;
+                this.start(f);
+                return;
+            }
+        }
+        this.expectedSeq = head.seq + 1;
+        const lag = f + this.concealLeft - head.at;
+        if (lag > c.excessFrames) {
+            this.lagFrom ??= f;
+            if (f - this.lagFrom >= c.excessHoldFrames && f - this.lastCut >= c.cutEveryFrames && head.l.length > c.cutFrames + c.crossfadeFrames) {
+                this.cut = { left: c.crossfadeFrames, skip: c.cutFrames };
+                this.lastCut = f;
+                this.stats.cuts++;
+                this.stats.cutFrames += c.cutFrames;
+            }
+        }
+        else {
+            this.lagFrom = null;
+        }
+        if (lag < -c.excessFrames) {
+            this.aheadFrom ??= f;
+            if (f - this.aheadFrom >= c.excessHoldFrames && f - this.lastCut >= c.cutEveryFrames && !this.padPending) {
+                this.padPending = true;
+                this.lastCut = f;
+            }
+        }
+        else {
+            this.aheadFrom = null;
+            this.padPending = false;
+        }
+    }
+});
+class YoyoTimedRing extends AudioWorkletProcessor {
+  constructor(o) {
+    super();
+    this.s = new Scheduler(o.processorOptions.config);
+    this.n = 0;
+    this.port.onmessage = (e) => {
+      const m = e.data;
+      if (m.t === "packet") this.s.push(m.p);
+      else if (m.t === "flush") { this.s.queue = []; this.s.pos = 0; this.s.playing = false; this.s.entered = false; this.s.expectedSeq = null; }
+    };
+  }
+  process(_in, outs) {
+    const out = outs[0]; const L = out[0]; const R = out[1] || out[0];
+    this.s.render(L, R, currentFrame);
+    if (++this.n >= 32) { this.n = 0; this.port.postMessage({ frame: currentFrame, stats: this.s.stats }); }
+    return true;
+  }
+}
+registerProcessor("yoyo-timed-ring", YoyoTimedRing);

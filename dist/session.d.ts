@@ -1,7 +1,7 @@
 import { ConnectionModel, Interactivity, NetSampler, type AudioState, type ControlDevice, type CursorPart, type DisplayState, type Input, type Phase, type ScreenLink } from "@yoyocontrol/screen-web";
 import { type ScreenBackend, type ScreenRoute, type ScreenRouting, type ScreenStatus } from "./contracts.js";
 /**
- * The Screen page's media without its views (iOS `ScreenSession`): the stream and its playback on screen-web's
+ * The screen's media without its views (iOS `ScreenSession`; `YoyoScreenSession` is built on it): the stream and its playback on screen-web's
  * `VideoStream` (drawn into the page's canvas), the sound (`ScreenAudio`) and the A/V sync between them
  * (`AVSyncDriver`), the way it goes (the backend's routing, if any: a stream about to open waits for a decision, moves
  * when the way changes, falls back when a shortcut fails; a way that is a uu Link session — `screenLink(route)` —
@@ -32,7 +32,7 @@ export interface SessionOptions {
 }
 /** The stream request's maximum width (docs/PROTOCOL.md: 3840). */
 export declare const VIDEO_MAX_WIDTH = 3840;
-export declare class ScreenSession {
+export declare class ScreenMedia {
     readonly backend: ScreenBackend;
     private readonly opts;
     private readonly cb;
@@ -80,6 +80,7 @@ export declare class ScreenSession {
     private audioGaveUp;
     private readonly sync;
     private inputLink;
+    private quietOn;
     constructor(backend: ScreenBackend, opts: SessionOptions, cb: SessionCallbacks);
     get currentRoute(): ScreenRoute;
     /** The way requests go now (the stream's while one is open). */
@@ -129,6 +130,10 @@ export declare class ScreenSession {
     get audioHeard(): boolean;
     /** The speaker button (a user gesture: the AudioContext may start). */
     setAudioOn(on: boolean): void;
+    /** The page shows the picture alone inside its host's page (`bare`): the computer's sound is not played (on again, it
+     *  starts as it would when the page opens: by itself after a gesture on the page). */
+    get quiet(): boolean;
+    set quiet(on: boolean);
     /** A user gesture on the page: a sound that is on but couldn't start without one starts now (one started by itself
      *  and still held by the browser goes). */
     gesture(): void;
@@ -187,3 +192,7 @@ export declare function startsByItself(gesture: boolean, unlocked: boolean, page
 export declare function soundBadge(dockAway: boolean, available: boolean, on: boolean, heard: boolean): "heard" | "quiet" | "muted" | null;
 /** The volume a preference holds (`"0.4"`), 0…1; nothing kept, or nonsense: full. Pure. */
 export declare function storedVolume(pref: string | null): number;
+/** @deprecated the media part's old name: `ScreenMedia` (a host wants `YoyoScreenSession`). */
+export declare const ScreenSession: typeof ScreenMedia;
+/** @deprecated `ScreenMedia`. */
+export type ScreenSession = ScreenMedia;

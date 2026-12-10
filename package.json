@@ -1,7 +1,7 @@
 {
   "name": "@yoyocontrol/screen-ui",
-  "version": "0.1.13",
-  "description": "The Screen page and the Clipboard page of a Yoyo Control computer as framework-free Web Components (<yoyo-screen>, <yoyo-clipboard>), on @yoyocontrol/screen-web",
+  "version": "0.2.0",
+  "description": "A Yoyo Control computer's screen for the web: a headless session (status, control, sound, input, the picture in your box) and, on it, the Screen and Clipboard pages as Web Components (<yoyo-screen>, <yoyo-clipboard>)",
   "keywords": [
     "yoyo-control",
     "remote-desktop",
@@ -22,6 +22,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./headless": {
+      "types": "./dist/headless.d.ts",
+      "default": "./dist/headless.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -32,7 +36,7 @@
     "./dist/index.js"
   ],
   "dependencies": {
-    "@yoyocontrol/screen-web": "git+https://github.com/yoyocontrol/yoyo-control.git#screen-web-v0.3.9"
+    "@yoyocontrol/screen-web": "git+https://github.com/yoyocontrol/yoyo-control.git#screen-web-v0.3.10"
   },
-  "gitHead": "926bcd7ba30b9df504d173ab4f0291f80779b161"
+  "gitHead": "a9d968286ca7b6b1d177b4e41e1d2219923e2364"
 }

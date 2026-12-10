@@ -1,5 +1,6 @@
 import { type Display } from "@yoyocontrol/screen-web";
 import type { ScreenBackend, ScreenHost } from "./contracts.js";
+import { YoyoScreenSession } from "./screen-session.js";
 import { Words } from "./strings.js";
 export declare class YoyoScreenElement extends HTMLElement {
     private _backend;
@@ -12,11 +13,8 @@ export declare class YoyoScreenElement extends HTMLElement {
     private pad;
     private padHint;
     private clip;
-    private zoomLayer;
-    private canvas;
     private dim;
     private overlay;
-    private cursorImg;
     private pbadge;
     private loupe;
     private fsButton;
@@ -47,67 +45,41 @@ export declare class YoyoScreenElement extends HTMLElement {
     private scrim;
     private sheet;
     private menu;
-    private session;
-    private status;
-    private statusError;
-    private displayId;
-    private heldByMe;
-    /** A take of control on its way. */
-    private taking;
-    /** What the real inputs that asked for control wait to do once the take is through (in order; dropped if it fails). */
-    private afterTake;
+    private ss;
+    private pictureInput;
+    private keyInput;
+    private unsubscribe;
+    /** The display rendered last (a new one renders the page; a state of the same one only its button). */
+    private displayShown;
+    /** What `yoyo-control` said last (said again only when it changes). */
+    private controlSaid;
+    private trackpad;
     private fullScreen;
     private desktopFull;
-    /** The host asked for the picture alone in the element's box (`immersive`). */
+    /** The host's picture alone in the element's box (`immersive`). */
     private immersiveOn;
+    /** The picture and nothing else, inside the host's own page (`bare`). */
+    private bareOn;
+    /** The host's take, asked before the status came: taken as soon as it does. */
+    private takeWhenKnown;
     private mode;
-    private modifiers;
-    private readonly viewers;
-    private readonly cursor;
-    private cursorPart;
-    private localCursor;
     private lensScale;
-    private zoom;
-    private pinch;
-    private followed;
-    private imageSize;
+    private zoomedBefore;
     private layoutBox;
     private hostRect;
-    private trackpad;
-    private input;
-    private clicks;
-    private clickTimer;
-    private touch;
-    private touchTimer;
-    private pictureTouches;
-    private pictureTapAt;
     private padPointers;
-    private mouse;
-    private suppressClick;
-    private dragHeld;
-    private composing;
-    private focusLook;
-    private pointerAt;
-    private pointerIdle;
-    private focusUnsupported;
-    private statusTimer;
-    private statsTimer;
-    private events;
     private chromeFade;
     private toastTimer;
     private hintTimer;
-    private zoomHintTimer;
     private hint;
-    private clipboard;
-    private clipboardOn;
-    private unobserveClipboard;
+    private wasMac;
+    private wasActive;
+    private clipboardShown;
     private macCountKnown;
     private readonly marks;
     private clipboardBusy;
     private phoneHintAsked;
-    private activeFlag;
-    /** The device's display, kept on while the page is active (`host.keepAwake`). */
-    private readonly wake;
+    private statsTimer;
     private resize;
     private layoutQueued;
     private readonly off;
@@ -117,10 +89,38 @@ export declare class YoyoScreenElement extends HTMLElement {
     /** The app around the page: theme, words, errors, preferences. */
     get host(): ScreenHost;
     set host(h: ScreenHost);
+    /** The headless session under the page (null before a backend): its state, its commands, its picture. */
+    get session(): YoyoScreenSession | null;
     connectedCallback(): void;
     disconnectedCallback(): void;
     static readonly observedAttributes: string[];
     attributeChangedCallback(name: string, _was: string | null, value: string | null): void;
+    /**
+     * The picture and nothing else, for a host that shows it inside its own page (also the `bare` attribute): no pill,
+     * buttons, dock, hints or toasts, no input (the element lets pointers through to the host), the keys never focused,
+     * the computer's sound not started (it starts when `bare` goes off, as the page opening would). Control this page
+     * held is given back as it goes on. Off again: the page as it was set (`immersive`, the control policy), on the same
+     * stream.
+     */
+    get bare(): boolean;
+    set bare(on: boolean);
+    /** The pill's button from the host's own ("Take over" on its page): takes the screen as that button does (a touch
+     *  device leaves `immersive` for the page's trackpad and keys, `yoyo-immersive` says so). Asked before the page knows
+     *  the computer, it takes it as soon as it does. Nothing while `bare`, or when the screen is this page's already. */
+    takeControl(): void;
+    /** Where the picture is in the element (px, the element's own coordinates), laid out at its current size now — a
+     *  host animating the element between two boxes reads it after the change, before the next frame. */
+    get pictureRect(): {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+    };
+    /** The picture's own size in px (0 × 0 before the first). */
+    get pictureSize(): {
+        width: number;
+        height: number;
+    };
     /**
      * The picture alone in the element's box, as full screen shows it, without asking the browser for full screen: for
      * a host whose page is the whole view already (also the `immersive` attribute). A touch device: view only, as full
@@ -134,33 +134,16 @@ export declare class YoyoScreenElement extends HTMLElement {
     toggleStats(): void;
     /** The gesture card for the current mode. */
     showGestures(): void;
-    private get ns();
-    private pref;
-    private setPref;
-    private get deviceId();
-    private get device();
-    private get isMac();
-    private applyTheme;
-    private build;
-    private roundButton;
-    private setIcon;
-    /** Words that follow the language and whose computer it is. */
-    private relabel;
-    private start;
-    /** The page stops for good (`release`: control goes back). */
-    private stop;
-    private activate;
-    private deactivate;
-    /** The element's own listeners (once, as it is built). */
-    private wireEvents;
-    /** The page's listeners on the document and the window (while it runs). */
-    private listen;
-    private close;
+    private get status();
+    private get statusError();
     private refreshStatus;
-    private apply;
     private get currentDisplay();
     private get canShow();
     private get canControl();
+    /** Taps and keys go to the computer. */
+    private get controlling();
+    /** A real input would take the screen now (not view only, not watching another device's control). */
+    private get canTake();
     private get viewOnly();
     /** The picture alone with a mouse (still to the control policy): full screen there, or the host's `immersive`. */
     private get alone();
@@ -169,30 +152,41 @@ export declare class YoyoScreenElement extends HTMLElement {
     /** A finger on the picture clicks where it lands: touch mode, and mouse mode on a device with a touch screen too (an
      *  iPad, a touch laptop: the mouse clicks, drags and scrolls as always, a finger taps, drags and scrolls with two). */
     private get directTouch();
-    /** Taps and keys go to the computer. */
-    private get controlling();
-    /** A real input would take the screen now (not view only, not watching another device's control). */
-    private get canTake();
-    /** A real input (the first touch on the trackpad or the picture, a click, a scroll, the keyboard button, a key, typed
-     *  text, a paste into the computer): in control, `then` runs now; else the page takes the screen if it can (over the
-     *  agent too: the user wins) and `then` runs once it controls. Watching another device's control, the Take Over pill
-     *  is nudged (only it takes the screen then). Nothing else takes the screen. Under the explicit policy an input
-     *  without control is dropped and the pill nudged: only its button takes. */
-    private userInput;
-    private followEvents;
-    private stopEvents;
-    private event;
+    private get activeFlag();
+    private get ns();
+    private pref;
+    private setPref;
+    private get isMac();
+    private sessionOptions;
+    private applyTheme;
+    private build;
+    private roundButton;
+    private setIcon;
+    /** Words that follow the language and whose computer it is. */
+    private relabel;
+    private start;
+    /** The page stops for good (control goes back). */
+    private stop;
+    /** What the session said changed. */
+    private changed;
+    /** What happened, as the page says it (a toast, a haptic, the pill nudged, the keyboard). */
+    private noticed;
+    private becameActive;
+    private wentInactive;
+    /** The element's own listeners (once, as it is built). */
+    private wireEvents;
+    /** The page's listeners on the document and the window (while it runs). */
+    private listen;
+    private close;
     /** The pill's button (Take Control / Take Over: explicit, so another device's control too). In full screen: back to
      *  the page first, then the take. */
     private takeControlTapped;
     /** The control pill's button (the explicit policy): the keyboard and any drag go, the screen goes back, and the
      *  page watches again — the same picture, nothing reopened. */
     private stopControlTapped;
-    /** Takes the screen (at a real input, or the pill's button), then runs `then` if it controls. Given back with `releaseControl`. */
-    private setControl;
-    /** Gives the screen back if this page took it (`leaving`: the page may be going away — keepalive). */
-    private releaseControl;
-    private tookOver;
+    /** Tells the session whether the page is view only now; into view only: the keyboard, the trackpad and the zoom go
+     *  (the session gives control back), then the page as it is. */
+    private viewOnlyChanged;
     private render;
     /** What shows instead of the picture: loading, unreachable, unavailable, the Screen Recording permission. */
     private renderEmpty;
@@ -205,21 +199,13 @@ export declare class YoyoScreenElement extends HTMLElement {
      *  the bottom (the dock), also when wide. Full screen: the picture alone. */
     private layout;
     private displayAspect;
-    /** The picture at the zoom, in its clip. */
-    private layoutZoom;
-    /** The picture as it shows now (zoomed: bigger than its frame), in its clip's coordinates. */
+    private get imageSize();
+    /** The picture as it shows now (zoomed: bigger than its frame), in the clip's coordinates. */
     private get shown();
-    private setZoom;
-    private followPointer;
+    private get clipboardOn();
+    /** The picture's size changed (the session's picture laid itself out again): the page around it too. */
     private pictureArrived;
-    private cursorArrived;
-    /** Where the pointer is drawn now (0…1), null when none is (the pictures carry the computer's own). */
     private drawnPointer;
-    /** The pointer goes to `p` at once: this page sent it there. */
-    private moveCursor;
-    private layoutCursor;
-    /** The pointer moved (or a finger came down): it shows, and fades again once it has rested for a moment. */
-    private pointerMoved;
     private displaySize;
     /** A click shows at once where it lands: a ring spreads (Reduce Motion: it only fades). */
     private showClick;
@@ -231,57 +217,33 @@ export declare class YoyoScreenElement extends HTMLElement {
     private leanTimer;
     private scrollAxis;
     private trackpadHost;
-    /** The first finger came down on the trackpad / picture, or the last one lifted. Not in control (the page opened
-     *  watching, the agent drives): the touch takes the screen (watching another device's control: only Take Over
-     *  does). The keyboard goes at a touch. `deferTake`: a touch on the picture in touch mode, which may be a pinch
-     *  (zooming isn't input): it takes the screen once it is a tap or a drag (`pictureTouchUp` / `pictureTouchMove`). */
+    /** The pointer goes to `p` at once: this page sent it there. */
+    private moveCursor;
+    /** The first finger came down on the trackpad / picture, or the last one lifted: the session's (a touch takes the
+     *  screen when it may; `deferTake`: a touch on the picture in touch mode, which may be a pinch), and the page's own —
+     *  the hint goes, a soft keyboard goes at a touch. */
     private touches;
     private nudgePill;
     private local;
-    private onPicture;
-    /** A page point as the display's 0…1, through the zoom. */
-    private pictureNormalized;
-    private displayPointsPerPx;
+    /** An event's point in the clip (the picture's box: what `PictureInput` reads). */
+    private inClip;
     /** The event started on a button in the stage (not the picture's). */
     private onButton;
+    /** A pointer on the stage: a finger on the trackpad is the trackpad's; on the picture (a finger, a mouse) the
+     *  picture's input (`PictureInput`). */
     private pointerDown;
     private pointerMove;
     private pointerUp;
-    private mouseClick;
-    private mouseClickAt;
-    private lastWasTouch;
-    private contextMenu;
-    private wheel;
-    private pictureTouchDown;
-    private pictureTouchMove;
-    private pictureTouchUp;
-    private runTouch;
-    private pictureDoubleTapped;
+    /** A tap on the picture that isn't input: in view only the chrome shows; else it says what a tap does here. */
     private pictureTapped;
     private showZoomHint;
     private zoomHintHide;
     private hideZoomHint;
-    private send;
-    private modifierField;
-    /** The armed (sticky) modifiers, disarmed, merged with `with`. */
-    private takeModifiers;
-    private withSticky;
-    private clickAt;
-    private queueScroll;
-    /** A live drag's step: `down` / `up` in order with everything else, the held moves merged. */
-    private dragStep;
-    /** The page stops mid-drag: `up` goes now, past the queue (best effort). */
-    private liftDrag;
-    private inputFailed;
     private handleError;
     private get isKeyboardUp();
     /** With a mouse and keyboard, typing goes to the hidden field: it keeps the focus. On a device with a touch screen
      *  too, only a mouse press focuses it (else its soft keyboard would come back each time it is put away). */
     private refocusKeys;
-    private keyDown;
-    private sendShortcut;
-    private typedInput;
-    private compositionEnd;
     /** The keyboard button: up (taking the screen when watching: typing is input; the keyboard comes up at once, as the
      *  tap allows, and what is typed meanwhile waits for the take) or away. */
     private toggleKeyboard;
@@ -289,9 +251,6 @@ export declare class YoyoScreenElement extends HTMLElement {
     private keyboardShown;
     /** The key bar sits on top of the soft keyboard (the visual viewport's bottom). */
     private placeKeyBar;
-    /** After a click: whether the focused element takes typing (then the keyboard comes up), looked at a few times. */
-    private lookAtFocus;
-    private dropFocusLook;
     private buildKeyBar;
     private relabelKeyBar;
     private toggleModifier;
@@ -306,21 +265,20 @@ export declare class YoyoScreenElement extends HTMLElement {
     private setFullScreen;
     /** The host's `immersive`: the picture alone in the element's box (no browser full screen asked). */
     private setImmersive;
+    /** The host's `bare`: the picture and nothing else, view only; off: the page as it is set, on the same stream. */
+    private setBare;
     /** The page leaves the host's picture alone by itself: its exit button, or (a touch device) into control. */
     private leaveImmersive;
     /** Full screen with a mouse: the picture alone, still in control. */
     private setDesktopFull;
     private fullscreenChanged;
-    /** Into view only: the keyboard and any drag go, control goes back. Out: watching (the next real input takes the
-     *  screen again). */
-    private viewOnlyChanged;
     private updateFsButton;
     /** The full-screen button and the badges show; in view-only full screen they fade after a moment. */
     private showChrome;
     private toggleSound;
     private updateSoundButton;
     /** The speaker beside the pill while the dock is away (`soundBadge`): heard now / quiet / muted; a tap is its switch.
-     *  "Heard" follows the sound itself, so it is looked at twice a second while it shows. */
+     *  "Heard" follows the sound itself, so it is looked at four times a second while it shows. */
     private updateSoundBadge;
     private openMenu;
     private openSheet;
@@ -329,9 +287,7 @@ export declare class YoyoScreenElement extends HTMLElement {
     private openMoreMenu;
     private openDisplayMenu;
     private selectDisplay;
-    /** The computer has a clipboard (`features.clipboard`, else the Mac only), and the backend can reach it. */
-    private updateClipboardCapability;
-    private setClipboardOn;
+    /** The session's clipboard changed (it came or went, its state): the buttons, the hints, the dot. */
     private clipboardChanged;
     /** What this browser's clipboard holds, when it lets the page look without asking (Chrome with the permission granted). */
     private phoneClipboard;

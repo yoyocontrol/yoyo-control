@@ -2,7 +2,7 @@ import { AVSyncDriver, browserNetPath, ConnectionModel, Interactivity, isUnreach
 import { DIRECT_ROUTE } from "./contracts.js";
 /** The stream request's maximum width (docs/PROTOCOL.md: 3840). */
 export const VIDEO_MAX_WIDTH = 3840;
-export class ScreenSession {
+export class ScreenMedia {
     backend;
     opts;
     cb;
@@ -51,6 +51,7 @@ export class ScreenSession {
     audioGaveUp = false;
     sync;
     inputLink = null;
+    quietOn = false;
     constructor(backend, opts, cb) {
         this.backend = backend;
         this.opts = opts;
@@ -442,10 +443,22 @@ export class ScreenSession {
             this.stopAudio();
         this.cb.audio();
     }
+    /** The page shows the picture alone inside its host's page (`bare`): the computer's sound is not played (on again, it
+     *  starts as it would when the page opens: by itself after a gesture on the page). */
+    get quiet() {
+        return this.quietOn;
+    }
+    set quiet(on) {
+        if (on === this.quietOn)
+            return;
+        this.quietOn = on;
+        this.syncAudio();
+        this.cb.audio();
+    }
     /** A user gesture on the page: a sound that is on but couldn't start without one starts now (one started by itself
      *  and still held by the browser goes). */
     gesture() {
-        if (!this.audioOnPref || !this.video)
+        if (!this.audioOnPref || !this.video || this.quietOn)
             return;
         if (this.audioState === "off")
             this.syncAudio(true);
@@ -453,7 +466,7 @@ export class ScreenSession {
             this.audio.unlock();
     }
     syncAudio(gesture = false) {
-        if (!this.active || !this.video || !this.audioOnPref || this.audioOffByServer || this.audioGaveUp) {
+        if (!this.active || !this.video || !this.audioOnPref || this.audioOffByServer || this.audioGaveUp || this.quietOn) {
             this.stopAudio();
             return;
         }
@@ -645,3 +658,5 @@ export function storedVolume(pref) {
     const v = Number(pref);
     return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
 }
+/** @deprecated the media part's old name: `ScreenMedia` (a host wants `YoyoScreenSession`). */
+export const ScreenSession = ScreenMedia;

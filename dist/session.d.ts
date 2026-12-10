@@ -80,6 +80,7 @@ export declare class ScreenSession {
     private audioGaveUp;
     private readonly sync;
     private inputLink;
+    private quietOn;
     constructor(backend: ScreenBackend, opts: SessionOptions, cb: SessionCallbacks);
     get currentRoute(): ScreenRoute;
     /** The way requests go now (the stream's while one is open). */
@@ -129,6 +130,10 @@ export declare class ScreenSession {
     get audioHeard(): boolean;
     /** The speaker button (a user gesture: the AudioContext may start). */
     setAudioOn(on: boolean): void;
+    /** The page shows the picture alone inside its host's page (`bare`): the computer's sound is not played (on again, it
+     *  starts as it would when the page opens: by itself after a gesture on the page). */
+    get quiet(): boolean;
+    set quiet(on: boolean);
     /** A user gesture on the page: a sound that is on but couldn't start without one starts now (one started by itself
      *  and still held by the browser goes). */
     gesture(): void;

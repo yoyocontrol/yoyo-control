@@ -60,6 +60,10 @@ export declare class YoyoScreenElement extends HTMLElement {
     private desktopFull;
     /** The host asked for the picture alone in the element's box (`immersive`). */
     private immersiveOn;
+    /** The host shows the picture alone inside its own page (`bare`). */
+    private bareOn;
+    /** `takeControl()` came before the computer's status: taken when it comes. */
+    private takeWhenKnown;
     private mode;
     private modifiers;
     private readonly viewers;
@@ -121,6 +125,32 @@ export declare class YoyoScreenElement extends HTMLElement {
     disconnectedCallback(): void;
     static readonly observedAttributes: string[];
     attributeChangedCallback(name: string, _was: string | null, value: string | null): void;
+    /**
+     * The picture and nothing else, for a host that shows it inside its own page (also the `bare` attribute): no pill,
+     * buttons, dock, hints or toasts, no input (the element lets pointers through to the host), the keys never focused,
+     * the computer's sound not started (it starts when `bare` goes off, as the page opening would). Control this page
+     * held is given back as it goes on. Off again: the page as it was set (`immersive`, the control policy), on the same
+     * stream.
+     */
+    get bare(): boolean;
+    set bare(on: boolean);
+    /** The pill's button from the host's own ("Take over" on its page): takes the screen as that button does (a touch
+     *  device leaves `immersive` for the page's trackpad and keys, `yoyo-immersive` says so). Asked before the page knows
+     *  the computer, it takes it as soon as it does. Nothing while `bare`, or when the screen is this page's already. */
+    takeControl(): void;
+    /** Where the picture is in the element (px, the element's own coordinates), laid out at its current size now — a
+     *  host animating the element between two boxes reads it after the change, before the next frame. */
+    get pictureRect(): {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+    };
+    /** The picture's own size in px (0 × 0 before the first). */
+    get pictureSize(): {
+        width: number;
+        height: number;
+    };
     /**
      * The picture alone in the element's box, as full screen shows it, without asking the browser for full screen: for
      * a host whose page is the whole view already (also the `immersive` attribute). A touch device: view only, as full
@@ -306,6 +336,8 @@ export declare class YoyoScreenElement extends HTMLElement {
     private setFullScreen;
     /** The host's `immersive`: the picture alone in the element's box (no browser full screen asked). */
     private setImmersive;
+    /** The host's `bare`: the picture and nothing else, view only; off: the page as it is set, on the same stream. */
+    private setBare;
     /** The page leaves the host's picture alone by itself: its exit button, or (a touch device) into control. */
     private leaveImmersive;
     /** Full screen with a mouse: the picture alone, still in control. */
@@ -320,7 +352,7 @@ export declare class YoyoScreenElement extends HTMLElement {
     private toggleSound;
     private updateSoundButton;
     /** The speaker beside the pill while the dock is away (`soundBadge`): heard now / quiet / muted; a tap is its switch.
-     *  "Heard" follows the sound itself, so it is looked at twice a second while it shows. */
+     *  "Heard" follows the sound itself, so it is looked at four times a second while it shows. */
     private updateSoundBadge;
     private openMenu;
     private openSheet;

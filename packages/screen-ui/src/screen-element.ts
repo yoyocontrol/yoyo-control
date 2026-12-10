@@ -25,7 +25,7 @@ import { caughtUp, GestureHints, Loupe, pageLayout, pointerGrow, TwoFingerScroll
 import { FALLBACK_POINTER, FALLBACK_POINTER_SIZE, ICONS, type IconName } from "./icons.js";
 import { Drop } from "./drop.js";
 import { LoupeView } from "./loupe.js";
-import { ScreenSession } from "./session.js";
+import { ScreenSession, soundBadge } from "./session.js";
 import { Words, type StringKey } from "./strings.js";
 import { COMMON, SCREEN_STYLE, THEME } from "./styles.js";
 import { TrackpadGestures, type Click, type TrackpadHost } from "./trackpad.js";
@@ -129,6 +129,8 @@ export class YoyoScreenElement extends HTMLElement {
   private badge!: HTMLDivElement;
   private vpill!: HTMLDivElement;
   private cpill!: HTMLDivElement;
+  private snd!: HTMLButtonElement;
+  private sndTimer: ReturnType<typeof setInterval> | null = null;
   private hintPill!: HTMLButtonElement;
   private zoomHint!: HTMLDivElement;
   private stats!: HTMLDivElement;
@@ -388,7 +390,19 @@ export class YoyoScreenElement extends HTMLElement {
       e.stopPropagation();
       this.stopControlTapped();
     });
-    this.badges.append(this.badge, this.vpill, this.cpill);
+    // where the dock is away (the picture alone): the sound beside the pill — is the computer heard now, and its switch
+    this.snd = el("button", "snd glass") as HTMLButtonElement;
+    this.snd.type = "button";
+    this.snd.hidden = true;
+    this.snd.innerHTML = `<span class="icon"></span><span class="name"></span>`;
+    this.snd.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.snd.addEventListener("touchstart", (e) => e.stopPropagation(), { passive: true });
+    this.snd.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.toggleSound();
+      this.showChrome();
+    });
+    this.badges.append(this.badge, this.vpill, this.cpill, this.snd);
     this.hintPill = el("button", "hint glass");
     this.hintPill.addEventListener("click", () => this.hintTapped());
     this.zoomHint = el("div", "hint zhint glass");
@@ -580,6 +594,8 @@ export class YoyoScreenElement extends HTMLElement {
     s.deactivate();
     this.stopEvents();
     this.hideHint();
+    if (this.sndTimer) clearInterval(this.sndTimer);
+    this.sndTimer = null;
     if (this.statusTimer) clearInterval(this.statusTimer);
     this.statusTimer = null;
     this.updateStatsTimer();
@@ -1064,6 +1080,7 @@ export class YoyoScreenElement extends HTMLElement {
   private updateChrome(): void {
     const full = this.viewOnly;
     this.bar.hidden = full || this.alone;
+    this.updateSoundBadge();
     const touchDevice = this.mode !== "mouse";
     this.buttons.close.hidden = !this._host.onClose && !this.hasAttribute("closable");
     (this.bar.querySelector(".divider") as HTMLElement).hidden = this.buttons.close.hidden;
@@ -2387,6 +2404,8 @@ export class YoyoScreenElement extends HTMLElement {
     // (a phone turned to landscape is view only by itself: turning it back leaves; full screen locked it there, so its
     // button stays)
     this.fsButton.hidden = !this.canShow || (this.layoutBox.phoneLandscape && !this.fullScreen);
+    // (the dock went or came with it: so does the speaker beside the pill)
+    this.updateSoundBadge();
   }
 
   /** The full-screen button and the badges show; in view-only full screen they fade after a moment. */
@@ -2418,6 +2437,30 @@ export class YoyoScreenElement extends HTMLElement {
     this.buttons.sound.setAttribute("aria-label", label);
     this.buttons.sound.title = label;
     this.buttons.sound.hidden = !s?.audioShown || this.viewOnly || !this.canShow;
+    this.updateSoundBadge();
+  }
+
+  /** The speaker beside the pill while the dock is away (`soundBadge`): heard now / quiet / muted; a tap is its switch.
+   *  "Heard" follows the sound itself, so it is looked at twice a second while it shows. */
+  private updateSoundBadge(): void {
+    if (!this.built) return;
+    const s = this.session;
+    const state = soundBadge(this.viewOnly || this.alone, !!s?.audioShown && this.canShow, s?.audioOn ?? true, s?.audioHeard ?? false);
+    this.snd.hidden = !state;
+    const watch = state === "heard" || state === "quiet";
+    if (watch && !this.sndTimer) this.sndTimer = setInterval(() => this.updateSoundBadge(), 500);
+    else if (!watch && this.sndTimer) {
+      clearInterval(this.sndTimer);
+      this.sndTimer = null;
+    }
+    if (!state || this.snd.dataset.state === state) return;
+    this.snd.dataset.state = state;
+    this.snd.className = `snd glass ${state}`;
+    this.snd.querySelector(".icon")!.innerHTML = ICONS[state === "muted" ? "speakerOff" : "speaker"];
+    this.snd.querySelector(".name")!.textContent = this.words.t(state === "heard" ? "soundHeard" : state === "quiet" ? "soundQuiet" : "soundMuted");
+    const label = this.words.c(state === "muted" ? "soundPlay" : "soundMute");
+    this.snd.setAttribute("aria-label", label);
+    this.snd.title = label;
   }
 
   // ---------------------------------------------------------------- menus and sheets

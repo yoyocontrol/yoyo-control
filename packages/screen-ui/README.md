@@ -45,6 +45,9 @@ What the page does:
   to the system);
 - the computer's sound (when it is on) starts by itself on a page reached by a tap in the same document — a host's
   own button opened it — as well as at the first touch on the page: a page that is only watched is never touched;
+- where the dock is away (full screen, `immersive`) a speaker beside the pill says whether the computer is heard now
+  ("Sound"), on with nothing to hear ("Quiet") or turned off ("Muted"), and a tap on it is the switch; it fades and
+  comes back with the pill;
 - a page that watches until asked (`host.controlPolicy: "explicit"`): an input without control is dropped and the pill
   nudged, only the pill's button takes the screen, and in control the pill reads "You have control · Stop" — Stop
   gives the screen back and the page watches again. The picture and its stream are the same through both: nothing

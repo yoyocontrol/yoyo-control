@@ -194,10 +194,15 @@ video, canvas.video { display: block; width: 100%; height: 100%; }
 .fs svg { width: 17px; height: 17px; }
 .fs.faded { opacity: 0; }
 .fs.labeled { width: auto; padding: 0 14px 0 10px; gap: 6px; font-size: 14px; font-weight: 500; white-space: nowrap; }
-.badges { position: absolute; z-index: 6; display: flex; flex-direction: column; align-items: center; gap: 6px; transform: translateX(-50%);
+.badges { position: absolute; z-index: 6; display: flex; flex-flow: row wrap; align-items: center; justify-content: center; gap: 6px; transform: translateX(-50%);
   max-width: calc(100% - 32px); transition: opacity 0.4s; pointer-events: none; }
 .badges.faded { opacity: 0; }
-.badges.faded .vpill { pointer-events: none; }
+.badges.faded .vpill, .badges.faded .snd { pointer-events: none; }
+.snd { pointer-events: auto; display: inline-flex; align-items: center; gap: 5px; font: inherit; font-size: 13px; color: var(--yoyo-text);
+  border: 0; border-radius: 999px; padding: 7px 12px 7px 10px; white-space: nowrap; cursor: pointer; }
+.snd svg { width: 15px; height: 15px; flex: none; }
+.snd.heard svg { color: var(--yoyo-success); }
+.snd.quiet, .snd.muted { color: var(--yoyo-text-secondary); }
 .badge, .vpill { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; border-radius: 999px; padding: 7px 12px; white-space: nowrap; max-width: 100%; }
 .badge svg, .vpill svg { width: 15px; height: 15px; flex: none; }
 .badge.agent svg { color: var(--yoyo-accent); }

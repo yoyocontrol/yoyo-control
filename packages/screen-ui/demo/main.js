@@ -2,6 +2,7 @@
 // `?state=agent|viewer|unavailable|permission`, `?clipboard=1` (open the Clipboard sheet's page instead),
 // `?link=<signal url>&fp=<fingerprint>[&token=probe]` (a uu Link way next to the in-memory one: README「Demo」).
 // `?policy=explicit` (a page that watches until asked), `?immersive=1` (the picture alone in the page).
+// `?tone=1`: the computer plays a soft tone (its sound is silence otherwise).
 import "@yoyocontrol/screen-ui";
 import { FakeComputer, fakeBackend } from "./fake-backend.js";
 

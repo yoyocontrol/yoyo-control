@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ScreenLink, ScreenLinkControlAnswer } from "@yoyocontrol/screen-web";
 import { DIRECT_ROUTE, type ScreenBackend, type ScreenStatus } from "../src/contracts.js";
-import { ScreenSession, startsByItself } from "../src/session.js";
+import { ScreenSession, soundBadge, startsByItself } from "../src/session.js";
 
 const status: ScreenStatus = { available: true, screenRecording: true, accessibility: true, displays: [], controller: "none" };
 
@@ -91,4 +91,16 @@ test("the sound starts at a gesture, once it has played, or by itself on a page 
   assert.equal(startsByItself(false, true, false), true);
   // the page was reached by a tap in the same document (a host's own button): a watched page is never touched
   assert.equal(startsByItself(false, false, true), true);
+});
+
+test("the speaker beside the pill: only where the dock is away, and it says whether the computer is heard now", () => {
+  // the dock is there (its own sound switch), or there is no sound to have: no speaker
+  assert.equal(soundBadge(false, true, true, true), null);
+  assert.equal(soundBadge(true, false, true, false), null);
+  // the picture alone: heard now / on but nothing to hear / turned off
+  assert.equal(soundBadge(true, true, true, true), "heard");
+  assert.equal(soundBadge(true, true, true, false), "quiet");
+  assert.equal(soundBadge(true, true, false, false), "muted");
+  // (off wins: a sound still fading in the buffer is not shown as heard)
+  assert.equal(soundBadge(true, true, false, true), "muted");
 });

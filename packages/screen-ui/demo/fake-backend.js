@@ -339,8 +339,12 @@ async function audio(init) {
       });
       encoder.configure(config);
       let ts = 0;
+      // `?tone=1`: a soft 440 Hz tone instead of silence (the speaker's "heard now")
+      const tone = new URLSearchParams(location.search).get("tone") === "1";
+      let phase = 0;
       timer = setInterval(() => {
         const data = new Float32Array(960 * 2);
+        if (tone) for (let i = 0; i < 960; i++, phase += (2 * Math.PI * 440) / 48000) data[i] = data[960 + i] = 0.05 * Math.sin(phase);
         encoder.encode(new AudioData({ format: "f32-planar", sampleRate: 48000, numberOfFrames: 960, numberOfChannels: 2, timestamp: ts, data }));
         ts += 20_000;
       }, 20);

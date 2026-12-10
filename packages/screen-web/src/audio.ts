@@ -164,6 +164,12 @@ export class ScreenAudio implements AVSyncAudio {
     return this.gaveUp;
   }
 
+  /** Sound was heard — a packet that is not silence — within `withinMs` of `now`: what a speaker shows as "playing
+   *  now", as apart from the stream being open (a computer that plays nothing sends silence, or nothing). */
+  heard(now = performance.now(), withinMs = 1500): boolean {
+    return this.on && now - this.soundAt < withinMs;
+  }
+
   /**
    * Turn the sound on. From a click it starts at once. Called without one (a page reached by a gesture, which most
    * browsers count: `navigator.userActivation.hasBeenActive`) it starts if the browser lets the AudioContext run, and

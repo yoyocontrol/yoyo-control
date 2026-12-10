@@ -184,6 +184,24 @@ for (const [s, button, immersive] of [["none", "Take Control", false], ["agent",
   const after = await look();
   check(`${where}: Stop gives the screen back once and the page watches again`, st.controls.length === 2 && st.controls[1] === "none" && st.controller === "none" && back.shown && back.button === "Take Control", { st, back });
   check(`${where}: the same picture through it all`, after.sameCanvas && JSON.stringify(after.clip) === JSON.stringify(before.clip) && after.dock === before.dock, { before, after });
+  // the speaker beside the pill: only with the dock away; a tap on it is the sound's switch and takes nothing
+  const snd = () =>
+    evaluate(`(() => { const b = demo.screen.shadowRoot.querySelector(".snd"); const r = b.getBoundingClientRect();
+      return { shown: !b.hidden, state: b.dataset.state ?? null, text: b.querySelector(".name").textContent, x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+  const s0 = await snd();
+  if (!immersive) check(`${where}: the dock is there, no speaker beside the pill`, !s0.shown, s0);
+  else {
+    check(`${where}: the speaker beside the pill says whether the computer is heard`, s0.shown && ["heard", "quiet"].includes(s0.state) && ["Sound", "Quiet"].includes(s0.text), s0);
+    await shot(`${where.replaceAll("/", "-")}-sound`);
+    const before = (await state()).controls.length;
+    await click(s0.x, s0.y, false);
+    await sleep(400);
+    const s1 = await snd();
+    await click(s1.x, s1.y, false);
+    await sleep(900);
+    const s2 = await snd();
+    check(`${where}: a tap turns the sound off, another on again, and takes nothing`, s1.state === "muted" && s1.text === "Muted" && s2.state !== "muted" && (await state()).controls.length === before, { s1, s2 });
+  }
   if (immersive) {
     await evaluate(`demo.screen.shadowRoot.querySelector(".fs").click()`);
     await sleep(400);
@@ -191,6 +209,18 @@ for (const [s, button, immersive] of [["none", "Take Control", false], ["agent",
     check(`${where}: its exit button leaves it and says so`, !out.immersive && !out.attr && out.dock && out.left?.on === false && out.left?.by === "exit", out);
   }
 }
+
+// the speaker hears the computer: with a tone playing it says "Sound" (the page was opened cold, so the sound starts
+// at the first click on it — which, watching, takes nothing)
+await open("none", false, "&policy=explicit&immersive=1&tone=1");
+await click(640, 400, false);
+let heard = null;
+for (let i = 0; i < 16 && heard?.state !== "heard"; i++) {
+  await sleep(500);
+  heard = await evaluate(`(() => { const b = demo.screen.shadowRoot.querySelector(".snd"); return { shown: !b.hidden, state: b.dataset.state ?? null, text: b.querySelector(".name").textContent }; })()`);
+}
+check("desktop/immersive/tone: the speaker says the computer is heard", heard?.shown && heard.state === "heard" && heard.text === "Sound" && (await state()).controls.length === 0, heard);
+await shot("desktop-immersive-sound-heard");
 
 // the first real input still takes it (a key on a desktop)
 await open("none", false);

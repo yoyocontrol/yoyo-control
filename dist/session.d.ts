@@ -124,10 +124,12 @@ export declare class ScreenSession {
     get audioPlaying(): AudioState;
     /** The speaker button (a user gesture: the AudioContext may start). */
     setAudioOn(on: boolean): void;
-    /** A user gesture on the page: a sound that is on but couldn't start without one starts now. */
+    /** A user gesture on the page: a sound that is on but couldn't start without one starts now (one started by itself
+     *  and still held by the browser goes). */
     gesture(): void;
     private syncAudio;
-    /** Browsers start sound only after a gesture on the page; once one came, a reopen may start it by itself. */
+    /** Browsers start sound only after a gesture on the page (most count one made before this page opened, in the same
+     *  document); once it played, a reopen may start it by itself. */
     private audioUnlocked;
     private stopAudio;
     private audioChanged;
@@ -162,3 +164,12 @@ export declare class ScreenSession {
     statsText(): string;
     private clearTimer;
 }
+/** The document has had a user gesture (`navigator.userActivation.hasBeenActive`, sticky): most browsers let sound
+ *  start then, whoever asks. false where the browser doesn't say. */
+export declare function pageHadGesture(): boolean;
+/**
+ * Whether the sound (on, the picture showing) starts now: at a gesture on the page; once it has played this visit
+ * (a reopen, a change of route); or by itself when the page was reached by a gesture — a watched page is not touched.
+ * A start the browser still holds goes at the next gesture (`ScreenAudio.unlock`). Pure.
+ */
+export declare function startsByItself(gesture: boolean, unlocked: boolean, pageHadGesture: boolean): boolean;

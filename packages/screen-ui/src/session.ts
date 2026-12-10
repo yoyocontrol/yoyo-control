@@ -130,6 +130,7 @@ export class ScreenSession {
       link: () => backend.screenLink?.(audioRoute()) ?? null,
       lan: () => (backend.screenLink?.(audioRoute())?.isLocalNetwork ?? audioRoute().isLocalNetwork),
     });
+    this.audio.setVolume(storedVolume(readPref(volumeKey(opts.audioKey))));
     this.sync = new AVSyncDriver(this.audio, () => (this.displayIsVirtual ? null : this.video));
     this.net.path = browserNetPath();
     this.connectionInfo = ((globalThis.navigator as { connection?: ConnectionLike & EventTarget } | undefined)?.connection ?? null) as (ConnectionLike & EventTarget) | null;
@@ -479,6 +480,14 @@ export class ScreenSession {
   get audioPlaying(): AudioState {
     return this.audioState;
   }
+  /** How loud the computer's sound plays on this device, 0…1 (remembered: `<audioKey>Volume`). */
+  get audioVolume(): number {
+    return this.audio.volume;
+  }
+  setAudioVolume(volume: number): void {
+    this.audio.setVolume(volume);
+    writePref(volumeKey(this.opts.audioKey), String(Math.round(this.audio.volume * 100) / 100));
+  }
   /** Sound (not silence) came in the last moment: the computer is making a sound now. */
   get audioHeard(): boolean {
     return this.audioState === "playing" && this.audio.heard();
@@ -684,4 +693,13 @@ export function soundBadge(dockAway: boolean, available: boolean, on: boolean, h
   if (!dockAway || !available) return null;
   if (!on) return "muted";
   return heard ? "heard" : "quiet";
+}
+
+const volumeKey = (audioKey: string | null): string | null => (audioKey ? audioKey + "Volume" : null);
+
+/** The volume a preference holds (`"0.4"`), 0…1; nothing kept, or nonsense: full. Pure. */
+export function storedVolume(pref: string | null): number {
+  if (pref === null || pref.trim() === "") return 1;
+  const v = Number(pref);
+  return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
 }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ScreenLink, ScreenLinkControlAnswer } from "@yoyocontrol/screen-web";
 import { DIRECT_ROUTE, type ScreenBackend, type ScreenStatus } from "../src/contracts.js";
-import { ScreenSession, soundBadge, startsByItself } from "../src/session.js";
+import { ScreenSession, soundBadge, startsByItself, storedVolume } from "../src/session.js";
 
 const status: ScreenStatus = { available: true, screenRecording: true, accessibility: true, displays: [], controller: "none" };
 
@@ -103,4 +103,14 @@ test("the speaker beside the pill: only where the dock is away, and it says whet
   assert.equal(soundBadge(true, true, false, false), "muted");
   // (off wins: a sound still fading in the buffer is not shown as heard)
   assert.equal(soundBadge(true, true, false, true), "muted");
+});
+
+test("the volume kept on this device: nothing kept or nonsense is full, the rest is held to 0…1", () => {
+  assert.equal(storedVolume(null), 1);
+  assert.equal(storedVolume(""), 1);
+  assert.equal(storedVolume("loud"), 1);
+  assert.equal(storedVolume("0.4"), 0.4);
+  assert.equal(storedVolume("0"), 0);
+  assert.equal(storedVolume("7"), 1);
+  assert.equal(storedVolume("-3"), 0);
 });

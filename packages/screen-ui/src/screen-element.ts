@@ -129,7 +129,8 @@ export class YoyoScreenElement extends HTMLElement {
   private badge!: HTMLDivElement;
   private vpill!: HTMLDivElement;
   private cpill!: HTMLDivElement;
-  private snd!: HTMLButtonElement;
+  private snd!: HTMLDivElement;
+  private vol!: HTMLInputElement;
   private sndTimer: ReturnType<typeof setInterval> | null = null;
   private hintPill!: HTMLButtonElement;
   private zoomHint!: HTMLDivElement;
@@ -391,17 +392,24 @@ export class YoyoScreenElement extends HTMLElement {
       this.stopControlTapped();
     });
     // where the dock is away (the picture alone): the sound beside the pill — is the computer heard now, and its switch
-    this.snd = el("button", "snd glass") as HTMLButtonElement;
-    this.snd.type = "button";
+    // (with, while the sound is on, how loud it plays here: a slider)
+    this.snd = el("div", "snd glass");
     this.snd.hidden = true;
-    this.snd.innerHTML = `<span class="icon"></span><span class="name"></span>`;
-    this.snd.addEventListener("pointerdown", (e) => e.stopPropagation());
-    this.snd.addEventListener("touchstart", (e) => e.stopPropagation(), { passive: true });
-    this.snd.addEventListener("click", (e) => {
-      e.stopPropagation();
+    this.snd.innerHTML = `<button type="button" class="tog"><span class="icon"></span><span class="name"></span></button><input type="range" class="vol" min="0" max="100" step="1">`;
+    this.vol = this.snd.querySelector(".vol") as HTMLInputElement;
+    for (const type of ["pointerdown", "mousedown", "click", "dblclick", "wheel", "keydown", "keyup"]) this.snd.addEventListener(type, (e) => e.stopPropagation());
+    // (a finger on the slider is the slider's: the stage under it would take the touch for the picture)
+    for (const type of ["touchstart", "touchmove", "touchend"]) this.snd.addEventListener(type, (e) => e.stopPropagation(), { passive: true });
+    this.snd.querySelector(".tog")!.addEventListener("click", () => {
       this.toggleSound();
       this.showChrome();
     });
+    this.vol.addEventListener("input", () => {
+      this.session?.setAudioVolume(Number(this.vol.value) / 100);
+      this.showChrome();
+    });
+    // (let go: the keys are the computer's again, not the slider's)
+    this.vol.addEventListener("change", () => this.vol.blur());
     this.badges.append(this.badge, this.vpill, this.cpill, this.snd);
     this.hintPill = el("button", "hint glass");
     this.hintPill.addEventListener("click", () => this.hintTapped());
@@ -2453,14 +2461,22 @@ export class YoyoScreenElement extends HTMLElement {
       clearInterval(this.sndTimer);
       this.sndTimer = null;
     }
-    if (!state || this.snd.dataset.state === state) return;
+    if (!state) return;
+    // the slider where the sound is on, at the volume kept (not under a finger that is moving it)
+    this.vol.hidden = state === "muted";
+    const at = String(Math.round((s?.audioVolume ?? 1) * 100));
+    if (this.vol.value !== at && this.shadowRoot?.activeElement !== this.vol) this.vol.value = at;
+    if (this.snd.dataset.state === state) return;
     this.snd.dataset.state = state;
     this.snd.className = `snd glass ${state}`;
-    this.snd.querySelector(".icon")!.innerHTML = ICONS[state === "muted" ? "speakerOff" : "speaker"];
-    this.snd.querySelector(".name")!.textContent = this.words.t(state === "heard" ? "soundHeard" : state === "quiet" ? "soundQuiet" : "soundMuted");
+    const tog = this.snd.querySelector(".tog") as HTMLButtonElement;
+    tog.querySelector(".icon")!.innerHTML = ICONS[state === "muted" ? "speakerOff" : "speaker"];
+    tog.querySelector(".name")!.textContent = this.words.t(state === "heard" ? "soundHeard" : state === "quiet" ? "soundQuiet" : "soundMuted");
     const label = this.words.c(state === "muted" ? "soundPlay" : "soundMute");
-    this.snd.setAttribute("aria-label", label);
-    this.snd.title = label;
+    tog.setAttribute("aria-label", label);
+    tog.title = label;
+    this.vol.setAttribute("aria-label", this.words.t("soundVolume"));
+    this.vol.title = this.words.t("soundVolume");
   }
 
   // ---------------------------------------------------------------- menus and sheets

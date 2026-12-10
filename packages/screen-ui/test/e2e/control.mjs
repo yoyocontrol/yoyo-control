@@ -186,8 +186,9 @@ for (const [s, button, immersive] of [["none", "Take Control", false], ["agent",
   check(`${where}: the same picture through it all`, after.sameCanvas && JSON.stringify(after.clip) === JSON.stringify(before.clip) && after.dock === before.dock, { before, after });
   // the speaker beside the pill: only with the dock away; a tap on it is the sound's switch and takes nothing
   const snd = () =>
-    evaluate(`(() => { const b = demo.screen.shadowRoot.querySelector(".snd"); const r = b.getBoundingClientRect();
-      return { shown: !b.hidden, state: b.dataset.state ?? null, text: b.querySelector(".name").textContent, x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    evaluate(`(() => { const b = demo.screen.shadowRoot.querySelector(".snd"); const r = b.querySelector(".tog").getBoundingClientRect(); const v = b.querySelector(".vol");
+      return { shown: !b.hidden, state: b.dataset.state ?? null, text: b.querySelector(".name").textContent, x: r.x + r.width / 2, y: r.y + r.height / 2,
+               slider: !v.hidden, volume: Number(v.value), kept: localStorage.getItem("YoyoDemoAudioVolume") }; })()`);
   const s0 = await snd();
   if (!immersive) check(`${where}: the dock is there, no speaker beside the pill`, !s0.shown, s0);
   else {
@@ -201,6 +202,13 @@ for (const [s, button, immersive] of [["none", "Take Control", false], ["agent",
     await sleep(900);
     const s2 = await snd();
     check(`${where}: a tap turns the sound off, another on again, and takes nothing`, s1.state === "muted" && s1.text === "Muted" && s2.state !== "muted" && (await state()).controls.length === before, { s1, s2 });
+    // its slider: there while the sound is on, gone when it is off; moved, the volume is kept for this device
+    check(`${where}: the slider is there while the sound is on (full at first), and goes with it`, s0.slider && s0.volume === 100 && !s1.slider && s2.slider, { s0, s1, s2 });
+    await evaluate(`(() => { const v = demo.screen.shadowRoot.querySelector(".vol"); v.value = "30"; v.dispatchEvent(new Event("input", { bubbles: true })); v.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await sleep(700);
+    const s3 = await snd();
+    check(`${where}: moving it sets the volume and keeps it, and takes nothing`, s3.volume === 30 && s3.kept === "0.3" && (await state()).controls.length === before, s3);
+    await evaluate(`localStorage.removeItem("YoyoDemoAudioVolume")`);
   }
   if (immersive) {
     await evaluate(`demo.screen.shadowRoot.querySelector(".fs").click()`);
@@ -221,6 +229,12 @@ for (let i = 0; i < 16 && heard?.state !== "heard"; i++) {
 }
 check("desktop/immersive/tone: the speaker says the computer is heard", heard?.shown && heard.state === "heard" && heard.text === "Sound" && (await state()).controls.length === 0, heard);
 await shot("desktop-immersive-sound-heard");
+// …and the slider turns it down for real: the gain the sound plays through follows it (its square)
+await evaluate(`(() => { const v = demo.screen.shadowRoot.querySelector(".vol"); v.value = "30"; v.dispatchEvent(new Event("input", { bubbles: true })); v.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+await sleep(500);
+const gain = await evaluate(`demo.screen.session?.audio?.gain?.gain.value ?? null`);
+check("desktop/immersive/tone: the slider at 30 plays it at about a tenth of the gain", gain !== null && gain > 0.07 && gain < 0.11, gain);
+await evaluate(`localStorage.removeItem("YoyoDemoAudioVolume")`);
 
 // the first real input still takes it (a key on a desktop)
 await open("none", false);

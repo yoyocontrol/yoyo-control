@@ -236,7 +236,7 @@ await shot("desktop-immersive-sound-heard");
 // …and the slider turns it down for real: the gain the sound plays through follows it (its square)
 await evaluate(`(() => { const v = demo.screen.shadowRoot.querySelector(".vol"); v.value = "30"; v.dispatchEvent(new Event("input", { bubbles: true })); v.dispatchEvent(new Event("change", { bubbles: true })); })()`);
 await sleep(500);
-const gain = await evaluate(`demo.screen.session?.audio?.gain?.gain.value ?? null`);
+const gain = await evaluate(`demo.screen.session?.media?.audio?.gain?.gain.value ?? null`);
 check("desktop/immersive/tone: the slider at 30 plays it at about a tenth of the gain", gain !== null && gain > 0.07 && gain < 0.11, gain);
 await evaluate(`localStorage.removeItem("YoyoDemoAudioVolume")`);
 
@@ -251,7 +251,7 @@ const bareLook = () =>
     window.canvas0 ??= r.querySelector("canvas");
     return { pill: seen(r.querySelector(".vpill:not(.mine)")), fs: seen(r.querySelector(".fs")), snd: seen(r.querySelector(".snd")), dock: seen(r.querySelector(".bar")),
              through: getComputedStyle(demo.screen).pointerEvents, focus: r.activeElement?.className ?? null, sameCanvas: window.canvas0 === r.querySelector("canvas"),
-             audio: demo.screen.session?.audioState ?? null, opens: demo.pc.streamsOpened ?? null, frame: demo.screen.session?.hasFrame ?? false };
+             audio: demo.screen.session?.audioPlaying ?? null, opens: demo.pc.streamsOpened ?? null, frame: demo.screen.session?.hasPicture ?? false };
   })()`);
 let b0 = await bareLook();
 let bst = await state();

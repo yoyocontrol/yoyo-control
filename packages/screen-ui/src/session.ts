@@ -31,7 +31,7 @@ import {
 import { DIRECT_ROUTE, type ScreenBackend, type ScreenRoute, type ScreenRouting, type ScreenStatus } from "./contracts.js";
 
 /**
- * The Screen page's media without its views (iOS `ScreenSession`): the stream and its playback on screen-web's
+ * The screen's media without its views (iOS `ScreenSession`; `YoyoScreenSession` is built on it): the stream and its playback on screen-web's
  * `VideoStream` (drawn into the page's canvas), the sound (`ScreenAudio`) and the A/V sync between them
  * (`AVSyncDriver`), the way it goes (the backend's routing, if any: a stream about to open waits for a decision, moves
  * when the way changes, falls back when a shortcut fails; a way that is a uu Link session — `screenLink(route)` —
@@ -66,7 +66,7 @@ export interface SessionOptions {
 /** The stream request's maximum width (docs/PROTOCOL.md: 3840). */
 export const VIDEO_MAX_WIDTH = 3840;
 
-export class ScreenSession {
+export class ScreenMedia {
   readonly routing: ScreenRouting | null;
   readonly interactivity = new Interactivity();
   readonly connection = new ConnectionModel();
@@ -716,3 +716,8 @@ export function storedVolume(pref: string | null): number {
   const v = Number(pref);
   return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
 }
+
+/** @deprecated the media part's old name: `ScreenMedia` (a host wants `YoyoScreenSession`). */
+export const ScreenSession = ScreenMedia;
+/** @deprecated `ScreenMedia`. */
+export type ScreenSession = ScreenMedia;

@@ -1,9 +1,89 @@
 # @yoyocontrol/screen-ui
 
-The Screen page and the Clipboard page of a Yoyo Control computer as framework-free Web Components: `<yoyo-screen>`
-and `<yoyo-clipboard>`, plus a preview-row model (`ScreenPreview`) and a ready-made routing (`Connector`). The UX is
-the iOS kit's (`ios/YoyoKit/Sources/YoyoScreen`, `YoyoClipboard`, `YoyoConnect`); the media engine is
-[`@yoyocontrol/screen-web`](../screen-web) (stream, H.264 on WebCodecs, acks, smooth playout, sound, input).
+A Yoyo Control computer's screen for the web, in two layers:
+
+- **`@yoyocontrol/screen-ui/headless`** — the screen without any UI: `YoyoScreenSession` (status, control, sound,
+  displays, clipboard, input), its `ScreenPicture` (the picture and the computer's pointer in a box of yours),
+  `PictureInput` / `KeyInput` / `TrackpadGestures` (input worked out, nothing drawn) and the pure models. Every
+  control, word and colour is yours. The web counterpart of the iOS kit's `YoyoScreenSession` + `YoyoScreenPictureView`.
+- **`<yoyo-screen>` and `<yoyo-clipboard>`** (the package's main entry) — the iOS kit's Screen page and Clipboard page
+  as framework-free Web Components, built on the headless layer alone: for an app that doesn't draw its own, and the
+  example of a host.
+
+The media engine is [`@yoyocontrol/screen-web`](../screen-web) (stream, H.264 on WebCodecs, acks, smooth playout, sound,
+input).
+
+## Headless: your own UI
+
+```ts
+import { YoyoScreenSession, PictureInput, KeyInput } from "@yoyocontrol/screen-ui/headless";
+
+const screen = new YoyoScreenSession(backend, {        // a ScreenBackend, below
+  controlPolicy: "explicit",                           // watch until asked; "input" (default): a real input takes it
+  preferencesNamespace: "myapp.screen.",
+  handleError: (e) => false,
+});
+screen.picture.mount(document.querySelector("#picture")!); // a positioned box of yours; the picture fits it (contain)
+const input = new PictureInput(screen);                // mouse and fingers on the picture
+const detach = input.attach(document.querySelector("#picture")!);
+const keys = new KeyInput(screen, document.querySelector("textarea#keys")!); // typing, from a hidden field of yours
+
+screen.subscribe((what) => render());                  // "status" | "control" | "connection" | "audio" | "display" | …
+screen.onNotice((n) => n.t === "tookOver" && toast(`${n.name ?? "Another device"} took over`));
+screen.start();
+// …
+takeButton.onclick = () => screen.takeControl();
+giveBackButton.onclick = () => screen.releaseControl();
+screen.stop();
+```
+
+**The picture** (`screen.picture`, a `ScreenPicture`): a canvas the stream is drawn into and the computer's pointer
+over it, nothing else; the library decodes, times, catches up, syncs the sound and lowers the quality when this device
+can't keep up. `mount(box)` / `unmount()`; `fit` (`"contain"`: centred, the box's own background around it; `"fill"`);
+`rect` (where the picture is in the box now, px — read it after moving the box to animate between two places),
+`size` (its own px), `aspect`, `zoom` / `setZoom(z, animated)` / `resetZoom()`, `toDisplay(p)` / `fromDisplay(p)` (box
+px ⇄ the display's 0…1), `contains(p)`, `insertUnderPointer(el)` (a layer of yours between the picture and the pointer:
+a dimmer, a magnifier), `subscribe` (`"size" | "frame" | "layout" | "zoom" | "pointer"`; "frame" at every picture drawn).
+
+**State** (read any time; `subscribe` says what changed):
+
+| | |
+| --- | --- |
+| `status`, `statusError`, `platform`, `isMac` | the computer's last status (`docs/PROTOCOL.md`), why there is none |
+| `canShow`, `canControl` | the picture can show; input is possible at all (Accessibility) |
+| `phase()`, `hasPicture`, `locked` | the connection (screen-web's `Phase`: live, reconnecting with why, unavailable with when), a picture drawn, the console locked |
+| `role`, `controllerSince` | who holds the screen as this device sees it: `me`, `agent`, `other` (with `name`), `free` |
+| `controlling`, `canTake`, `taking`, `explicit` | input goes from here; a real input could take it; a take on its way; the policy |
+| `viewOnly` (settable) | nothing takes the screen (a phone's full screen, the picture inside your page); setting it gives back what this session took |
+| `quiet` (settable) | no sound for now (the picture as a still-life inside your page) |
+| `hasAudio`, `audioOn`, `audioPlaying`, `audioHeard`, `audioVolume` | the computer has sound this browser can play; on; its state; heard now (look a few times a second while you show it); 0…1 |
+| `displays`, `display`, `displayId` | the displays, the one shown |
+| `clipboard`, `clipboardOn` | the computer's clipboard (`ClipboardState`), whether it works here |
+| `modifiers` | the sticky ⌘ ⇧ ⌥ ⌃ (a key bar's) |
+| `device`, `active`, `started` | this device as the computer knows it; running and shown |
+
+**Notices** (`onNotice`): `took` (`byInput`), `tookOver` (`name`), `noLongerControl`, `nudge` (an input without control
+was dropped: point at your take button), `pairingOpen`, `editableFocused` (a click focused a text field: a soft keyboard
+may come up), `permissionPrompted`, `failed` (`error`, `during`). The words are yours.
+
+**Commands**: `start()`, `stop()`, `pause()` / `resume()` (with `followsPage: false`; by default it stops when the page
+is hidden or left and comes back when shown), `refreshStatus()`, `retryConnection()`, `requestPermissions()`,
+`takeControl()`, `releaseControl()`, `requestInput(then?)` (a real input: under the input policy it takes the screen,
+then `then` runs), `setAudioOn(on)` (at a gesture), `setAudioVolume(v)`, `gesture()` (a user gesture: a held sound
+starts), `selectDisplay(id)`, `toggleModifier(m)`; input in the display's 0…1, in control: `click(kind, p)`,
+`mouseClick(p, detail, mods)`, `rightClick(p)`, `move(p, button?)`, `scroll(step, p)` (a trackpad's),
+`scrollBy(dx, dy, p, phase?, vx?, vy?)`, `pulse()` (playback stays interactive a moment: a wheel's step), `drag(step)`, `key(name)`, `keyInput(input)`, `type(text)`, `shortcut(ch)`,
+`paste()`, `send(input)`; the clipboard: `putClipboard(put, paste?, pasted?)`, `copyFromComputer()`;
+`readBrowserClipboard(files)`; `statsText()`.
+
+**Input, worked out but not drawn**: `PictureInput` (a mouse clicks, double-clicks, right-clicks, drags and scrolls
+where it points, ⌃-wheel zooms; a finger with `directTouch` taps where it lands, holds to right-click, drags to scroll,
+two pinch to zoom; a double tap on a picture that isn't for input fits or zooms in; callbacks `clicked(p)`, `tapped()`,
+`zoomed()`, `activity(kind)` for what you show), `KeyInput` (`focusForKeys()`, `showSoftKeyboard()`,
+`softKeyboardUp`), `TrackpadGestures` (the iOS trackpad: give it a `TrackpadHost` that calls the session), `Loupe` and
+`Drop` (where and how much a magnifier magnifies), `controlPill`, `controlAnswer`, `soundBadge` (pure answers).
+
+## `<yoyo-screen>`
 
 What the page does:
 
@@ -228,7 +308,7 @@ here). Keys ending in `Mac` have an `Other` twin for a computer that isn't a Mac
 | `yoyo-toast` (from `<yoyo-clipboard>`) | the text, when the host has no `toast`; `preventDefault()` to show it yourself |
 
 Methods: `toggleStats()`, `showGestures()`, `takeControl()`. Properties: `immersive`, `bare` (also attributes),
-`pictureRect`, `pictureSize` (read only).
+`pictureRect`, `pictureSize`, `session` (the headless `YoyoScreenSession` underneath; read only).
 
 ## `<yoyo-clipboard>`
 
@@ -299,7 +379,7 @@ npm install @yoyocontrol/screen-ui
 ```
 
 ESM only, typed. Importing the package registers the two elements (its one side effect); `defineElements({ screen,
-clipboard })` picks other tag names.
+clipboard })` picks other tag names. `@yoyocontrol/screen-ui/headless` registers nothing and carries none of the views.
 
 ## Not yet
 

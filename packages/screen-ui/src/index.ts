@@ -1,19 +1,13 @@
-// @yoyocontrol/screen-ui: the Screen page and the Clipboard page of a Yoyo Control computer as Web Components
-// (<yoyo-screen>, <yoyo-clipboard>), the iOS kit's UX on @yoyocontrol/screen-web. No framework.
+// @yoyocontrol/screen-ui: a computer's screen for the web. Its headless part (`@yoyocontrol/screen-ui/headless`,
+// re-exported here): YoyoScreenSession, ScreenPicture, PictureInput, KeyInput and the pure models — a host draws its
+// own UI on them. And, built on that part only, the Screen page and the Clipboard page as Web Components
+// (<yoyo-screen>, <yoyo-clipboard>): the iOS kit's UX, for an app that doesn't draw its own. No framework.
 import { tagNames, YoyoClipboardElement } from "./clipboard-element.js";
 import { YoyoScreenElement } from "./screen-element.js";
 
-export * from "./contracts.js";
+export * from "./headless.js";
 export * from "./strings.js";
-export * from "./gestures.js";
-export * from "./drop.js";
 export { LoupeView, type LoupeSource } from "./loupe.js";
-export * from "./trackpad.js";
-export * from "./viewer.js";
-export * from "./clipboard-model.js";
-export * from "./connector.js";
-export * from "./session.js";
-export * from "./preview.js";
 export { YoyoScreenElement, displayTitle, displaySubtitle } from "./screen-element.js";
 export { YoyoClipboardElement, tagNames } from "./clipboard-element.js";
 

@@ -488,6 +488,25 @@ agent 在用时「Agent 正在使用屏幕 · 接管」，另一部手机拿着�
 `bare`（属性）只剩画面本身：没有胶囊、按钮、提示，指针穿过去给宿主，不聚焦键盘，不开电脑的声音——给把实时画面嵌在自己页面里的宿主
 （比如通话页上的画面），关掉 `bare` 就原地变成上面那块屏，还是同一条视频流，声音这时才开；宿主自己的「接管」按钮调 `takeControl()`。
 
+**不带界面的网页屏幕**（`@yoyocontrol/screen-ui/headless`，screen-ui 0.2.0 起；`<yoyo-screen>` 自己就只用它搭成，是它的示例）：库只给四样东西，
+不画任何控件——提示条、喇叭、滑条、按钮、底栏、菜单、触控板面板、按键条、放大镜的样子、提示文字和多语言都是宿主的。
+
+1. 画面：`YoyoScreenSession` 的 `picture`（`ScreenPicture`），宿主 `mount(box)` 给它一个自己的盒子，库在里面放画布、画电脑的画面和指针
+   （解码、帧的时机、追帧、音画同步、降画质都在库里），按 `fit`（`contain` 居中留边 / `fill`）摆好；`rect`（画面落在盒子里的哪、多大）、
+   `size`（画面本身的像素）、`zoom` / `setZoom`、`toDisplay` / `fromDisplay`（盒子坐标 ⇄ 显示器的 0…1）；`subscribe` 说 size / layout / zoom / pointer 变了。
+2. 状态和事件：`status`、`phase()`（连接中 / 已连上 / 断了和为什么）、`hasPicture`、`locked`、`role`（me / agent / other 带名字 / free）
+   和 `controllerSince`、`controlling` / `canTake` / `taking`、`hasAudio` / `audioOn` / `audioHeard` / `audioVolume`、`displays` / `display`、
+   `clipboard` / `clipboardOn`、`modifiers`；`subscribe(fn)` 说哪一类变了（`ScreenChange`），`onNotice(fn)` 说发生了什么（`ScreenNotice`：
+   我拿到了、被谁接管了、不再是我的、输入被丢了该指一下接管按钮、配对窗口开了、点到了输入框、出错）。
+3. 命令：`takeControl()` / `releaseControl()`、`setAudioOn` / `setAudioVolume`、`selectDisplay`、`retryConnection`、`requestPermissions`、
+   输入（`click` / `mouseClick` / `rightClick` / `move` / `scroll` / `scrollBy` / `drag` / `key` / `keyInput` / `type` / `shortcut` / `paste` / `send`，
+   点都是显示器的 0…1，`requestInput(then)` 是「一次真的输入」按控制策略拿或丢）、剪贴板（`putClipboard`、`copyFromComputer`）。
+   控制策略同上：`controlPolicy: "input"`（默认）或 `"explicit"`。
+4. 不画东西的手势和输入计算：`PictureInput`（画面上的鼠标点击 / 双击 / 右键 / 拖动 / 滚轮、⌃滚轮缩放；手指直接点按、长按右键、拖动滚动、
+   双指捏合缩放、双击放大，`attach(box)` 或宿主自己转事件）、`KeyInput`（宿主的一个文本框 → 按键、打字、输入法、粘滞修饰键）、
+   `TrackpadGestures`（触控板：指针加速、轻点 / 双击 / 双指右键、按住拖、三指拖、双指滚动和惯性）、`Loupe` / `Drop`（放大镜放大哪里、多少）、
+   `controlPill` / `soundBadge` 这类只给结论的纯函数。和 iOS kit 的 `YoyoScreenSession` / `YoyoScreenPictureView` 一一对应。
+
 **流水线移动**（`seq`）：`move` 可带 `seq`（客户端每个移动加一；iOS 从当时的墙钟毫秒数起，换页面 / 换设备也接着往上走，所以是 64 位）。
 服务记住最近 2 s 内执行过的最大 `seq`（同一时间只有一个控制者，所以全局一个，`PointerMoveGate`），`seq` 比它小的 `move` 回
 `stale`、**不执行**；比它小 1000 以上、或 2 s 没有 `move`，从新的 `seq` 重新计起；不带 `seq` 的移动都执行。客户端因此可以让移动

@@ -1,41 +1,26 @@
-import {
-  ClickGate,
-  CursorModel,
-  deviceName,
-  hasVideoDecoder,
-  InputQueue,
-  keyInput,
-  mainDisplay,
-  modifiersOf,
-  PASTE_KEY,
-  phaseText,
-  resetField,
-  textInput,
-  TouchGestures,
-  wheelDelta,
-  type CursorPart,
-  type Display,
-  type Input,
-  type Modifier,
-  type TouchAction,
-} from "@yoyocontrol/screen-web";
-import { ClipboardActions, ClipboardHints, ClipboardMarks, ClipboardState, clipboardSupported, DEFAULT_FILE_LIMIT, HINT_DURATION_MS, type ClipboardHint, type PhoneKind } from "./clipboard-model.js";
-import type { ClipboardPut, ScreenBackend, ScreenEvent, ScreenHost, ScreenStatus } from "./contracts.js";
-import { caughtUp, GestureHints, Loupe, pageLayout, pointerGrow, TwoFingerScroll, Zoom, type Axis, type DragStep, type Point, type Rect, type ScrollStep, type Size } from "./gestures.js";
-import { FALLBACK_POINTER, FALLBACK_POINTER_SIZE, ICONS, type IconName } from "./icons.js";
+import { hasVideoDecoder, phaseText, resetField, type Display, type Modifier } from "@yoyocontrol/screen-web";
+import { ClipboardActions, ClipboardHints, ClipboardMarks, DEFAULT_FILE_LIMIT, HINT_DURATION_MS, type ClipboardHint, type PhoneKind } from "./clipboard-model.js";
+import type { ClipboardPut, ScreenBackend, ScreenHost, ScreenStatus } from "./contracts.js";
+import { GestureHints, Loupe, pageLayout, type Axis, type Point, type Rect } from "./gestures.js";
+import { ICONS, type IconName } from "./icons.js";
 import { Drop } from "./drop.js";
+import { KeyInput } from "./key-input.js";
 import { LoupeView } from "./loupe.js";
-import { ScreenSession, soundBadge } from "./session.js";
+import { PictureInput } from "./picture-input.js";
+import { readBrowserClipboard, YoyoScreenSession, type ScreenChange, type ScreenNotice, type ScreenSessionOptions } from "./screen-session.js";
+import { soundBadge } from "./session.js";
 import { Words, type StringKey } from "./strings.js";
 import { COMMON, SCREEN_STYLE, THEME } from "./styles.js";
-import { TrackpadGestures, type Click, type TrackpadHost } from "./trackpad.js";
-import { ControlModel, controlAnswer, controlledElsewhere, controlPill } from "./viewer.js";
-import { WakeKeeper } from "./wake.js";
+import { TrackpadGestures, type TrackpadHost } from "./trackpad.js";
+import { ControlModel, controlPill } from "./viewer.js";
 import { tagNames, type YoyoClipboardElement } from "./clipboard-element.js";
 
 /**
  * `<yoyo-screen>`: a computer's screen, live, as the iOS kit's Screen page (ios/YoyoKit/Sources/YoyoScreen,
- * docs/PROTOCOL.md「屏幕」). Give it a `backend` (and optionally a `host`); it fills its box.
+ * docs/PROTOCOL.md「屏幕」). Give it a `backend` (and optionally a `host`); it fills its box. It is built on the
+ * package's headless part alone — `YoyoScreenSession` (status, control, sound, displays, clipboard, input), its
+ * `ScreenPicture` (the picture and the pointer), `PictureInput` and `KeyInput` — and draws everything else itself: an
+ * example of a host, and the page for an app that doesn't draw its own.
  *
  * The stream shows in a zoomable picture (screen-web's `VideoStream`: H.264 on WebCodecs, acks, smooth playout, a
  * client-drawn pointer). While the picture is on its way back the last one stays dimmed with why; a display that can't
@@ -67,21 +52,17 @@ import { tagNames, type YoyoClipboardElement } from "./clipboard-element.js";
  * the live picture inside its own page (a call's picture) and turns it into the page in place (`bare` off): the same
  * stream, nothing reopened. `takeControl()` is the pill's button from the host's own (its "Take over");
  * `pictureRect` where the picture is in the element (now, laid out at the element's current size); `yoyo-picture`
- * (`detail: { width, height }`) when the picture's size changes.
+ * (`detail: { width, height }`) when the picture's size changes. `session` is the headless session underneath (null
+ * before a backend).
  *
  * The close button shows with `host.onClose` or the `closable` attribute. Events (bubbling, composed): `yoyo-close`, `yoyo-control` (`detail: { controller, mine }`), `yoyo-status`
  * (`detail: ScreenStatus`), `yoyo-immersive` (`detail: { on: false, by: "exit" | "control" }`).
  */
 
 type Mode = "trackpad" | "touch" | "mouse";
-type Modifiers = Set<Modifier>;
 
-const STATUS_EVERY_MS = 10_000;
-const FOCUS_LOOKS_MS = [250, 650, 1500];
 const CHROME_FADE_MS = 3000;
 const KEY_HOLD_MS = 500;
-/** The drawn pointer fades once it has stood still this long, and shows again as soon as it moves. */
-const POINTER_IDLE_MS = 3000;
 
 const coarse = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 /** A touch screen too (an iPad with a trackpad, a touch laptop): focusing a text field may bring up its soft keyboard. */
@@ -123,11 +104,8 @@ export class YoyoScreenElement extends HTMLElement {
   private pad!: HTMLDivElement;
   private padHint!: HTMLDivElement;
   private clip!: HTMLDivElement;
-  private zoomLayer!: HTMLDivElement;
-  private canvas!: HTMLCanvasElement;
   private dim!: HTMLDivElement;
   private overlay!: HTMLDivElement;
-  private cursorImg!: HTMLImageElement;
   private pbadge!: HTMLDivElement;
   private loupe!: LoupeView;
   private fsButton!: HTMLButtonElement;
@@ -159,72 +137,44 @@ export class YoyoScreenElement extends HTMLElement {
   private sheet!: HTMLDivElement;
   private menu!: HTMLDivElement;
 
+  // the headless session and its input (one per backend)
+  private ss: YoyoScreenSession | null = null;
+  private pictureInput: PictureInput | null = null;
+  private keyInput: KeyInput | null = null;
+  private unsubscribe: (() => void)[] = [];
+  /** The display rendered last (a new one renders the page; a state of the same one only its button). */
+  private displayShown: number | undefined;
+  /** What `yoyo-control` said last (said again only when it changes). */
+  private controlSaid = "";
+  private trackpad!: TrackpadGestures;
+
   // state
-  private session: ScreenSession | null = null;
-  private status: ScreenStatus | null = null;
-  private statusError: unknown = null;
-  private displayId: number | undefined;
-  private heldByMe = false;
-  /** A take of control on its way. */
-  private taking: Promise<void> | null = null;
-  /** What the real inputs that asked for control wait to do once the take is through (in order; dropped if it fails). */
-  private afterTake: (() => void)[] = [];
   private fullScreen = false;
   private desktopFull = false;
-  /** The host asked for the picture alone in the element's box (`immersive`). */
+  /** The host's picture alone in the element's box (`immersive`). */
   private immersiveOn = false;
-  /** The host shows the picture alone inside its own page (`bare`). */
+  /** The picture and nothing else, inside the host's own page (`bare`). */
   private bareOn = false;
-  /** `takeControl()` came before the computer's status: taken when it comes. */
+  /** The host's take, asked before the status came: taken as soon as it does. */
   private takeWhenKnown = false;
   private mode: Mode = "mouse";
-  private modifiers: Modifiers = new Set();
-  private readonly viewers = new ControlModel();
-  private readonly cursor = new CursorModel();
-  private cursorPart: CursorPart | null = null;
-  private localCursor: { p: Point; at: number } | null = null;
   private lensScale = 1;
-  private zoom = new Zoom();
-  private pinch: { scale: number; anchor: Point; dist: number } | null = null;
-  private followed: Point | null = null;
-  private imageSize: Size = { width: 0, height: 0 };
+  private zoomedBefore = false;
   private layoutBox = { picture: { x: 0, y: 0, width: 0, height: 0 } as Rect, pad: null as Rect | null, wide: false, phoneLandscape: false };
   private hostRect: DOMRect | null = null;
-  private trackpad!: TrackpadGestures;
-  private input!: InputQueue;
-  private clicks!: ClickGate;
-  private clickTimer: ReturnType<typeof setTimeout> | null = null;
-  private touch!: TouchGestures;
-  private touchTimer: ReturnType<typeof setTimeout> | null = null;
-  private pictureTouches = new Map<number, { start: Point; pos: Point; t: number }>();
-  private pictureTapAt: { t: number; p: Point } | null = null;
   private padPointers = new Set<number>();
-  private mouse: { p: Point; cx: number; cy: number; dragging: boolean; mods: Modifier[] } | null = null;
-  private suppressClick = false;
-  private dragHeld: { display: number | undefined; p: Point } | null = null;
-  private composing = false;
-  private focusLook: { cancelled: boolean } | null = null;
-  private pointerAt = "";
-  private pointerIdle: ReturnType<typeof setTimeout> | null = null;
-  private focusUnsupported = false;
-  private statusTimer: ReturnType<typeof setInterval> | null = null;
-  private statsTimer: ReturnType<typeof setInterval> | null = null;
-  private events: AsyncIterator<ScreenEvent> | null = null;
   private chromeFade: ReturnType<typeof setTimeout> | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private hintTimer: ReturnType<typeof setTimeout> | null = null;
-  private zoomHintTimer: ReturnType<typeof setTimeout> | null = null;
   private hint: ClipboardHint | null = null;
-  private clipboard: ClipboardState | null = null;
-  private clipboardOn = false;
-  private unobserveClipboard: (() => void) | null = null;
+  private wasMac = true;
+  private wasActive = false;
+  private clipboardShown = false;
   private macCountKnown: number | null = null;
   private readonly marks = new ClipboardMarks();
   private clipboardBusy = false;
   private phoneHintAsked = false;
-  private activeFlag = false;
-  /** The device's display, kept on while the page is active (`host.keepAwake`). */
-  private readonly wake = new WakeKeeper();
+  private statsTimer: ReturnType<typeof setInterval> | null = null;
   private resize: ResizeObserver | null = null;
   private layoutQueued = false;
   private readonly off: (() => void)[] = [];
@@ -235,7 +185,7 @@ export class YoyoScreenElement extends HTMLElement {
   }
   set backend(b: ScreenBackend | null) {
     if (b === this._backend) return;
-    this.stop(true);
+    this.stop();
     this._backend = b;
     if (this.isConnected && b) this.start();
   }
@@ -249,17 +199,23 @@ export class YoyoScreenElement extends HTMLElement {
     this.words = new Words(this._host);
     this.words.mac = this.isMac;
     this.applyTheme();
+    this.ss?.setOptions(this.sessionOptions());
     if (this.built) this.relabel();
+  }
+
+  /** The headless session under the page (null before a backend): its state, its commands, its picture. */
+  get session(): YoyoScreenSession | null {
+    return this.ss;
   }
 
   connectedCallback(): void {
     if (!this.built) this.build();
     this.applyTheme();
-    if (this._backend && !this.session) this.start();
+    if (this._backend && !this.ss) this.start();
   }
 
   disconnectedCallback(): void {
-    this.stop(true);
+    this.stop();
   }
 
   // ---------------------------------------------------------------- public
@@ -290,11 +246,11 @@ export class YoyoScreenElement extends HTMLElement {
    *  the computer, it takes it as soon as it does. Nothing while `bare`, or when the screen is this page's already. */
   takeControl(): void {
     if (this.bareOn) return;
-    if (!this.session || !this.status) {
+    if (!this.ss || !this.status) {
       this.takeWhenKnown = true;
       return;
     }
-    if (!this.canControl || this.controlling || this.taking) return;
+    if (!this.canControl || this.controlling || this.ss.taking) return;
     this.takeControlTapped();
   }
 
@@ -329,7 +285,7 @@ export class YoyoScreenElement extends HTMLElement {
   toggleStats(): void {
     this.stats.hidden = !this.stats.hidden;
     if (!this.stats.hidden) {
-      this.session?.statsText();
+      this.ss?.statsText();
       this.stats.textContent = " … ";
     }
     this.updateStatsTimer();
@@ -338,6 +294,54 @@ export class YoyoScreenElement extends HTMLElement {
   /** The gesture card for the current mode. */
   showGestures(): void {
     this.openCard();
+  }
+
+  // ---------------------------------------------------------------- the session's state, as the page reads it
+
+  private get status(): ScreenStatus | null {
+    return this.ss?.status ?? null;
+  }
+  private get statusError(): unknown {
+    return this.ss?.statusError ?? null;
+  }
+  private refreshStatus(): Promise<void> {
+    return this.ss?.refreshStatus() ?? Promise.resolve();
+  }
+  private get currentDisplay(): Display | null {
+    return this.ss?.display ?? null;
+  }
+  private get canShow(): boolean {
+    return this.ss?.canShow ?? false;
+  }
+  private get canControl(): boolean {
+    return this.ss?.canControl ?? false;
+  }
+  /** Taps and keys go to the computer. */
+  private get controlling(): boolean {
+    return this.ss?.controlling ?? false;
+  }
+  /** A real input would take the screen now (not view only, not watching another device's control). */
+  private get canTake(): boolean {
+    return this.ss?.canTake ?? false;
+  }
+  private get viewOnly(): boolean {
+    return this.bareOn || this.fullScreen || this.layoutBox.phoneLandscape || (this.immersiveOn && this.mode !== "mouse");
+  }
+  /** The picture alone with a mouse (still to the control policy): full screen there, or the host's `immersive`. */
+  private get alone(): boolean {
+    return this.bareOn || this.desktopFull || (this.immersiveOn && this.mode === "mouse");
+  }
+  /** `host.controlPolicy: "explicit"`: only the pill's button takes the screen. */
+  private get explicit(): boolean {
+    return this._host.controlPolicy === "explicit";
+  }
+  /** A finger on the picture clicks where it lands: touch mode, and mouse mode on a device with a touch screen too (an
+   *  iPad, a touch laptop: the mouse clicks, drags and scrolls as always, a finger taps, drags and scrolls with two). */
+  private get directTouch(): boolean {
+    return this.mode !== "trackpad";
+  }
+  private get activeFlag(): boolean {
+    return this.ss?.active ?? false;
   }
 
   // ---------------------------------------------------------------- setup
@@ -359,22 +363,21 @@ export class YoyoScreenElement extends HTMLElement {
       /* not kept */
     }
   }
-  private get deviceId(): string {
-    if (this._host.deviceId) return this._host.deviceId;
-    let id = this.pref("DeviceId");
-    if (!id || id.length > 128) {
-      id = crypto.randomUUID();
-      this.setPref("DeviceId", id);
-    }
-    return id;
-  }
-  private get device() {
-    const name = (this._host.deviceName ?? deviceName(navigator.userAgent)).slice(0, 80);
-    return { id: this.deviceId, name };
-  }
   private get isMac(): boolean {
-    const p = this.status?.platform ?? knownPlatform.get(this._backend?.cacheScope ?? "") ?? this._backend?.platformHint ?? "mac";
-    return p === "mac";
+    return this.ss ? this.ss.isMac : (this._backend?.platformHint ?? "mac") === "mac";
+  }
+
+  private sessionOptions(): ScreenSessionOptions {
+    const h = this._host;
+    return {
+      preferencesNamespace: this.ns,
+      deviceId: h.deviceId ?? null,
+      deviceName: h.deviceName ?? null,
+      controlPolicy: h.controlPolicy ?? "input",
+      keepAwake: h.keepAwake !== false,
+      autoKeyboard: h.autoKeyboard !== false,
+      handleError: (e) => this.handleError(e),
+    };
   }
 
   private applyTheme(): void {
@@ -397,27 +400,21 @@ export class YoyoScreenElement extends HTMLElement {
     this.padHint = el("div", "pad-hint");
     this.pad.append(this.padHint);
     this.clip = el("div", "clip");
-    this.zoomLayer = el("div", "zoom");
-    this.canvas = el("canvas", "video");
-    this.canvas.setAttribute("role", "img");
+    // (the picture itself — its canvas and the pointer — is the session's, put in here as the page starts; the dimmer
+    // and the loupe go between the picture and the pointer)
     this.dim = el("div", "dim");
-    this.zoomLayer.append(this.canvas, this.dim);
     this.loupe = new LoupeView();
     this.loupe.onMagnification = (m) => {
       this.lensScale = m;
-      this.layoutCursor();
+      this.ss?.picture.setPointerScale(m);
     };
     this.overlay = el("div", "overlay");
-    this.cursorImg = el("img", "cursor");
-    this.cursorImg.alt = "";
-    this.cursorImg.hidden = true;
-    this.cursorImg.draggable = false;
     this.pbadge = el("div", "pbadge");
     this.pbadge.hidden = true;
-    this.overlay.append(this.cursorImg, this.pbadge);
+    this.overlay.append(this.pbadge);
     this.fsButton = this.roundButton("enterFull", () => this.toggleFullScreen());
     this.fsButton.classList.add("fs", "glass");
-    this.clip.append(this.zoomLayer, this.loupe.canvas, this.overlay);
+    this.clip.append(this.overlay);
     this.badges = el("div", "badges");
     this.badge = el("div", "badge glass");
     this.vpill = el("div", "vpill glass");
@@ -456,7 +453,7 @@ export class YoyoScreenElement extends HTMLElement {
       this.showChrome();
     });
     this.vol.addEventListener("input", () => {
-      this.session?.setAudioVolume(Number(this.vol.value) / 100);
+      this.ss?.setAudioVolume(Number(this.vol.value) / 100);
       this.showChrome();
     });
     // (let go: the keys are the computer's again, not the slider's)
@@ -522,11 +519,6 @@ export class YoyoScreenElement extends HTMLElement {
     this.root.append(style, page);
 
     this.trackpad = new TrackpadGestures(this.trackpadHost());
-    this.clicks = new ClickGate((i) => this.send(i));
-    this.touch = new TouchGestures(
-      (x, y) => this.pictureNormalized({ x, y }),
-      () => this.displayPointsPerPx(),
-    );
     this.wireEvents();
     this.relabel();
   }
@@ -536,7 +528,7 @@ export class YoyoScreenElement extends HTMLElement {
     b.type = "button";
     b.addEventListener("click", (e) => {
       e.stopPropagation();
-      this.session?.gesture();
+      this.ss?.gesture();
       action(b);
     });
     return b;
@@ -562,7 +554,7 @@ export class YoyoScreenElement extends HTMLElement {
     label(this.buttons.clipboard, "clipboard");
     label(this.buttons.keyboard, "keyboard");
     label(this.buttons.more, "more");
-    this.canvas.setAttribute("aria-label", w.c("pictureLabel"));
+    this.ss?.picture.canvas.setAttribute("aria-label", w.c("pictureLabel"));
     this.updateModeButton();
     this.updateSoundButton();
     this.updateFsButton();
@@ -573,70 +565,166 @@ export class YoyoScreenElement extends HTMLElement {
 
   private start(): void {
     const backend = this._backend;
-    if (!backend || this.session) return;
-    this.words.mac = this.isMac;
+    if (!backend || this.ss) return;
     this.mode = coarse() ? (this.pref("TouchMode") === "touch" ? "touch" : "trackpad") : "mouse";
-    this.session = new ScreenSession(
-      backend,
-      { canvas: this.canvas, audioKey: this.ns + "Audio" },
-      {
-        picture: (w, h) => this.pictureArrived(w, h),
-        cursor: (c) => this.cursorArrived(c),
-        streamOpened: () => {
-          this.cursor.streamOpened();
-          this.cursorPart = null;
-        },
-        connection: () => this.renderConnection(),
-        audio: () => this.updateSoundButton(),
-        refreshStatus: () => void this.refreshStatus(),
-        handleError: (e) => this.handleError(e),
+    const ss = new YoyoScreenSession(backend, this.sessionOptions());
+    this.ss = ss;
+    this.wasMac = ss.isMac;
+    this.words.mac = ss.isMac;
+    ss.quiet = this.bareOn;
+    ss.viewOnly = this.viewOnly;
+    ss.shouldLookAtFocus = () => this.mode !== "mouse" && !this.layoutBox.wide && !this.isKeyboardUp;
+    // the picture: the session's canvas and pointer in the clip (it has the picture's shape), the dimmer and the loupe
+    // between them
+    const pic = ss.picture;
+    pic.fit = "fill";
+    pic.mount(this.clip);
+    pic.insertUnderPointer(this.dim);
+    pic.insertUnderPointer(this.loupe.canvas);
+    pic.setPointerScale(this.lensScale);
+    pic.canvas.setAttribute("aria-label", this.words.c("pictureLabel"));
+    pic.pointerFallback = () => (this.controlling ? this.trackpad.pointer : null);
+    pic.onPointerSent = (p) => (this.trackpad.pointer = p);
+    const unPicture = pic.subscribe((c) => {
+      if (c === "frame") {
+        // (the loupe uploads the canvas anew at its next draw)
+        if (this.loupe.visible) this.loupe.setSource(pic.canvas);
+      } else if (c === "size") this.pictureArrived();
+      else if (c === "zoom") {
+        if (pic.zoom.zoomed !== this.zoomedBefore) this.hideZoomHint();
+        this.zoomedBefore = pic.zoom.zoomed;
+      } else if (c === "pointer") {
+        this.updateLoupe();
+        this.updatePointerBadge();
+      }
+    });
+    this.pictureInput = new PictureInput(ss, {
+      directTouch: () => this.directTouch,
+      penIsFinger: () => this.mode !== "mouse",
+      rightClick: () => this.mode === "mouse",
+      otherFingers: () => this.trackpad.count,
+      fingers: (down, deferTake) => this.touches(down, deferTake),
+      clicked: (p) => this.showClick(p),
+      tapped: () => this.pictureTapped(),
+      zoomed: () => this.vibrate(6),
+      activity: (kind) => {
+        if (kind === "move" ? this.alone : kind === "touch" ? this.viewOnly || this.alone : this.viewOnly) this.showChrome();
       },
-    );
-    this.session.quiet = this.bareOn;
-    // over a link input goes at once into its media layer (merged per turn); over HTTP one request at a time
-    this.input = new InputQueue(
-      (i) => this.session!.deliver(i),
-      (e) => this.inputFailed(e),
-      Date.now(),
-      undefined,
-      { link: () => this.session?.linkInput((e) => this.inputFailed(e)) ?? null },
-    );
-    this.session.newVisit();
-    this.focusUnsupported = false;
+      mousePressed: () => this.refocusKeys(true, true),
+    });
+    this.keyInput = new KeyInput(ss, this.keys);
+    this.keyInput.sent = () => this.hideHint();
+    this.unsubscribe = [unPicture, ss.subscribe((c) => ss === this.ss && this.changed(c)), ss.onNotice((n) => ss === this.ss && this.noticed(n))];
     this.resize = new ResizeObserver(() => this.queueLayout());
     this.resize.observe(this);
     this.listen();
     this.layout();
     this.render();
-    this.updateClipboardCapability();
-    if (document.visibilityState !== "hidden") this.activate();
+    ss.start();
   }
 
-  /** The page stops for good (`release`: control goes back). */
-  private stop(release: boolean): void {
-    if (!this.session) return;
-    this.deactivate(release);
-    this.session.dispose();
-    this.session = null;
+  /** The page stops for good (control goes back). */
+  private stop(): void {
+    const ss = this.ss;
+    if (!ss) return;
+    this.wentInactive();
+    for (const f of this.unsubscribe.splice(0)) f();
+    ss.stop();
+    this.controlSaid = "";
+    this.displayShown = undefined;
+    ss.picture.unmount();
+    this.pictureInput?.cancel();
+    this.pictureInput = null;
+    this.keyInput?.detach();
+    this.keyInput = null;
+    this.ss = null;
     this.resize?.disconnect();
     this.resize = null;
-    this.unobserveClipboard?.();
-    this.unobserveClipboard = null;
-    this.clipboard = null;
-    this.clipboardOn = false;
+    this.clipboardShown = false;
     this.loupe.stop();
     for (const f of this.off.splice(0)) f();
   }
 
-  private activate(): void {
-    const s = this.session;
-    if (!s || this.activeFlag) return;
-    this.activeFlag = true;
-    this.wake.set(this._host.keepAwake !== false);
-    this.statusTimer = setInterval(() => void this.refreshStatus(), STATUS_EVERY_MS);
-    s.activate();
-    this.followEvents();
-    void this.refreshStatus();
+  /** What the session said changed. */
+  private changed(c: ScreenChange): void {
+    switch (c) {
+      case "status": {
+        const ss = this.ss!;
+        if (ss.isMac !== this.wasMac) {
+          this.wasMac = ss.isMac;
+          this.relabel();
+        }
+        this.render();
+        if (ss.status) this.dispatchEvent(new CustomEvent("yoyo-status", { bubbles: true, composed: true, detail: ss.status }));
+        if (this.takeWhenKnown && ss.status) {
+          this.takeWhenKnown = false;
+          this.takeControl();
+        }
+        break;
+      }
+      case "control":
+        this.render();
+        break;
+      case "connection":
+        this.renderConnection();
+        break;
+      case "audio":
+        this.updateSoundButton();
+        break;
+      case "display":
+        if (this.ss!.displayId !== this.displayShown) this.render();
+        else this.updateDisplayButton();
+        break;
+      case "clipboard":
+        this.clipboardChanged();
+        break;
+      case "modifiers":
+        this.updateModifierKeys();
+        break;
+      case "active":
+        if (this.activeFlag) this.becameActive();
+        else this.wentInactive();
+        break;
+    }
+  }
+
+  /** What happened, as the page says it (a toast, a haptic, the pill nudged, the keyboard). */
+  private noticed(n: ScreenNotice): void {
+    const w = this.words;
+    switch (n.t) {
+      case "took":
+        this.vibrate(10);
+        this.showCardOnce();
+        break;
+      case "tookOver":
+        this.vibrate([20, 60, 20]);
+        this.toast(w.t("tookOver", { name: ControlModel.displayName(n.name, w) }));
+        break;
+      case "noLongerControl":
+        this.toast(w.t("noLongerControl"));
+        break;
+      case "nudge":
+        this.nudgePill();
+        break;
+      case "pairingOpen":
+        // the window stays out of the remote picture: say so, or the click on "Pair iPhone" looks like nothing
+        this.toast(w.t("pairingOpen"), 6000);
+        break;
+      case "editableFocused":
+        if (this.sheet.hidden && !this.isKeyboardUp) this.showKeyboard();
+        break;
+      case "permissionPrompted":
+        this.toast(w.t("permissionPrompted"));
+        break;
+      case "failed":
+        this.toast(errorText(n.error, w));
+        break;
+    }
+  }
+
+  private becameActive(): void {
+    if (this.wasActive) return;
+    this.wasActive = true;
     this.updateStatsTimer();
     this.phoneHintAsked = false;
     void this.showPhoneHintIfNew();
@@ -646,27 +734,15 @@ export class YoyoScreenElement extends HTMLElement {
     this.showChrome();
   }
 
-  private deactivate(release: boolean): void {
-    const s = this.session;
-    if (!s || !this.activeFlag) return;
-    this.activeFlag = false;
-    this.wake.set(false);
-    s.deactivate();
-    this.stopEvents();
+  private wentInactive(): void {
+    if (!this.wasActive) return;
+    this.wasActive = false;
     this.hideHint();
     if (this.sndTimer) clearInterval(this.sndTimer);
     this.sndTimer = null;
-    if (this.statusTimer) clearInterval(this.statusTimer);
-    this.statusTimer = null;
     this.updateStatsTimer();
     this.trackpad.reset();
-    this.liftDrag();
-    this.input?.cancel();
-    this.clicks.cancel();
-    this.touch.cancel();
-    this.dropFocusLook();
-    if (release) this.releaseControl(true);
-    s.leaveRoute();
+    this.pictureInput?.cancel();
   }
 
   /** The element's own listeners (once, as it is built). */
@@ -676,17 +752,13 @@ export class YoyoScreenElement extends HTMLElement {
     st.addEventListener("pointermove", (e) => this.pointerMove(e));
     st.addEventListener("pointerup", (e) => this.pointerUp(e, false));
     st.addEventListener("pointercancel", (e) => this.pointerUp(e, true));
-    st.addEventListener("click", (e) => this.mouseClick(e));
-    st.addEventListener("contextmenu", (e) => this.contextMenu(e));
-    st.addEventListener("wheel", (e) => this.wheel(e), { passive: false });
+    st.addEventListener("click", (e) => this.pictureInput?.click(e, this.inClip(e)));
+    st.addEventListener("contextmenu", (e) => (this.pictureInput ? this.pictureInput.contextMenu(e, this.inClip(e)) : e.preventDefault()));
+    st.addEventListener("wheel", (e) => void this.pictureInput?.wheel(e, this.inClip(e)), { passive: false });
     // (a touch on a button over the picture — full screen, a hint, Retry — is the button's: no default cancelled, so it
     // gets its click, and the picture / trackpad never sees it)
     st.addEventListener("touchstart", (e) => !this.onButton(e) && e.preventDefault(), { passive: false });
     const k = this.keys;
-    k.addEventListener("keydown", (e) => this.keyDown(e));
-    k.addEventListener("input", (e) => this.typedInput(e as InputEvent));
-    k.addEventListener("compositionstart", () => (this.composing = true));
-    k.addEventListener("compositionend", (e) => this.compositionEnd(e));
     k.addEventListener("focus", () => this.keyboardShown(true));
     k.addEventListener("blur", () => this.keyboardShown(false));
   }
@@ -697,14 +769,6 @@ export class YoyoScreenElement extends HTMLElement {
       t.addEventListener(type, fn, opts);
       this.off.push(() => t.removeEventListener(type, fn, opts));
     };
-    on(document, "visibilitychange", () => {
-      if (document.visibilityState === "hidden") this.deactivate(true);
-      else this.activate();
-    });
-    on(window, "pagehide", () => this.deactivate(true));
-    on(window, "pageshow", (e) => {
-      if ((e as PageTransitionEvent).persisted) this.activate();
-    });
     on(document, "fullscreenchange", () => this.fullscreenChanged());
     on(document, "focusout", () => this.refocusKeys());
     on(window, "resize", () => this.queueLayout());
@@ -720,161 +784,6 @@ export class YoyoScreenElement extends HTMLElement {
     this._host.onClose?.();
   }
 
-  // ---------------------------------------------------------------- status
-
-  private async refreshStatus(): Promise<void> {
-    const b = this._backend;
-    if (!b || !this.session) return;
-    try {
-      this.apply(await b.status());
-    } catch (e) {
-      if (this.handleError(e)) return;
-      if (!this.status || (e as { status?: number }).status === 404) {
-        this.status = null;
-        this.statusError = e;
-        this.session.canShow = false;
-        this.session.stopFrames();
-        this.render();
-      }
-    }
-  }
-
-  private apply(answer: ScreenStatus): void {
-    const s0 = this.session;
-    const b = this._backend;
-    if (!s0 || !b) return;
-    // what the computer is and can do (an answer that doesn't say keeps what an earlier one said)
-    const known = noteCapabilities(answer, b.cacheScope);
-    const wasMac = this.isMac;
-    const s: ScreenStatus = known.platform && known.platform !== "mac" ? { ...known, screenRecording: true, accessibility: true } : known;
-    this.status = s;
-    this.statusError = null;
-    if (this.isMac !== wasMac) this.relabel();
-    if (this.displayId !== undefined && !s.displays.some((d) => d.id === this.displayId)) {
-      const main = mainDisplay(s);
-      if (s0.displayIsMain && main?.main) this.displayId = main.id;
-      else {
-        this.displayId = undefined;
-        s0.display = undefined;
-        s0.restartFrames();
-      }
-    }
-    if (this.displayId === undefined) this.displayId = mainDisplay(s)?.id;
-    s0.display = this.displayId;
-    s0.displayIsMain = this.currentDisplay?.main ?? true;
-    s0.displayIsVirtual = this.currentDisplay?.kind === "virtual";
-    const effect = this.viewers.status(s.controller, s.controllerDevice, s.controllerSince, this.deviceId);
-    if (effect) this.tookOver(effect.tookOver);
-    if (s.controller !== "user" || this.viewers.isViewer) this.heldByMe = false;
-    s0.canShow = this.canShow;
-    s0.statusChanged(s);
-    this.updateClipboardCapability();
-    this.render();
-    s0.updateFrames();
-    s0.updateConnection();
-    this.dispatchEvent(new CustomEvent("yoyo-status", { bubbles: true, composed: true, detail: s }));
-    if (this.takeWhenKnown) {
-      this.takeWhenKnown = false;
-      this.takeControl();
-    }
-  }
-
-  private get currentDisplay(): Display | null {
-    return this.status ? (this.status.displays.find((d) => d.id === this.displayId) ?? mainDisplay(this.status)) : null;
-  }
-  private get canShow(): boolean {
-    return this.status?.available === true && this.status.screenRecording === true;
-  }
-  private get canControl(): boolean {
-    return this.canShow && this.status?.accessibility === true;
-  }
-  private get viewOnly(): boolean {
-    return this.bareOn || this.fullScreen || this.layoutBox.phoneLandscape || (this.immersiveOn && this.mode !== "mouse");
-  }
-  /** The picture alone with a mouse (still to the control policy): full screen there, or the host's `immersive`. */
-  private get alone(): boolean {
-    return this.bareOn || this.desktopFull || (this.immersiveOn && this.mode === "mouse");
-  }
-  /** `host.controlPolicy: "explicit"`: only the pill's button takes the screen. */
-  private get explicit(): boolean {
-    return this._host.controlPolicy === "explicit";
-  }
-  /** A finger on the picture clicks where it lands: touch mode, and mouse mode on a device with a touch screen too (an
-   *  iPad, a touch laptop: the mouse clicks, drags and scrolls as always, a finger taps, drags and scrolls with two). */
-  private get directTouch(): boolean {
-    return this.mode !== "trackpad";
-  }
-  /** Taps and keys go to the computer. */
-  private get controlling(): boolean {
-    return this.canControl && !this.viewOnly && this.status?.controller === "user" && !this.viewers.isViewer;
-  }
-  /** A real input would take the screen now (not view only, not watching another device's control). */
-  private get canTake(): boolean {
-    return this.canControl && !this.viewOnly && !this.viewers.isViewer;
-  }
-
-  /** A real input (the first touch on the trackpad or the picture, a click, a scroll, the keyboard button, a key, typed
-   *  text, a paste into the computer): in control, `then` runs now; else the page takes the screen if it can (over the
-   *  agent too: the user wins) and `then` runs once it controls. Watching another device's control, the Take Over pill
-   *  is nudged (only it takes the screen then). Nothing else takes the screen. Under the explicit policy an input
-   *  without control is dropped and the pill nudged: only its button takes. */
-  private userInput(then?: () => void): void {
-    switch (controlAnswer(this.controlling, this.viewers.isViewer, this.canTake, this.explicit)) {
-      case "go":
-        then?.();
-        break;
-      case "nudge":
-        this.nudgePill();
-        break;
-      case "take":
-        void this.setControl(then);
-        break;
-    }
-  }
-
-  private followEvents(): void {
-    const b = this._backend;
-    if (this.events || !b?.events) return;
-    const it = b.events()[Symbol.asyncIterator]();
-    this.events = it;
-    void (async () => {
-      try {
-        for (;;) {
-          const { value, done } = await it.next();
-          if (done || this.events !== it) break;
-          this.event(value);
-        }
-      } catch {
-        /* the subscription ended */
-      }
-      if (this.events === it) this.events = null;
-    })();
-  }
-
-  private stopEvents(): void {
-    const it = this.events;
-    this.events = null;
-    void it?.return?.();
-  }
-
-  private event(e: ScreenEvent): void {
-    if (!this.status) return;
-    if (e.type === "screen.control") {
-      this.status = { ...this.status, controller: e.controller, controllerSince: e.controllerSince ?? null, controllerDevice: e.controller === "user" ? (e.controllerDevice ?? null) : null };
-      const effect = this.viewers.status(e.controller, e.controllerDevice, e.controllerSince, this.deviceId);
-      if (effect) this.tookOver(effect.tookOver);
-      if (e.controller !== "user" || this.viewers.isViewer) this.heldByMe = false;
-      this.render();
-    } else if (e.type === "screen.state") {
-      this.status = { ...this.status, states: e.states, console: e.console ?? null };
-      this.session?.statesChanged(e.states, e.console);
-      this.updateDisplayButton();
-    } else if (e.type === "pairing" && e.open) {
-      // the window stays out of the remote picture: say so, or the click on "Pair iPhone" looks like nothing
-      this.toast(this.words.t("pairingOpen"), 6000);
-    }
-  }
-
   // ---------------------------------------------------------------- control
 
   /** The pill's button (Take Control / Take Over: explicit, so another device's control too). In full screen: back to
@@ -884,92 +793,47 @@ export class YoyoScreenElement extends HTMLElement {
     if (this.fullScreen) this.setFullScreen(false);
     // a touch device controls with the trackpad and the keys: the picture alone has neither
     if (this.immersiveOn && this.mode !== "mouse") this.leaveImmersive("control");
-    void this.setControl();
+    void this.ss?.takeControl();
   }
 
   /** The control pill's button (the explicit policy): the keyboard and any drag go, the screen goes back, and the
    *  page watches again — the same picture, nothing reopened. */
   private stopControlTapped(): void {
     this.vibrate(8);
-    this.dropFocusLook();
     this.keys.blur();
     this.trackpad.reset();
-    this.liftDrag();
-    // (control this device held before this page opened is this page's to give back too)
-    if (this.controlling) this.heldByMe = true;
-    this.releaseControl(false);
+    this.ss?.releaseControl();
     this.showChrome();
   }
 
-  /** Takes the screen (at a real input, or the pill's button), then runs `then` if it controls. Given back with `releaseControl`. */
-  private setControl(then?: () => void): Promise<void> {
-    if (then) this.afterTake.push(then);
-    if (this.taking) return this.taking;
-    const s = this.session;
-    if (!s) {
-      this.afterTake = [];
-      return Promise.resolve();
+  /** Tells the session whether the page is view only now; into view only: the keyboard, the trackpad and the zoom go
+   *  (the session gives control back), then the page as it is. */
+  private viewOnlyChanged(): void {
+    const v = this.viewOnly;
+    if (v) {
+      this.keys.blur();
+      this.trackpad.reset();
+      this.ss?.picture.resetZoom();
     }
-    const take = (async () => {
-      try {
-        const st = await s.control("user", this.device);
-        if (!st) return;
-        const effect = this.viewers.took(st.controller, st.controllerDevice, st.controllerSince, this.deviceId);
-        if (effect) this.tookOver(effect.tookOver);
-        this.heldByMe = st.controller === "user" && !this.viewers.isViewer;
-        this.apply(st);
-        if (this.viewOnly || !this.activeFlag) {
-          this.releaseControl(false);
-          return;
-        }
-        this.vibrate(10);
-        // what asked for control goes now (a key typed, a click made while the take was on its way)
-        const waiting = this.afterTake;
-        this.afterTake = [];
-        if (this.controlling) for (const f of waiting) f();
-        if (this.heldByMe) this.showCardOnce();
-      } catch (e) {
-        if (this.handleError(e)) return;
-        this.toast(errorText(e, this.words));
-        this.render();
-        void this.refreshStatus();
-      } finally {
-        this.taking = null;
-        this.afterTake = [];
-      }
-    })();
-    this.taking = take;
-    return take;
-  }
-
-  /** Gives the screen back if this page took it (`leaving`: the page may be going away — keepalive). */
-  private releaseControl(leaving: boolean): void {
-    if (!this.heldByMe || !this.session) return;
-    this.heldByMe = false;
-    const route = this.session.way;
-    void this.session.control("none", this.device, leaving, route).catch(() => {});
-    if (this.status?.controller === "user") this.status = { ...this.status, controller: "none", controllerDevice: null };
+    if (this.ss) this.ss.viewOnly = v;
+    this.updateFsButton();
     this.render();
-  }
-
-  private tookOver(name: string | null): void {
-    this.vibrate([20, 60, 20]);
-    this.toast(this.words.t("tookOver", { name: ControlModel.displayName(name, this.words) }));
+    this.showChrome();
   }
 
   // ---------------------------------------------------------------- render
 
   private render(): void {
-    if (!this.session) return;
+    const ss = this.ss;
+    if (!ss) return;
     const w = this.words;
     const showing = this.canShow;
     const controlling = this.controlling;
     this.clip.hidden = !showing;
-    this.session.canShow = showing;
     // the badge, or while this page doesn't control (and could) the pill with the button that takes it; a phone
     // turned to landscape is view only with no way back from here: the badge alone
     const agent = w.agentName ? w.t("badgeAgentNamed", { name: w.agentName }) : w.t("badgeAgent");
-    const pill = controlPill(controlling, this.canControl && !this.layoutBox.phoneLandscape, this.viewers.role);
+    const pill = controlPill(controlling, this.canControl && !this.layoutBox.phoneLandscape, ss.role);
     this.vpill.hidden = !pill;
     if (pill) {
       const [icon, label, title] =
@@ -993,7 +857,7 @@ export class YoyoScreenElement extends HTMLElement {
       this.cpill.querySelector(".name")!.textContent = w.t("badgeYou");
       this.cpill.querySelector("button")!.textContent = w.t("stopControl");
     }
-    const c = this.viewers.isViewer ? "none" : (this.status?.controller ?? "none");
+    const c = ss.role.t === "other" ? "none" : (this.status?.controller ?? "none");
     this.badge.hidden = !showing || !!pill || mine;
     this.badge.className = `badge glass ${c === "agent" ? "agent" : c === "user" ? "user" : "none"}`;
     const [icon, text] = c === "agent" ? [ICONS.sparkle, agent] : c === "user" ? [ICONS.handTap, w.t("badgeYou")] : [ICONS.eye, w.t("badgeViewOnly")];
@@ -1009,18 +873,12 @@ export class YoyoScreenElement extends HTMLElement {
     this.padHint.innerHTML = padText ? `${ICONS.trackpad}<span></span>` : "";
     if (padText) this.padHint.querySelector("span")!.textContent = w.t(padText);
     if (!controlling) {
-      this.session.interactivity.reset();
+      // (the session let go of what was on its way: queued input, the sticky modifiers)
       if (this.trackpad.drag.isPressed) this.trackpad.reset();
-      this.input?.cancel();
-      this.clicks.cancel();
-      this.touch.cancel();
+      this.pictureInput?.cancel();
       // (watching with a mouse and keyboard, the keys stay where typing goes: a key takes the screen; a soft keyboard
       // brought up by its button stays while the take is on its way)
-      if (this.isKeyboardUp && !this.taking && (this.mode !== "mouse" || !this.canTake)) this.keys.blur();
-      if (this.modifiers.size) {
-        this.modifiers.clear();
-        this.updateModifierKeys();
-      }
+      if (this.isKeyboardUp && !ss.taking && (this.mode !== "mouse" || !this.canTake)) this.keys.blur();
     }
     // in control, or watching with nobody else's control in the way (the keyboard takes the screen then)
     this.buttons.keyboard.disabled = !controlling && !this.canTake;
@@ -1040,8 +898,13 @@ export class YoyoScreenElement extends HTMLElement {
     this.updateChrome();
     this.renderConnection();
     this.updateLoupe();
-    this.layoutCursor();
-    this.dispatchEvent(new CustomEvent("yoyo-control", { bubbles: true, composed: true, detail: { controller: this.status?.controller ?? "none", mine: controlling } }));
+    this.updatePointerBadge();
+    this.displayShown = ss.displayId;
+    const said = `${this.status?.controller ?? "none"}|${controlling}`;
+    if (said !== this.controlSaid) {
+      this.controlSaid = said;
+      this.dispatchEvent(new CustomEvent("yoyo-control", { bubbles: true, composed: true, detail: { controller: this.status?.controller ?? "none", mine: controlling } }));
+    }
     if ((controlling || this.canTake) && !coarse()) this.refocusKeys(true);
   }
 
@@ -1087,26 +950,18 @@ export class YoyoScreenElement extends HTMLElement {
   }
 
   private async requestPermissions(): Promise<void> {
-    const b = this._backend;
-    if (!b?.requestPermissions) return;
-    try {
-      this.apply(await b.requestPermissions());
-      this.toast(this.words.t("permissionPrompted"));
-      setTimeout(() => void this.refreshStatus(), 3000);
-    } catch (e) {
-      if (!this.handleError(e)) this.toast(errorText(e, this.words));
-    }
+    await this.ss?.requestPermissions();
   }
 
   private renderConnection(): void {
-    const s = this.session;
+    const s = this.ss;
     if (!s) return;
     const phase = s.phase();
     const showing = this.canShow;
     const live = phase.t === "live";
-    const overlay = showing && !live && (s.hasFrame || phase.t !== "reconnecting" || phase.reason !== null);
-    this.dim.classList.toggle("on", showing && s.hasFrame && !live);
-    this.loupe.dim = showing && s.hasFrame && !live ? 0.45 : 0;
+    const overlay = showing && !live && (s.hasPicture || phase.t !== "reconnecting" || phase.reason !== null);
+    this.dim.classList.toggle("on", showing && s.hasPicture && !live);
+    this.loupe.dim = showing && s.hasPicture && !live ? 0.45 : 0;
     this.conn.hidden = !overlay;
     if (overlay) {
       const text = phaseText(phase, this.isMac ? "mac" : this.status?.platform === "windows" ? "windows" : "linux", this.words.screenStrings());
@@ -1122,14 +977,11 @@ export class YoyoScreenElement extends HTMLElement {
       if (phase.t === "unavailable") {
         const b = el("button", "prominent small");
         b.textContent = this.words.t("retry");
-        b.addEventListener("click", () => {
-          s.retryConnection();
-          void this.refreshStatus();
-        });
+        b.addEventListener("click", () => s.retryConnection());
         this.conn.append(b);
       }
     }
-    this.spinner.hidden = !(showing && !s.hasFrame && !overlay);
+    this.spinner.hidden = !(showing && !s.hasPicture && !overlay);
     if (!hasVideoDecoder() && showing && !this.conn.hidden) return;
     if (!hasVideoDecoder() && showing) {
       this.conn.hidden = false;
@@ -1151,12 +1003,12 @@ export class YoyoScreenElement extends HTMLElement {
     this.buttons.mode.hidden = !touchDevice;
     this.buttons.keyboard.hidden = !touchDevice && !touchCapable();
     this.buttons.clipboard.hidden = !this.clipboardOn;
-    this.buttons.sound.hidden = !this.session?.audioShown || !this.canShow;
+    this.buttons.sound.hidden = !this.ss?.hasAudio || !this.canShow;
     // (a phone turned to landscape is view only by itself: turning it back leaves; full screen locked it there, so its
     // button stays)
     this.fsButton.hidden = !this.canShow || (this.layoutBox.phoneLandscape && !this.fullScreen);
     // a mouse over the picture: the computer's pointer is the one that shows
-    this.clip.style.cursor = this.mode === "mouse" && this.controlling && this.cursor.drawn ? "none" : "";
+    this.clip.style.cursor = this.mode === "mouse" && this.controlling && this.ss?.picture.drawsPointer ? "none" : "";
     if (full) this.hideHint();
     for (const k of this.clipKeys) k.hidden = !this.clipboardOn;
     this.queueLayout();
@@ -1214,7 +1066,8 @@ export class YoyoScreenElement extends HTMLElement {
     this.pad.hidden = !pad;
     if (pad) place(this.pad, pad);
     this.padHint.style.marginTop = `${badgeH + 16}px`;
-    this.layoutZoom(false);
+    // the session's picture fills the clip (laid out now: a host reads `pictureRect` right after a change)
+    this.ss?.picture.layout();
     // the badges at the top of the surface, else of the picture
     const anchor = pad ?? picture;
     this.badges.style.left = `${anchor.x + anchor.width / 2}px`;
@@ -1235,7 +1088,6 @@ export class YoyoScreenElement extends HTMLElement {
     this.fsButton.style.top = `${picture.y + picture.height - 8 - 36}px`;
     Object.assign(this.note.style, { left: `${safe.left + 12}px`, right: `${safe.right + 12}px`, top: "auto", bottom: `${H - (this.bar.hidden ? H - safe.bottom : parseFloat(this.bar.style.top || "0")) + 12}px` });
     this.toastEl.style.bottom = `${(this.bar.hidden ? safe.bottom : H - parseFloat(this.bar.style.top || `${H}`)) + 16}px`;
-    this.layoutCursor();
     this.placeKeyBar();
   }
 
@@ -1244,137 +1096,37 @@ export class YoyoScreenElement extends HTMLElement {
     return d && d.width > 0 && d.height > 0 ? d.width / d.height : 1.6;
   }
 
-  /** The picture at the zoom, in its clip. */
-  private layoutZoom(animated: boolean): void {
-    const size = { width: this.layoutBox.picture.width, height: this.layoutBox.picture.height };
-    const f = this.zoom.frame(size);
-    this.zoomLayer.classList.toggle("animate", animated && !reducedMotion());
-    this.zoomLayer.style.width = `${size.width}px`;
-    this.zoomLayer.style.height = `${size.height}px`;
-    this.zoomLayer.style.transform = `translate3d(${f.x}px, ${f.y}px, 0) scale(${this.zoom.scale})`;
+  private get imageSize(): { width: number; height: number } {
+    return this.ss?.picture.size ?? { width: 0, height: 0 };
   }
 
-  /** The picture as it shows now (zoomed: bigger than its frame), in its clip's coordinates. */
+  /** The picture as it shows now (zoomed: bigger than its frame), in the clip's coordinates. */
   private get shown(): Rect {
-    return this.zoom.frame({ width: this.layoutBox.picture.width, height: this.layoutBox.picture.height });
+    return this.ss?.picture.shown ?? { x: 0, y: 0, width: 0, height: 0 };
   }
 
-  private setZoom(z: Zoom, animated: boolean): void {
-    const was = this.zoom.zoomed;
-    this.zoom = z;
-    this.canvas.setAttribute("aria-valuetext", z.zoomed ? `${z.scale.toFixed(1)}×` : "");
-    this.layoutZoom(animated);
-    this.layoutCursor();
-    if (was !== z.zoomed) this.hideZoomHint();
-  }
-
-  private followPointer(): void {
-    const p = this.drawnPointer() ?? (this.controlling ? this.trackpad.pointer : null);
-    if (!this.zoom.zoomed || this.pinch || !p || (this.followed && p.x === this.followed.x && p.y === this.followed.y)) return;
-    this.followed = p;
-    const z = this.zoom.copy();
-    z.follow(p);
-    if (z.equals(this.zoom)) return;
-    const jump = Math.hypot((z.center.x - this.zoom.center.x) * this.zoom.scale, (z.center.y - this.zoom.center.y) * this.zoom.scale) > 0.5;
-    this.zoom = z;
-    this.layoutZoom(jump);
+  private get clipboardOn(): boolean {
+    return this.ss?.clipboardOn ?? false;
   }
 
   // ---------------------------------------------------------------- pictures and the pointer
 
-  private pictureArrived(w: number, h: number): void {
-    const sameAspect = this.imageSize.width > 0 && Math.abs(this.imageSize.width / this.imageSize.height - w / h) < 0.002;
-    if (w !== this.imageSize.width || h !== this.imageSize.height) {
-      this.imageSize = { width: w, height: h };
-      if (!sameAspect) {
-        this.setZoom(new Zoom(), false);
-        this.layout();
-      }
-      this.dispatchEvent(new CustomEvent("yoyo-picture", { bubbles: true, composed: true, detail: { width: w, height: h } }));
-    }
-    if (this.cursor.picture()) this.cursorPart = null;
-    this.loupe.setSource(this.canvas);
+  /** The picture's size changed (the session's picture laid itself out again): the page around it too. */
+  private pictureArrived(): void {
+    const { width: w, height: h } = this.imageSize;
+    this.layout();
+    this.dispatchEvent(new CustomEvent("yoyo-picture", { bubbles: true, composed: true, detail: { width: w, height: h } }));
+    if (this.ss) this.loupe.setSource(this.ss.picture.canvas);
     this.renderConnection();
     this.spinner.hidden = true;
   }
 
-  private cursorArrived(c: CursorPart): void {
-    this.cursor.cursor(c);
-    this.cursorPart = c;
-    if (this.localCursor) {
-      const display = this.displaySize();
-      if (caughtUp({ x: c.x, y: c.y }, this.localCursor.p, display) || performance.now() - this.localCursor.at > 600) this.localCursor = null;
-    }
-    this.layoutCursor();
-  }
-
-  /** Where the pointer is drawn now (0…1), null when none is (the pictures carry the computer's own). */
   private drawnPointer(): Point | null {
-    if (!this.cursor.drawn) return null;
-    if (this.localCursor) return this.localCursor.p;
-    const v = this.cursor.view();
-    if (!v || !this.cursorPart) return null;
-    return { x: this.cursorPart.x, y: this.cursorPart.y };
+    return this.ss?.picture.drawnPointer() ?? null;
   }
 
-  /** The pointer goes to `p` at once: this page sent it there. */
-  private moveCursor(p: Point): void {
-    this.trackpad.pointer = p;
-    if (this.cursor.drawn) this.localCursor = { p, at: performance.now() };
-    this.layoutCursor();
-  }
-
-  private layoutCursor(): void {
-    if (!this.built) return;
-    this.followPointer();
-    const f = this.shown;
-    const v = this.cursor.view();
-    const part = this.cursorPart;
-    if (!v || !part || !(f.width > 0) || !this.canShow) {
-      this.cursorImg.hidden = true;
-    } else {
-      const at = this.localCursor?.p ?? { x: part.x, y: part.y };
-      const key = `${at.x},${at.y}`;
-      if (key !== this.pointerAt) {
-        this.pointerAt = key;
-        this.pointerMoved();
-      }
-      const known = v.url !== null && v.width > 0 && v.height > 0;
-      const w0 = known ? v.width : (FALLBACK_POINTER_SIZE.width / FALLBACK_POINTER_SIZE.height) * (20 / f.height) * (f.height / f.width);
-      const h0 = known ? v.height : 20 / f.height;
-      const hotX = known ? (at.x - v.left - (this.localCursor ? at.x - part.x : 0)) / v.width : FALLBACK_POINTER_SIZE.hotX;
-      const hotY = known ? (at.y - v.top - (this.localCursor ? at.y - part.y : 0)) / v.height : FALLBACK_POINTER_SIZE.hotY;
-      const display = this.displaySize();
-      const grow = known ? pointerGrow(h0, f.height, display.height > 0 ? display.height : null) : 1;
-      const w = w0 * grow * f.width * this.lensScale, h = h0 * grow * f.height * this.lensScale;
-      const url = v.url ?? FALLBACK_POINTER;
-      if (this.cursorImg.getAttribute("src") !== url) this.cursorImg.src = url;
-      this.cursorImg.style.width = `${w}px`;
-      this.cursorImg.style.height = `${h}px`;
-      this.cursorImg.style.transform = `translate3d(${f.x + at.x * f.width - hotX * w}px, ${f.y + at.y * f.height - hotY * h}px, 0)`;
-      this.cursorImg.style.setProperty("--hx", `${hotX * 100}%`);
-      this.cursorImg.style.setProperty("--hy", `${hotY * 100}%`);
-      this.cursorImg.hidden = false;
-    }
-    this.updateLoupe();
-    this.updatePointerBadge();
-  }
-
-  /** The pointer moved (or a finger came down): it shows, and fades again once it has rested for a moment. */
-  private pointerMoved(): void {
-    this.cursorImg.classList.remove("idle");
-    if (this.pointerIdle) clearTimeout(this.pointerIdle);
-    this.pointerIdle = setTimeout(() => {
-      this.pointerIdle = null;
-      // (held down for a drag: it stays)
-      if (!this.trackpad.drag.isPressed && !this.mouse) this.cursorImg.classList.add("idle");
-      else this.pointerMoved();
-    }, POINTER_IDLE_MS);
-  }
-
-  private displaySize(): Size {
-    const d = this.currentDisplay;
-    return d && d.width > 0 ? { width: d.width, height: d.height } : this.imageSize;
+  private displaySize(): { width: number; height: number } {
+    return this.ss?.picture.displaySize() ?? { width: 0, height: 0 };
   }
 
   /** A click shows at once where it lands: a ring spreads (Reduce Motion: it only fades). */
@@ -1387,9 +1139,7 @@ export class YoyoScreenElement extends HTMLElement {
     if (reducedMotion()) r.style.animationName = "none";
     this.overlay.append(r);
     setTimeout(() => r.remove(), reducedMotion() ? 150 : 260);
-    if (!this.cursorImg.hidden && !reducedMotion()) {
-      this.cursorImg.animate([{ scale: 0.92 }, { scale: 1 }], { duration: 160, easing: "cubic-bezier(.3,1.4,.5,1)" });
-    }
+    this.ss?.picture.pulsePointer();
   }
 
   // ---------------------------------------------------------------- the loupe and the pointer badge
@@ -1403,7 +1153,7 @@ export class YoyoScreenElement extends HTMLElement {
     this.loupe.ink = colors.ink;
     const f = this.shown;
     const t = this.trackpad;
-    if (!this.controlling || this.mode !== "trackpad" || !(f.width > 0) || !this.session?.hasFrame) {
+    if (!this.controlling || this.mode !== "trackpad" || !(f.width > 0) || !this.ss?.hasPicture) {
       if (this.loupe.visible) this.loupe.setVisible(false, false);
       return;
     }
@@ -1419,7 +1169,7 @@ export class YoyoScreenElement extends HTMLElement {
     this.loupe.aim({ x: f.x + p.x * f.width, y: f.y + p.y * f.height }, f, clip, m, Drop.radius({ width: clip.width, height: clip.height }));
     this.loupe.tinted = t.holdIsArmed;
     if (t.fingersDown && !this.loupe.visible) {
-      this.loupe.setSource(this.canvas);
+      this.loupe.setSource(this.ss.picture.canvas);
       this.loupe.setVisible(true, true);
     } else if (!t.fingersDown && this.loupe.visible) this.loupe.setVisible(false, true);
   }
@@ -1481,12 +1231,10 @@ export class YoyoScreenElement extends HTMLElement {
       display: () => this.displaySize(),
       drawnPointer: () => this.drawnPointer(),
       moveCursor: (p) => this.moveCursor(p),
-      click: (kind, p) => this.clickAt(kind, p),
-      scroll: (step, p) => this.queueScroll(step, p),
-      drag: (step) => this.dragStep(step),
-      pointerMoved: (p) => {
-        if (this.controlling) this.input.move(p.x, p.y, this.displayId);
-      },
+      click: (kind, p) => this.ss?.click(kind, p),
+      scroll: (step, p) => this.ss?.scroll(step, p),
+      drag: (step) => this.ss?.drag(step),
+      pointerMoved: (p) => this.ss?.move(p),
       touches: (down) => this.touches(down),
       quietTap: () => this.vibrate(4),
       tapFeedback: (p) => {
@@ -1497,8 +1245,10 @@ export class YoyoScreenElement extends HTMLElement {
       leftPad: (out) => this.pad.classList.toggle("outside", out),
       holdArmed: () => this.updateLoupe(),
       pressed: (on) => {
-        this.cursorImg.classList.toggle("press", on);
-        if (on && this.cursorImg.hidden) this.showClick(this.trackpad.pointer);
+        const pic = this.ss?.picture;
+        pic?.setPointerPressed(on);
+        pic?.holdPointer("drag", on);
+        if (on && pic && !pic.pointerShown) this.showClick(this.trackpad.pointer);
         this.updatePointerBadge();
       },
       scrolling: (axis, lean) => {
@@ -1511,30 +1261,26 @@ export class YoyoScreenElement extends HTMLElement {
     };
   }
 
-  /** The first finger came down on the trackpad / picture, or the last one lifted. Not in control (the page opened
-   *  watching, the agent drives): the touch takes the screen (watching another device's control: only Take Over
-   *  does). The keyboard goes at a touch. `deferTake`: a touch on the picture in touch mode, which may be a pinch
-   *  (zooming isn't input): it takes the screen once it is a tap or a drag (`pictureTouchUp` / `pictureTouchMove`). */
+  /** The pointer goes to `p` at once: this page sent it there. */
+  private moveCursor(p: Point): void {
+    this.trackpad.pointer = p;
+    this.ss?.picture.moveLocalPointer(p);
+  }
+
+  /** The first finger came down on the trackpad / picture, or the last one lifted: the session's (a touch takes the
+   *  screen when it may; `deferTake`: a touch on the picture in touch mode, which may be a pinch), and the page's own —
+   *  the hint goes, a soft keyboard goes at a touch. */
   private touches(down: boolean, deferTake = false): void {
-    const s = this.session;
-    if (!s) return;
+    const ss = this.ss;
+    if (!ss) return;
     if (down) {
-      s.gesture();
-      this.pointerMoved();
-      this.dropFocusLook();
       this.hideHint();
       if (this.isKeyboardUp && this.mode !== "mouse") {
         this.trackpad.quieten();
         this.keys.blur();
       }
-      if (!this.controlling) {
-        if (!deferTake || this.viewers.isViewer) this.userInput();
-        return;
-      }
-      s.touchBegan();
-      return;
     }
-    s.touchEnded();
+    ss.fingers(down, deferTake);
   }
 
   private nudgePill(): void {
@@ -1554,21 +1300,11 @@ export class YoyoScreenElement extends HTMLElement {
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   }
 
-  private onPicture(p: Point): boolean {
+  /** An event's point in the clip (the picture's box: what `PictureInput` reads). */
+  private inClip(e: { clientX: number; clientY: number }): Point {
+    const p = this.local(e);
     const r = this.layoutBox.picture;
-    return this.canShow && p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height;
-  }
-
-  /** A page point as the display's 0…1, through the zoom. */
-  private pictureNormalized(p: Point): Point {
-    const r = this.layoutBox.picture;
-    return this.zoom.point({ x: p.x - r.x, y: p.y - r.y }, { width: r.width, height: r.height });
-  }
-
-  private displayPointsPerPx(): number {
-    const d = this.displaySize();
-    const f = this.shown;
-    return d.width > 0 && f.width > 0 ? d.width / f.width : 1;
+    return { x: p.x - r.x, y: p.y - r.y };
   }
 
   /** The event started on a button in the stage (not the picture's). */
@@ -1580,13 +1316,16 @@ export class YoyoScreenElement extends HTMLElement {
     return false;
   }
 
+  /** A pointer on the stage: a finger on the trackpad is the trackpad's; on the picture (a finger, a mouse) the
+   *  picture's input (`PictureInput`). */
   private pointerDown(e: PointerEvent): void {
-    if (!this.session || this.onButton(e)) return;
+    const pi = this.pictureInput;
+    if (!this.ss || !pi || this.onButton(e)) return;
     this.hostRect = this.getBoundingClientRect();
     const p = this.local(e);
-    if (e.pointerType === "touch" || (e.pointerType === "pen" && this.mode !== "mouse")) {
-      e.preventDefault();
-      if (this.mode === "trackpad" && this.trackpad.down(e.pointerId, p, e.timeStamp / 1000)) {
+    if ((e.pointerType === "touch" || (e.pointerType === "pen" && this.mode !== "mouse")) && this.mode === "trackpad") {
+      if (this.trackpad.down(e.pointerId, p, e.timeStamp / 1000)) {
+        e.preventDefault();
         this.padPointers.add(e.pointerId);
         if (this.pref("PadUsed") !== "1") {
           // found the pad: its hint goes
@@ -1596,53 +1335,17 @@ export class YoyoScreenElement extends HTMLElement {
         this.stage.setPointerCapture(e.pointerId);
         return;
       }
-      if (this.trackpad.count === 0 && (this.pictureTouches.size > 0 || this.onPicture(p))) {
-        this.pictureTouchDown(e.pointerId, p, e.timeStamp);
-        this.stage.setPointerCapture(e.pointerId);
-      }
-      return;
     }
-    // a mouse
-    this.session.gesture();
-    if (!this.onPicture(p)) return;
-    if (!this.controlling) {
-      // a press on the picture takes the screen (its click goes once it's taken: `mouseClick`)
-      this.userInput();
-      if (this.viewOnly) this.showChrome();
-      return;
-    }
-    this.session.touchBegan();
-    if (e.button !== 0) return;
-    this.refocusKeys(true, true);
-    const n = this.pictureNormalized(p);
-    this.mouse = { p: n, cx: e.clientX, cy: e.clientY, dragging: false, mods: this.withSticky(modifiersOf(e)) };
-    this.stage.setPointerCapture(e.pointerId);
+    if (pi.down(e, this.inClip(e))) this.stage.setPointerCapture(e.pointerId);
   }
 
   private pointerMove(e: PointerEvent): void {
-    if (e.pointerType === "mouse" && this.alone) this.showChrome();
     if (this.padPointers.has(e.pointerId)) {
       const samples = (e.getCoalescedEvents?.() ?? []).map((c) => ({ p: this.local(c), t: c.timeStamp / 1000 }));
       this.trackpad.move(e.pointerId, this.local(e), samples, e.timeStamp / 1000);
       return;
     }
-    if (this.pictureTouches.has(e.pointerId)) {
-      this.pictureTouchMove(e.pointerId, this.local(e), e.timeStamp);
-      return;
-    }
-    if (e.pointerType !== "mouse" || !this.controlling) return;
-    const p = this.local(e);
-    if (!this.mouse && !this.onPicture(p)) return;
-    const n = this.pictureNormalized(p);
-    const m = this.mouse;
-    if (m && !m.dragging && Math.hypot(e.clientX - m.cx, e.clientY - m.cy) > 3) {
-      m.dragging = true;
-      this.clicks.flush();
-      this.send({ type: "down", x: m.p.x, y: m.p.y, ...(m.mods.length ? { modifiers: m.mods } : {}) });
-      this.takeModifiers();
-    }
-    this.input.move(n.x, n.y, this.displayId, m?.dragging ? "left" : undefined);
-    this.moveCursor(n);
+    this.pictureInput?.move(e, this.inClip(e));
   }
 
   private pointerUp(e: PointerEvent, cancelled: boolean): void {
@@ -1650,216 +1353,11 @@ export class YoyoScreenElement extends HTMLElement {
       this.trackpad.up(e.pointerId, this.local(e), cancelled, e.timeStamp / 1000);
       return;
     }
-    if (this.pictureTouches.has(e.pointerId)) {
-      this.pictureTouchUp(e.pointerId, this.local(e), e.timeStamp, cancelled);
-      return;
-    }
-    if (e.pointerType !== "mouse") return;
-    this.session?.touchEnded();
-    const m = this.mouse;
-    this.mouse = null;
-    if (m?.dragging && this.controlling) {
-      const n = this.pictureNormalized(this.local(e));
-      this.send({ type: "up", x: n.x, y: n.y });
-      this.suppressClick = true;
-    }
+    this.pictureInput?.up(e, this.inClip(e), cancelled);
   }
 
-  private mouseClick(e: MouseEvent): void {
-    if ((e as PointerEvent).pointerType && (e as PointerEvent).pointerType !== "mouse") return;
-    if (this.lastWasTouch()) return;
-    if (!this.controlling) {
-      // the press that took the screen: its click goes once the take is through
-      if (!this.taking) return;
-      const p = this.local(e);
-      if (!this.onPicture(p)) return;
-      const n = this.pictureNormalized(p);
-      const detail = e.detail;
-      const mods = modifiersOf(e);
-      this.afterTake.push(() => this.mouseClickAt(n, detail, mods));
-      return;
-    }
-    if (this.suppressClick) {
-      this.suppressClick = false;
-      return;
-    }
-    const p = this.local(e);
-    if (!this.onPicture(p)) return;
-    this.mouseClickAt(this.pictureNormalized(p), e.detail, modifiersOf(e));
-  }
-
-  private mouseClickAt(n: Point, detail: number, mods: ReturnType<typeof modifiersOf>): void {
-    this.clicks.click(n.x, n.y, detail, this.takeModifiers(mods), performance.now());
-    this.showClick(n);
-    this.lookAtFocus();
-    if (this.clickTimer) clearTimeout(this.clickTimer);
-    const d = this.clicks.deadline;
-    if (d !== null) this.clickTimer = setTimeout(() => this.clicks.tick(performance.now()), Math.max(0, d - performance.now()) + 5);
-  }
-
-  private lastWasTouch(): boolean {
-    return this.pictureTouches.size > 0 || this.trackpad.count > 0;
-  }
-
-  private contextMenu(e: MouseEvent): void {
-    e.preventDefault();
-    if (this.mode !== "mouse") return;
-    const p = this.local(e);
-    if (!this.onPicture(p)) return;
-    const n = this.pictureNormalized(p);
-    const go = () => {
-      this.clicks.flush();
-      this.send({ type: "rightClick", x: n.x, y: n.y, ...this.modifierField(this.takeModifiers()) });
-      this.moveCursor(n);
-    };
-    // the press that took the screen: its right-click goes once the take is through
-    if (this.controlling) go();
-    else if (this.taking) this.afterTake.push(go);
-  }
-
-  private wheel(e: WheelEvent): void {
-    const p = this.local(e);
-    if (!this.onPicture(p)) return;
-    e.preventDefault();
-    // ctrl + wheel is a trackpad's pinch: the picture zooms here (watching too: zooming isn't input)
-    if (e.ctrlKey && e.deltaMode === 0) {
-      const r = this.layoutBox.picture;
-      const at = { x: p.x - r.x, y: p.y - r.y };
-      const anchor = this.zoom.point(at, r);
-      const z = this.zoom.copy();
-      z.scale = Zoom.clampedScale(z.scale * Math.exp(-e.deltaY / 100), false);
-      if (z.scale < Zoom.SNAP_TO_FIT) this.setZoom(new Zoom(), false);
-      else {
-        z.place(anchor, at, r);
-        this.setZoom(z, false);
-      }
-      return;
-    }
-    // a scroll on the picture is input: watching, it takes the screen (the scroll goes from the next wheel event)
-    if (!this.controlling) {
-      if (this.canTake) this.userInput();
-      return;
-    }
-    const n = this.pictureNormalized(p);
-    const d = wheelDelta(e.deltaX, e.deltaY, e.deltaMode, this.displayPointsPerPx(), this.displaySize().height || 800);
-    this.clicks.flush();
-    this.input.scroll(d.dx, d.dy, n.x, n.y, this.displayId);
-    this.session?.keySent();
-  }
-
-  // ---------------------------------------------------------------- touches on the picture
-
-  private pictureTouchDown(id: number, p: Point, t: number): void {
-    const first = this.pictureTouches.size === 0;
-    this.pictureTouches.set(id, { start: p, pos: p, t });
-    if (first && this.directTouch) this.touches(true, true);
-    if (first && (this.viewOnly || this.alone)) this.showChrome();
-    if (this.pictureTouches.size === 2) {
-      this.touch.cancel();
-      const [a, b] = [...this.pictureTouches.values()];
-      const r = this.layoutBox.picture;
-      const mid = { x: (a!.pos.x + b!.pos.x) / 2 - r.x, y: (a!.pos.y + b!.pos.y) / 2 - r.y };
-      this.pinch = { scale: this.zoom.scale, anchor: this.zoom.point(mid, r), dist: Math.max(1, Math.hypot(a!.pos.x - b!.pos.x, a!.pos.y - b!.pos.y)) };
-      return;
-    }
-    if (first && this.directTouch && this.controlling) this.runTouch(this.touch.down(p.x, p.y, t));
-  }
-
-  private pictureTouchMove(id: number, p: Point, t: number): void {
-    const f = this.pictureTouches.get(id);
-    if (!f) return;
-    f.pos = p;
-    if (this.pinch && this.pictureTouches.size >= 2) {
-      const [a, b] = [...this.pictureTouches.values()];
-      const r = this.layoutBox.picture;
-      const mid = { x: (a!.pos.x + b!.pos.x) / 2 - r.x, y: (a!.pos.y + b!.pos.y) / 2 - r.y };
-      const dist = Math.hypot(a!.pos.x - b!.pos.x, a!.pos.y - b!.pos.y);
-      const z = this.zoom.copy();
-      z.scale = Zoom.clampedScale((this.pinch.scale * dist) / this.pinch.dist, true);
-      z.place(this.pinch.anchor, mid, r);
-      this.setZoom(z, false);
-      return;
-    }
-    if (this.directTouch && this.pictureTouches.size === 1) {
-      if (this.controlling) this.runTouch(this.touch.move(p.x, p.y, t));
-      // watching: a drag on the picture is input (a pinch isn't): it takes the screen
-      else if (this.canTake && Math.hypot(p.x - f.start.x, p.y - f.start.y) >= 10) this.userInput();
-    }
-  }
-
-  private pictureTouchUp(id: number, p: Point, t: number, cancelled: boolean): void {
-    const f = this.pictureTouches.get(id);
-    if (!f) return;
-    this.pictureTouches.delete(id);
-    if (this.pinch) {
-      if (this.pictureTouches.size < 2) {
-        this.pinch = null;
-        const z = this.zoom.copy();
-        z.scale = Zoom.clampedScale(z.scale, false);
-        if (z.scale < Zoom.SNAP_TO_FIT) this.setZoom(new Zoom(), true);
-        else {
-          z.clampCenter();
-          this.setZoom(z, true);
-        }
-        this.followed = this.drawnPointer();
-        // the finger left on the glass does nothing more this touch
-        this.pictureTouches.clear();
-        if (this.directTouch) this.touches(false);
-      }
-      return;
-    }
-    const quick = t - f.t < 350 && Math.hypot(p.x - f.start.x, p.y - f.start.y) < 10 && !cancelled;
-    if (this.directTouch && this.controlling) {
-      if (cancelled) this.touch.cancel();
-      else this.runTouch(this.touch.up(p.x, p.y, t));
-      if (quick) this.showClick(this.pictureNormalized(p));
-    } else if (this.directTouch && quick && this.canTake) {
-      // watching: a tap on the picture is input: it takes the screen (this tap clicks nothing)
-      this.userInput();
-    } else if (quick) {
-      // the picture's own: a double tap fits (or zooms in there); a tap says how
-      const prev = this.pictureTapAt;
-      if (prev && t - prev.t < 350 && Math.hypot(p.x - prev.p.x, p.y - prev.p.y) < 40) {
-        this.pictureTapAt = null;
-        if (this.zoomHintTimer) clearTimeout(this.zoomHintTimer);
-        this.pictureDoubleTapped(p);
-      } else {
-        this.pictureTapAt = { t, p };
-        if (this.zoomHintTimer) clearTimeout(this.zoomHintTimer);
-        this.zoomHintTimer = setTimeout(() => this.pictureTapped(), 360);
-      }
-    }
-    if (this.pictureTouches.size === 0 && this.directTouch) this.touches(false);
-  }
-
-  private runTouch(actions: TouchAction[]): void {
-    for (const a of actions) {
-      if (a.t === "scroll") {
-        this.input.scroll(a.dx, a.dy, a.x, a.y, this.displayId, a.phase, a.vx, a.vy);
-        this.moveCursor({ x: a.x, y: a.y });
-      } else {
-        this.clickAt(a.t, { x: a.x, y: a.y });
-      }
-    }
-    if (this.touchTimer) clearTimeout(this.touchTimer);
-    const d = this.touch.deadline;
-    if (d !== null) this.touchTimer = setTimeout(() => this.runTouch(this.touch.tick(performance.now())), Math.max(0, d - performance.now()) + 5);
-  }
-
-  private pictureDoubleTapped(p: Point): void {
-    const r = this.layoutBox.picture;
-    if (this.zoom.zoomed) this.setZoom(new Zoom(), true);
-    else {
-      const z = new Zoom(Zoom.DOUBLE_TAP_SCALE, this.zoom.point({ x: p.x - r.x, y: p.y - r.y }, r));
-      z.clampCenter();
-      this.setZoom(z, true);
-      this.followed = this.drawnPointer();
-    }
-    this.vibrate(6);
-  }
-
+  /** A tap on the picture that isn't input: in view only the chrome shows; else it says what a tap does here. */
   private pictureTapped(): void {
-    this.zoomHintTimer = null;
     if (this.viewOnly) {
       this.showChrome();
       return;
@@ -1870,7 +1368,7 @@ export class YoyoScreenElement extends HTMLElement {
       this.showZoomHint(this.words.t("tapUsesPad"), "trackpad");
       return;
     }
-    const z = this.zoom.zoomed;
+    const z = this.ss?.picture.zoom.zoomed ?? false;
     this.showZoomHint(this.words.t(z ? "doubleTapToFit" : "pinchToZoom"), z ? "exitFull" : "zoomIn");
   }
 
@@ -1884,104 +1382,6 @@ export class YoyoScreenElement extends HTMLElement {
   private zoomHintHide: ReturnType<typeof setTimeout> | null = null;
   private hideZoomHint(): void {
     this.zoomHint.classList.remove("shown");
-  }
-
-  // ---------------------------------------------------------------- input
-
-  private send(i: Input): void {
-    if (!this.input) return;
-    const withDisplay = i.display === undefined && this.displayId !== undefined && i.type !== "type" && i.type !== "key" ? { ...i, display: this.displayId } : i;
-    this.input.input(withDisplay);
-  }
-
-  private modifierField(m: Modifier[]): { modifiers?: Modifier[] } {
-    return m.length ? { modifiers: m } : {};
-  }
-
-  /** The armed (sticky) modifiers, disarmed, merged with `with`. */
-  private takeModifiers(withMods: Modifier[] = []): Modifier[] {
-    const all = [...new Set([...withMods, ...this.modifiers])];
-    if (this.modifiers.size) {
-      this.modifiers.clear();
-      this.updateModifierKeys();
-    }
-    const order: Modifier[] = ["cmd", "shift", "alt", "ctrl"];
-    return order.filter((m) => all.includes(m));
-  }
-
-  private withSticky(m: Modifier[]): Modifier[] {
-    return [...new Set([...m, ...this.modifiers])];
-  }
-
-  private clickAt(kind: Click | "click" | "doubleClick" | "rightClick", p: Point): void {
-    if (!this.controlling) return;
-    this.send({ type: kind, x: p.x, y: p.y, ...this.modifierField(this.takeModifiers()) });
-    if (kind !== "rightClick") this.lookAtFocus();
-    this.moveCursor(p);
-  }
-
-  private queueScroll(step: ScrollStep, p: Point): void {
-    if (!this.controlling) return;
-    const d = this.displaySize();
-    const v = TwoFingerScroll.capped({ x: step.velocity.x * d.width, y: step.velocity.y * d.height });
-    this.input.scroll(step.delta.x * d.width, step.delta.y * d.height, p.x, p.y, this.displayId, step.phase, v.x, v.y);
-    this.moveCursor(p);
-  }
-
-  /** A live drag's step: `down` / `up` in order with everything else, the held moves merged. */
-  private dragStep(step: DragStep): void {
-    if (step.t === "down") {
-      if (!this.controlling) return;
-      this.dragHeld = { display: this.displayId, p: step.at };
-      this.send({ type: "down", x: step.at.x, y: step.at.y, ...this.modifierField(this.takeModifiers()) });
-    } else if (step.t === "move") {
-      if (!this.dragHeld) return;
-      this.dragHeld.p = step.at;
-      this.input.move(step.at.x, step.at.y, this.dragHeld.display ?? this.displayId, "left");
-    } else {
-      const held = this.dragHeld;
-      if (!held) return;
-      this.dragHeld = null;
-      this.send({ type: "up", x: step.at.x, y: step.at.y, ...(held.display !== undefined ? { display: held.display } : {}) });
-    }
-    this.moveCursor(step.at);
-  }
-
-  /** The page stops mid-drag: `up` goes now, past the queue (best effort). */
-  private liftDrag(): void {
-    const held = this.dragHeld;
-    this.dragHeld = null;
-    if (!held || !this.session) return;
-    const up: Input = { type: "up", x: held.p.x, y: held.p.y, ...(held.display !== undefined ? { display: held.display } : {}) };
-    const link = this.session.linkInput((e) => this.inputFailed(e));
-    try {
-      if (link) link(up);
-      else void this.session.deliver(up).catch(() => {});
-    } catch {
-      /* best effort */
-    }
-  }
-
-  private inputFailed(e: unknown): void {
-    if (this.handleError(e)) return;
-    const device = controlledElsewhere(e);
-    if (device) {
-      const effect = this.viewers.refused(device);
-      if (effect) this.tookOver(effect.tookOver);
-      this.heldByMe = false;
-      this.render();
-      void this.refreshStatus();
-      return;
-    }
-    if ((e as { status?: number }).status === 409) {
-      this.heldByMe = false;
-      if (this.status?.controller === "user") this.status = { ...this.status, controller: "none" };
-      this.render();
-      this.toast(this.words.t("noLongerControl"));
-      void this.refreshStatus();
-      return;
-    }
-    this.toast(errorText(e, this.words));
   }
 
   private handleError(e: unknown): boolean {
@@ -2016,74 +1416,12 @@ export class YoyoScreenElement extends HTMLElement {
     else setTimeout(go, 0);
   }
 
-  private keyDown(e: KeyboardEvent): void {
-    // a key is input: watching, it takes the screen and goes once it's taken
-    if (!this.controlling && !this.canTake) return;
-    const k = keyInput(
-      { key: e.key, code: e.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.isComposing || this.composing, keyCode: e.keyCode },
-      !this.isMac,
-    );
-    if (!k) {
-      // a plain character with a sticky modifier armed is a shortcut (⌘C)
-      if (this.modifiers.size && e.key.length === 1 && !e.isComposing && !this.composing) {
-        e.preventDefault();
-        const ch = e.key;
-        this.userInput(() => this.sendShortcut(ch));
-      }
-      return;
-    }
-    e.preventDefault();
-    this.userInput(() => {
-      this.clicks.flush();
-      this.session?.keySent();
-      this.hideHint();
-      this.send({ ...k, ...this.modifierField(this.takeModifiers(k.modifiers ?? [])) });
-    });
-  }
-
-  private sendShortcut(ch: string): void {
-    const shifted = ch !== ch.toLowerCase() && ch === ch.toUpperCase();
-    const name = ch === " " ? "space" : ch === "\t" ? "tab" : ch.toLowerCase();
-    const m = this.takeModifiers(shifted ? ["shift"] : []);
-    this.session?.keySent();
-    this.send({ type: "key", key: name, ...this.modifierField(m) });
-  }
-
-  private typedInput(e: InputEvent): void {
-    const t = textInput(e.inputType, e.data ?? null, this.composing || e.isComposing);
-    if (t && (this.controlling || this.canTake)) {
-      // typed text is input: watching, it takes the screen and goes once it's taken
-      this.userInput(() => {
-        if (t.type === "type" && this.modifiers.size && [...(t.text ?? "")].length === 1) this.sendShortcut(t.text!);
-        else {
-          this.clicks.flush();
-          this.session?.keySent();
-          this.hideHint();
-          this.send(t.type === "key" ? { ...t, ...this.modifierField(this.takeModifiers()) } : t);
-        }
-      });
-    }
-    if (!this.composing) resetField(this.keys);
-  }
-
-  private compositionEnd(e: CompositionEvent): void {
-    this.composing = false;
-    const text = (e.data ?? "").replaceAll("​", "");
-    if (text && (this.controlling || this.canTake)) {
-      this.userInput(() => {
-        this.session?.keySent();
-        this.send({ type: "type", text });
-      });
-    }
-    resetField(this.keys);
-  }
-
   /** The keyboard button: up (taking the screen when watching: typing is input; the keyboard comes up at once, as the
    *  tap allows, and what is typed meanwhile waits for the take) or away. */
   private toggleKeyboard(): void {
     if (this.isKeyboardUp && !this.keys.hasAttribute("inputmode")) this.keys.blur();
     else if (this.controlling || this.canTake) {
-      this.userInput();
+      this.ss?.requestInput();
       this.showKeyboard();
     }
   }
@@ -2114,40 +1452,6 @@ export class YoyoScreenElement extends HTMLElement {
     const vv = window.visualViewport;
     const bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
     this.keybar.style.top = `${bottom - this.keybar.offsetHeight}px`;
-  }
-
-  /** After a click: whether the focused element takes typing (then the keyboard comes up), looked at a few times. */
-  private lookAtFocus(): void {
-    this.dropFocusLook();
-    if (this._host.autoKeyboard === false || this.focusUnsupported || !this.controlling || this.mode === "mouse" || this.layoutBox.wide || this.isKeyboardUp || !this._backend?.focus) return;
-    const look = { cancelled: false };
-    this.focusLook = look;
-    void (async () => {
-      let waited = 0;
-      for (const at of FOCUS_LOOKS_MS) {
-        await new Promise((r) => setTimeout(r, at - waited));
-        waited = at;
-        if (look.cancelled) return;
-        let f: { editable: boolean } | null = null;
-        try {
-          f = await this.session!.focus();
-        } catch (e) {
-          const st = (e as { status?: number }).status;
-          if (st === 404 || st === 403 || st === 501) this.focusUnsupported = true;
-          return;
-        }
-        if (look.cancelled) return;
-        if (f?.editable) {
-          if (this.controlling && this.activeFlag && this.sheet.hidden && !this.isKeyboardUp) this.showKeyboard();
-          return;
-        }
-      }
-    })();
-  }
-
-  private dropFocusLook(): void {
-    if (this.focusLook) this.focusLook.cancelled = true;
-    this.focusLook = null;
   }
 
   private buildKeyBar(): void {
@@ -2225,25 +1529,19 @@ export class YoyoScreenElement extends HTMLElement {
   }
 
   private toggleModifier(m: Modifier): void {
-    if (this.modifiers.has(m)) this.modifiers.delete(m);
-    else this.modifiers.add(m);
-    this.updateModifierKeys();
+    this.ss?.toggleModifier(m);
   }
 
   private updateModifierKeys(): void {
+    const on = this.ss?.modifiers ?? new Set<Modifier>();
     for (const [m, b] of this.keybarButtons) {
-      b.classList.toggle("on", this.modifiers.has(m));
-      b.setAttribute("aria-pressed", String(this.modifiers.has(m)));
+      b.classList.toggle("on", on.has(m));
+      b.setAttribute("aria-pressed", String(on.has(m)));
     }
   }
 
   private sendKey(name: string): void {
-    if (!this.controlling) {
-      if (this.canTake) this.userInput(() => this.sendKey(name));
-      return;
-    }
-    this.session?.keySent();
-    this.send({ type: "key", key: name, ...this.modifierField(this.takeModifiers()) });
+    this.ss?.key(name);
   }
 
   // ---------------------------------------------------------------- modes, the card, full screen, sound
@@ -2251,11 +1549,11 @@ export class YoyoScreenElement extends HTMLElement {
   private switchMode(): void {
     if (this.mode === "mouse") return;
     this.trackpad.reset();
-    this.touch.cancel();
+    this.pictureInput?.cancel();
     this.mode = this.mode === "trackpad" ? "touch" : "trackpad";
     this.setPref("TouchMode", this.mode);
     this.vibrate(8);
-    this.setZoom(new Zoom(), false);
+    this.ss?.picture.resetZoom();
     this.updateModeButton();
     this.layout();
     this.render();
@@ -2401,7 +1699,7 @@ export class YoyoScreenElement extends HTMLElement {
     if (this.hasAttribute("immersive") !== on) this.toggleAttribute("immersive", on);
     if (!this.built) return;
     this.updateFsButton();
-    if (!this.session) return;
+    if (!this.ss) return;
     if (this.mode === "mouse") {
       this.render();
       this.layout();
@@ -2424,8 +1722,8 @@ export class YoyoScreenElement extends HTMLElement {
       this.hideHint();
       this.hideZoomHint();
     }
-    if (this.session) {
-      this.session.quiet = on;
+    if (this.ss) {
+      this.ss.quiet = on;
       this.viewOnlyChanged();
       this.layout();
     } else this.updateFsButton();
@@ -2454,22 +1752,6 @@ export class YoyoScreenElement extends HTMLElement {
       return;
     }
     if (!inFull && this.fullScreen) this.setFullScreen(false);
-  }
-
-  /** Into view only: the keyboard and any drag go, control goes back. Out: watching (the next real input takes the
-   *  screen again). */
-  private viewOnlyChanged(): void {
-    if (this.viewOnly) {
-      this.dropFocusLook();
-      this.keys.blur();
-      this.trackpad.reset();
-      this.liftDrag();
-      this.releaseControl(false);
-      this.setZoom(new Zoom(), false);
-    }
-    this.updateFsButton();
-    this.render();
-    this.showChrome();
   }
 
   private updateFsButton(): void {
@@ -2507,21 +1789,21 @@ export class YoyoScreenElement extends HTMLElement {
   }
 
   private toggleSound(): void {
-    const s = this.session;
+    const s = this.ss;
     if (!s) return;
     s.setAudioOn(!s.audioOn);
     this.vibrate(6);
   }
 
   private updateSoundButton(): void {
-    const s = this.session;
+    const s = this.ss;
     if (!this.built) return;
     const on = s?.audioOn ?? true;
     this.setIcon(this.buttons.sound, on ? "speaker" : "speakerOff");
     const label = this.words.c(on ? "soundMute" : "soundPlay");
     this.buttons.sound.setAttribute("aria-label", label);
     this.buttons.sound.title = label;
-    this.buttons.sound.hidden = !s?.audioShown || this.viewOnly || !this.canShow;
+    this.buttons.sound.hidden = !s?.hasAudio || this.viewOnly || !this.canShow;
     this.updateSoundBadge();
   }
 
@@ -2529,8 +1811,8 @@ export class YoyoScreenElement extends HTMLElement {
    *  "Heard" follows the sound itself, so it is looked at four times a second while it shows. */
   private updateSoundBadge(): void {
     if (!this.built) return;
-    const s = this.session;
-    const state = this.bareOn ? null : soundBadge(this.viewOnly || this.alone, !!s?.audioShown && this.canShow, s?.audioOn ?? true, s?.audioHeard ?? false);
+    const s = this.ss;
+    const state = this.bareOn ? null : soundBadge(this.viewOnly || this.alone, !!s?.hasAudio && this.canShow, s?.audioOn ?? true, s?.audioHeard ?? false);
     this.snd.hidden = !state;
     const watch = state === "heard" || state === "quiet";
     if (watch && !this.sndTimer) this.sndTimer = setInterval(() => this.updateSoundBadge(), 250);
@@ -2631,13 +1913,13 @@ export class YoyoScreenElement extends HTMLElement {
   /** The More menu: what the dock doesn't show (gestures, display, clipboard, sound, full screen). */
   private openMoreMenu(anchor: HTMLElement): void {
     const w = this.words;
-    const s = this.session;
+    const s = this.ss;
     const items: { label: string; sub?: string | null; icon?: IconName; checked?: boolean; disabled?: boolean; run: () => void }[] = [];
     if (this.canShow && !this.fsButton.hidden) {
       const on = this.mode === "mouse" ? this.desktopFull : this.fullScreen;
       items.push({ label: w.t(on ? "exitFullScreen" : this.mode === "mouse" ? "fullScreenDesktop" : "fullScreen"), icon: on ? "exitFull" : "enterFull", run: () => this.toggleFullScreen() });
     }
-    if (s?.audioShown && this.canShow) {
+    if (s?.hasAudio && this.canShow) {
       items.push({ label: w.c(s.audioOn ? "soundMute" : "soundPlay"), icon: s.audioOn ? "speakerOff" : "speaker", run: () => this.toggleSound() });
     }
     if (this.canShow && (this.status?.displays.length ?? 0) > 1) items.push({ label: w.t("display"), sub: this.currentDisplay ? displayTitle(this.currentDisplay, this.status!.displays.indexOf(this.currentDisplay), w) : null, icon: "display", run: () => this.openDisplayMenu(anchor) });
@@ -2651,7 +1933,7 @@ export class YoyoScreenElement extends HTMLElement {
     const s = this.status;
     if (!s) return;
     const w = this.words;
-    const current = this.displayId ?? mainDisplay(s)?.id;
+    const current = this.currentDisplay?.id;
     this.openMenu(anchor, [
       {
         title: w.t("display"),
@@ -2661,47 +1943,26 @@ export class YoyoScreenElement extends HTMLElement {
   }
 
   private selectDisplay(id: number): void {
-    if (id === this.displayId || !this.session) return;
-    this.displayId = id;
-    this.session.display = id;
-    this.session.displayIsMain = this.currentDisplay?.main ?? true;
-    this.session.displayIsVirtual = this.currentDisplay?.kind === "virtual";
-    this.cursorPart = null;
-    this.setZoom(new Zoom(), false);
-    this.session.restartFrames();
-    this.render();
+    this.ss?.selectDisplay(id);
   }
 
   // ---------------------------------------------------------------- clipboard
 
-  /** The computer has a clipboard (`features.clipboard`, else the Mac only), and the backend can reach it. */
-  private updateClipboardCapability(): void {
-    const b = this._backend;
-    if (!b) return;
-    const features = this.status?.features ?? knownFeatures.get(b.cacheScope);
-    const has = !!b.clipboard && (features?.clipboard ?? this.isMac);
-    if (has && !this.clipboard) {
-      this.clipboard = ClipboardState.of(b);
-      this.unobserveClipboard = this.clipboard.observe((st) => this.clipboardChanged(st));
-      this.clipboard.refresh();
-    } else if (!has && this.clipboard) {
-      this.unobserveClipboard?.();
-      this.unobserveClipboard = null;
-      this.clipboard = null;
-      this.hideHint();
-      this.setClipboardOn(false);
+  /** The session's clipboard changed (it came or went, its state): the buttons, the hints, the dot. */
+  private clipboardChanged(): void {
+    const ss = this.ss;
+    if (!ss) return;
+    if (ss.clipboardOn !== this.clipboardShown) {
+      this.clipboardShown = ss.clipboardOn;
+      this.updateChrome();
+      this.layout();
     }
-  }
-
-  private setClipboardOn(on: boolean): void {
-    if (on === this.clipboardOn) return;
-    this.clipboardOn = on;
-    this.updateChrome();
-    this.layout();
-  }
-
-  private clipboardChanged(st: ClipboardState): void {
-    this.setClipboardOn(clipboardSupported(st.status !== null, st.error));
+    const st = ss.clipboard;
+    if (!st) {
+      this.hideHint();
+      this.updateClipboardDot();
+      return;
+    }
     const summary = st.status?.item ?? null;
     if (st.status) {
       if (this.activeFlag && !this.viewOnly) {
@@ -2734,7 +1995,7 @@ export class YoyoScreenElement extends HTMLElement {
   }
 
   private async showPhoneHintIfNew(): Promise<void> {
-    if (this.phoneHintAsked || !this.clipboardOn || !this.activeFlag || this.viewOnly || this.clipboard?.status?.available === false) return;
+    if (this.phoneHintAsked || !this.clipboardOn || !this.activeFlag || this.viewOnly || this.ss?.clipboard?.status?.available === false) return;
     this.phoneHintAsked = true;
     const { kind, count } = await this.phoneClipboard();
     this.phoneCount = count;
@@ -2748,7 +2009,7 @@ export class YoyoScreenElement extends HTMLElement {
 
   private updateClipboardDot(): void {
     if (!this.buttons) return;
-    const on = this.clipboardOn && this.marks.dot(this.phoneCount, this.phoneKind, this.clipboard?.status?.item ?? null, this.words);
+    const on = this.clipboardOn && this.marks.dot(this.phoneCount, this.phoneKind, this.ss?.clipboard?.status?.item ?? null, this.words);
     for (const b of [this.buttons.clipboard, this.buttons.more]) {
       const dot = b.querySelector(".dot");
       if (on && !dot) b.append(el("span", "dot"));
@@ -2759,7 +2020,8 @@ export class YoyoScreenElement extends HTMLElement {
 
   private showHint(h: ClipboardHint): void {
     const w = this.words;
-    const text = h.t === "phone" ? ClipboardActions.phoneHint(h.kind, w) : this.clipboard?.status?.item ? ClipboardActions.macHint(this.clipboard.status.item, w) : null;
+    const item = this.ss?.clipboard?.status?.item;
+    const text = h.t === "phone" ? ClipboardActions.phoneHint(h.kind, w) : item ? ClipboardActions.macHint(item, w) : null;
     if (!text) return;
     this.hint = h;
     this.showHintText(text, h.t === "phone" ? "paste" : "copyFrom", null);
@@ -2794,7 +2056,7 @@ export class YoyoScreenElement extends HTMLElement {
 
   private openClipboardMenu(anchor: HTMLElement): void {
     const w = this.words;
-    const mac = this.clipboard?.status ?? null;
+    const mac = this.ss?.clipboard?.status ?? null;
     this.marks.sawMenu(this.phoneCount, mac?.item ?? null);
     this.updateClipboardDot();
     this.hideHint();
@@ -2856,26 +2118,18 @@ export class YoyoScreenElement extends HTMLElement {
   }
 
   private async sendToComputer(put: ClipboardPut, paste: boolean): Promise<void> {
-    const b = this._backend;
-    if (!b?.putClipboard) return;
+    const ss = this.ss;
+    if (!ss || !this._backend?.putClipboard) return;
     const w = this.words;
     this.clipboardBusy = true;
     if ("files" in put) this.toast(w.c("sendingFiles", { n: put.files.length }));
     try {
-      const r = await b.putClipboard(put, () => {});
-      this.clipboard?.set(r);
-      if (paste && "text" in put) {
-        if (this.controlling || this.canTake) {
-          // a paste into the computer is input: watching, it takes the screen first
-          this.userInput(() => {
-            this.session?.keySent();
-            this.send(this.isMac ? PASTE_KEY.mac : this.status?.platform === "linux" ? PASTE_KEY.linux : PASTE_KEY.windows);
-            this.toast(w.c("pasted"));
-          });
-        } else this.toast(w.c("copiedTakeControl"));
-      } else {
+      // a paste into the computer is input: watching, the session takes the screen first
+      const r = await ss.putClipboard(put, paste, () => this.toast(w.c("pasted")));
+      if (r.t === "copied") this.toast(w.c("copiedTakeControl"));
+      else if (r.t === "sent") {
         this.vibrate([10, 40, 10]);
-        this.toast(ClipboardActions.sentMessage(put, r.saved, w));
+        this.toast(ClipboardActions.sentMessage(put, r.response.saved, w));
       }
     } catch (e) {
       if (!this.handleError(e)) this.toast(errorText(e, w));
@@ -2886,16 +2140,15 @@ export class YoyoScreenElement extends HTMLElement {
 
   /** Copy from Mac: the computer's text / image onto this browser's clipboard; files open the Clipboard sheet. */
   private async copyFromMac(): Promise<void> {
-    const state = this.clipboard;
+    const ss = this.ss;
     const b = this._backend;
-    if (this.clipboardBusy || !state || !b) return;
+    if (this.clipboardBusy || !ss?.clipboard || !b) return;
     const w = this.words;
     this.clipboardBusy = true;
     // the write needs the click's user activation: the image's bytes may come later (a promise in the ClipboardItem)
     try {
-      const status = await state.load(true);
+      const { status, move } = await ss.copyFromComputer();
       if (status.item) this.marks.mac = status.item.changeCount;
-      const move = ClipboardActions.copyMove(status);
       switch (move.t) {
         case "text":
           await navigator.clipboard.writeText(move.text);
@@ -2956,7 +2209,7 @@ export class YoyoScreenElement extends HTMLElement {
     }
     if (this.statsTimer) return;
     this.statsTimer = setInterval(() => {
-      if (this.session) this.stats.textContent = this.session.statsText();
+      if (this.ss) this.stats.textContent = this.ss.statsText();
     }, 1000);
   }
 
@@ -2980,16 +2233,6 @@ export class YoyoScreenElement extends HTMLElement {
 
 // ---------------------------------------------------------------- helpers
 
-/** What a computer last said it is (per `cacheScope`): an answer that doesn't say keeps it. */
-const knownPlatform = new Map<string, string>();
-const knownFeatures = new Map<string, NonNullable<ScreenStatus["features"]>>();
-
-function noteCapabilities(s: ScreenStatus, scope: string): ScreenStatus {
-  if (s.platform) knownPlatform.set(scope, s.platform);
-  if (s.features) knownFeatures.set(scope, s.features);
-  return { ...s, platform: knownPlatform.get(scope) ?? null, features: knownFeatures.get(scope) ?? null };
-}
-
 /** A display's name: what the computer calls it, else its kind; else the main display or a number. */
 export function displayTitle(d: Display, index: number, w: Words): string {
   if (d.name) return d.name;
@@ -3005,26 +2248,4 @@ export function displaySubtitle(d: Display, w: Words): string {
   if (d.scale > 1 && Number.isFinite(d.scale) && d.scale === Math.round(d.scale) && d.scale < 100) s += ` @${d.scale}x`;
   if (d.main) s += ` · ${w.t("main")}`;
   return s;
-}
-
-/** This browser's clipboard: an image as a file (when files can go), else its text. Throws when the browser refuses. */
-async function readBrowserClipboard(files: boolean): Promise<{ text?: string | null; files?: File[] }> {
-  const c = navigator.clipboard;
-  if (files && c?.read) {
-    try {
-      const items = await c.read();
-      for (const item of items) {
-        const type = item.types.find((t) => t.startsWith("image/"));
-        if (type) {
-          const blob = await item.getType(type);
-          return { files: [new File([blob], `image.${type.split("/")[1] ?? "png"}`, { type })] };
-        }
-      }
-      const text = items.find((i) => i.types.includes("text/plain"));
-      if (text) return { text: await (await text.getType("text/plain")).text() };
-    } catch {
-      /* fall back to the text */
-    }
-  }
-  return { text: await c.readText() };
 }

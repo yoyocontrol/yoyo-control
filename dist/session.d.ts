@@ -122,6 +122,9 @@ export declare class ScreenSession {
     /** The speaker shows (the computer has sound, this browser can play it). */
     get audioShown(): boolean;
     get audioPlaying(): AudioState;
+    /** How loud the computer's sound plays on this device, 0…1 (remembered: `<audioKey>Volume`). */
+    get audioVolume(): number;
+    setAudioVolume(volume: number): void;
     /** Sound (not silence) came in the last moment: the computer is making a sound now. */
     get audioHeard(): boolean;
     /** The speaker button (a user gesture: the AudioContext may start). */
@@ -182,3 +185,5 @@ export declare function startsByItself(gesture: boolean, unlocked: boolean, page
  * or the dock is there with its own). Pure.
  */
 export declare function soundBadge(dockAway: boolean, available: boolean, on: boolean, heard: boolean): "heard" | "quiet" | "muted" | null;
+/** The volume a preference holds (`"0.4"`), 0…1; nothing kept, or nonsense: full. Pure. */
+export declare function storedVolume(pref: string | null): number;

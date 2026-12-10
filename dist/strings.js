@@ -37,6 +37,7 @@ export const STRINGS = {
     soundHeard: { en: "Sound", zh: "有声音" },
     soundQuiet: { en: "Quiet", zh: "没声音" },
     soundMuted: { en: "Muted", zh: "已静音" },
+    soundVolume: { en: "Volume", zh: "音量" },
     pinchToZoom: { en: "Pinch to zoom", zh: "双指捏合可放大" },
     doubleTapToFit: { en: "Double-tap to fit", zh: "轻点两下还原" },
     tapToType: { en: "Tap to type", zh: "轻点即可输入" },

@@ -25,6 +25,7 @@ export declare class YoyoScreenElement extends HTMLElement {
     private vpill;
     private cpill;
     private snd;
+    private vol;
     private sndTimer;
     private hintPill;
     private zoomHint;

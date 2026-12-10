@@ -196,9 +196,12 @@ video, canvas.video { display: block; width: 100%; height: 100%; }
   max-width: calc(100% - 32px); transition: opacity 0.4s; pointer-events: none; }
 .badges.faded { opacity: 0; }
 .badges.faded .vpill, .badges.faded .snd { pointer-events: none; }
-.snd { pointer-events: auto; display: inline-flex; align-items: center; gap: 5px; font: inherit; font-size: 13px; color: var(--yoyo-text);
-  border: 0; border-radius: 999px; padding: 7px 12px 7px 10px; white-space: nowrap; cursor: pointer; }
+.snd { pointer-events: auto; display: inline-flex; align-items: center; gap: 2px; font-size: 13px; color: var(--yoyo-text);
+  border-radius: 999px; padding: 0 4px; white-space: nowrap; }
+.snd .tog { display: inline-flex; align-items: center; gap: 5px; font: inherit; color: inherit; background: none; border: 0;
+  border-radius: 999px; padding: 7px 8px 7px 6px; cursor: pointer; }
 .snd svg { width: 15px; height: 15px; flex: none; }
+.snd .vol { width: 84px; height: 18px; margin: 0 8px 0 0; accent-color: var(--yoyo-text); cursor: pointer; touch-action: none; }
 .snd.heard svg { color: var(--yoyo-success); }
 .snd.quiet, .snd.muted { color: var(--yoyo-text-secondary); }
 .badge, .vpill { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; border-radius: 999px; padding: 7px 12px; white-space: nowrap; max-width: 100%; }

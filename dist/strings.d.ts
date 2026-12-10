@@ -107,6 +107,18 @@ export declare const STRINGS: {
         readonly en: "Play sound";
         readonly zh: "播放声音";
     };
+    readonly soundHeard: {
+        readonly en: "Sound";
+        readonly zh: "有声音";
+    };
+    readonly soundQuiet: {
+        readonly en: "Quiet";
+        readonly zh: "没声音";
+    };
+    readonly soundMuted: {
+        readonly en: "Muted";
+        readonly zh: "已静音";
+    };
     readonly pinchToZoom: {
         readonly en: "Pinch to zoom";
         readonly zh: "双指捏合可放大";

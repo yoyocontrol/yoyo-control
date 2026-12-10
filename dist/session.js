@@ -419,6 +419,10 @@ export class ScreenSession {
     get audioPlaying() {
         return this.audioState;
     }
+    /** Sound (not silence) came in the last moment: the computer is making a sound now. */
+    get audioHeard() {
+        return this.audioState === "playing" && this.audio.heard();
+    }
     /** The speaker button (a user gesture: the AudioContext may start). */
     setAudioOn(on) {
         this.audioOnPref = on;
@@ -610,4 +614,17 @@ export function pageHadGesture() {
  */
 export function startsByItself(gesture, unlocked, pageHadGesture) {
     return gesture || unlocked || pageHadGesture;
+}
+/**
+ * What the speaker beside the pill says where the dock is away (the picture alone: full screen, `immersive`):
+ * `heard` the computer is making a sound now, `quiet` the sound is on and nothing is to be heard (silence, or still
+ * starting), `muted` the user turned it off; null: no speaker (the computer has no sound, the browser can't play it,
+ * or the dock is there with its own). Pure.
+ */
+export function soundBadge(dockAway, available, on, heard) {
+    if (!dockAway || !available)
+        return null;
+    if (!on)
+        return "muted";
+    return heard ? "heard" : "quiet";
 }

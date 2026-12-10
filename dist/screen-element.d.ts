@@ -24,6 +24,8 @@ export declare class YoyoScreenElement extends HTMLElement {
     private badge;
     private vpill;
     private cpill;
+    private snd;
+    private sndTimer;
     private hintPill;
     private zoomHint;
     private stats;
@@ -316,6 +318,9 @@ export declare class YoyoScreenElement extends HTMLElement {
     private showChrome;
     private toggleSound;
     private updateSoundButton;
+    /** The speaker beside the pill while the dock is away (`soundBadge`): heard now / quiet / muted; a tap is its switch.
+     *  "Heard" follows the sound itself, so it is looked at twice a second while it shows. */
+    private updateSoundBadge;
     private openMenu;
     private openSheet;
     private closeOverlays;

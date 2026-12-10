@@ -122,6 +122,8 @@ export declare class ScreenSession {
     /** The speaker shows (the computer has sound, this browser can play it). */
     get audioShown(): boolean;
     get audioPlaying(): AudioState;
+    /** Sound (not silence) came in the last moment: the computer is making a sound now. */
+    get audioHeard(): boolean;
     /** The speaker button (a user gesture: the AudioContext may start). */
     setAudioOn(on: boolean): void;
     /** A user gesture on the page: a sound that is on but couldn't start without one starts now (one started by itself
@@ -173,3 +175,10 @@ export declare function pageHadGesture(): boolean;
  * A start the browser still holds goes at the next gesture (`ScreenAudio.unlock`). Pure.
  */
 export declare function startsByItself(gesture: boolean, unlocked: boolean, pageHadGesture: boolean): boolean;
+/**
+ * What the speaker beside the pill says where the dock is away (the picture alone: full screen, `immersive`):
+ * `heard` the computer is making a sound now, `quiet` the sound is on and nothing is to be heard (silence, or still
+ * starting), `muted` the user turned it off; null: no speaker (the computer has no sound, the browser can't play it,
+ * or the dock is there with its own). Pure.
+ */
+export declare function soundBadge(dockAway: boolean, available: boolean, on: boolean, heard: boolean): "heard" | "quiet" | "muted" | null;

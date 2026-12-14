@@ -38,7 +38,10 @@ export function rpcRequest(
   timeoutMs: number,
   streams?: Set<SessionStream>,
   credit?: CreditPool | null,
+  signal?: AbortSignal | null,
 ): Promise<RpcResponse> {
+  // (cancelled before it was asked: nothing is sent)
+  if (signal?.aborted) return Promise.reject(new LinkError("closed", "cancelled"));
   const ch = pc.createDataChannel("rpc", { ordered: true });
   ch.binaryType = "arraybuffer";
   const response = new RpcResponse(ch, streams, credit ? new ChannelCredit(ch, credit) : null);
@@ -49,10 +52,15 @@ export function rpcRequest(
       clearTimeout(timer);
       timer = setTimeout(() => fail(new LinkError("timeout", `${what} ${req.method} ${req.path} in ${timeoutMs} ms`)), timeoutMs);
     };
+    // `signal` until the head is in: the channel is closed (the server sees the reset and stops what it was doing for
+    // this request), whether the request was still going up or its answer had not begun. After the head the response
+    // is the caller's to cancel.
+    const onAbort = () => fail(new LinkError("closed", "cancelled"));
     const fail = (e: LinkError) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       response.cancel();
       reject(e);
     };
@@ -60,9 +68,11 @@ export function rpcRequest(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       if (err) reject(err);
       else resolve(response);
     };
+    signal?.addEventListener("abort", onAbort, { once: true });
     arm("no channel for");
     const upload = async () => {
       try {

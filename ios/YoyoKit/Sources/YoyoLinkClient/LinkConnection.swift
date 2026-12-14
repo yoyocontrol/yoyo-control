@@ -449,6 +449,7 @@ public final class YoyoLinkConnection: YoyoScreenLink, @unchecked Sendable {
         let status = o["status"] as? Int ?? 400
         let message = o["message"] as? String
         if status == 401 { return YoyoError.unauthorized }
+        if let elsewhere = ScreenInputElsewhere(object: o) { return elsewhere }
         if o["code"] as? String == ScreenControlledElsewhere.code,
            let device = (o["controllerDevice"] as? [String: Any] ?? o["holder"] as? [String: Any]).flatMap(device) {
             return ScreenControlledElsewhere(controllerDevice: device, message: message)

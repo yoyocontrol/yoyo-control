@@ -2,7 +2,7 @@
 
 手机和电脑之间一条加密的 UDP 连接，专为远程控制做：画面、声音、指针走不可靠的数据报（丢了就不等），输入、控制消息、
 接口请求走可靠的流。底层是 iroh（QUIC + 多路径 + 打洞 + 中继也是一条 QUIC 路径，Ed25519 原始公钥的 TLS 1.3），上面的
-会话协议、数据报通道、拥塞控制、统计是 uu 自己的。一份 Rust 代码，Swift（UniFFI）和 Node（napi-rs）各包一层。浏览器拨不了 QUIC：
+会话协议、数据报通道、拥塞控制、统计是 uu 自己的。一份 Rust 代码，Swift 和 Kotlin（UniFFI）、Node（napi-rs）各包一层。浏览器拨不了 QUIC：
 同一个会话协议和媒体层还跑在第二种传输 WebRTC（`rtc`，下面「WebRTC」）上，服务端的会话从同一个监听出来。
 
 Link 是远程访问唯一的门（`REMOTE.md`）：手机 App 走 QUIC，浏览器走 WebRTC，配对也在它上做；直连不上时经 uu 的中继 relay1（`RELAY.md`）。本机 socket 照旧是 HTTP（`LOCAL-API.md`）。
@@ -11,12 +11,14 @@ Link 是远程访问唯一的门（`REMOTE.md`）：手机 App 走 QUIC，浏览
 link/                     Rust workspace（Cargo.lock 提交；rust-toolchain.toml 固定 1.96）
   core/   uu-link           端点、身份绑定、会话（控制、RPC、数据报通道）、MediaCc、守卫、路径、统计
   media/  uu-link-media     画面 / 声音 / 输入的无 I/O 状态机（FEC、NACK、组帧、码率），会话里的通道 1–5
-  ffi/    uu-link-ffi       UniFFI → Swift（静态库）
+  ffi/    uu-link-ffi       UniFFI → Swift（静态库）、Kotlin（Android 的 .so）
   node/   uu-link-node      napi-rs → Node（.node）
   wasm/   uu-link-wasm      wasm-bindgen → 浏览器（客户端媒体层 ClientMedia）
   tools/  uu-link-netem     UDP 损伤代理；uu-link-probe：serve / dial（QUIC）、serve-rtc / dial-rtc（WebRTC）实测
   vendor/sctp-proto        str0m 的 SCTP（crates.io 0.10.8）加 uu 的补丁（「WebRTC」）
 scripts/link-apple.sh     YoyoLinkFFI.xcframework + Swift 绑定
+scripts/link-android.sh   Android 的 libuu_link_ffi.so + Kotlin 绑定
+android/link              Android 库（AAR，Kotlin 包 com.yoyocontrol.link）
 ios/YoyoKit/Sources/YoyoLink   Swift 包装（根 Package.swift 的 YoyoLink）
 packages/link             @yoyocontrol/link（TypeScript 包装 + 预编译的 .node）
 packages/link-web         @yoyocontrol/link-web（浏览器：WebRTC 上的会话 + .wasm 的媒体层）
@@ -116,7 +118,8 @@ packages/link-web         @yoyocontrol/link-web（浏览器：WebRTC 上的会�
   `audio.closed {id, reason}`。
 - `report`：`{"t":"report","id":<视频流 id>,"report":{…}}`，`report` 是现在 ack 的 `report` 对象（铺在消息里也收）。
 - `control`：`granted` = 持有者是不是这个会话的设备，`holder` = `{id, name}` 或 `null`；`rid` 原样带回（数字或字符串）。
-- `input.rejected.code`：`no-control`（没拿控制权）、`controlled-elsewhere`（别人拿着）、`bad-event`（400）、`no-permission`
+- `input.rejected.code`：`no-control`（没拿控制权）、`controlled-elsewhere`（别人拿着）、`input-elsewhere`（别处有人正在用这台电脑，
+  控制权还在，见 `REMOTE.md`「别处有人在用」；带 `elsewhere: {at, source, app?}`）、`bad-event`（400）、`no-permission`
   （403，没有辅助功能权限）、`unauthorized`（设备已被移除）、`rate-limited`（429）；`status` 是 `POST /input` 会回的状态码，
   `message` 是它的 `error`；`controlled-elsewhere` 时带 `controllerDevice: {id, name}`（同 `/input` 409 的正文）。
 
@@ -130,7 +133,7 @@ QUIC 应用关闭代码：0 正常、1 unauthorized、2 rate-limited、3 busy、
 - `report` 在画面流着时最多每 2 s 一次，放在 `report` 字段里。
 - `control.take` 没拿到、`holder` 是别的设备 → 当成 `controlled-elsewhere`；没拿到又没有别的持有者 → 409。
 - `input.rejected` → 同 `POST /input` 失败时的错误：带 `controllerDevice` 的 `controlled-elsewhere` 显示「谁在控制」，其余按
-  `status`（409 结束控制，401 = 设备被移除）；离散输入 2 s 没确认（`InputFailed`）按网络失败处理。
+  `status`（409 结束控制，但 `input-elsewhere` 不结束：只说一句「别处有人在用」，一段时间说一次；401 = 设备被移除）；离散输入 2 s 没确认（`InputFailed`）按网络失败处理。
 - 已配对手机的 `hello.credential` 是 `Bearer <设备令牌>`（还没配对的浏览器用 `Pair <配对码>`，见「配对」）；`hello.features` 现在是 `["screen","audio","cursor","input"]`（只是说明）。
 
 ### 配对
@@ -881,6 +884,29 @@ TEST_RUNNER_YOYO_LINK_SMOKE=$TMPDIR/serve.json TEST_RUNNER_YOYO_LINK_SMOKE_SECON
 回调在 Rust 的线程上同步调用；要花时间的回答走回答对象（`AuthReply`、`RpcResponder`），闭包版替你开 `Task`。异步调用都在
 Rust 的运行时上跑，里面的 panic 变成 `LinkError.Internal`（发布版 `panic = abort`）。
 
+### Kotlin / Android（`com.yoyocontrol.link`）
+
+`android/link` 是一个 Android 库（AAR）：生成的 Kotlin（`src/main/kotlin/com/yoyocontrol/link/uu_link_ffi.kt`，别手改，
+`scripts/link-android.sh` 生成并提交）+ 每个 ABI 一份 `libuu_link_ffi.so`（arm64-v8a、x86_64、armeabi-v7a，构建产物不提交）+ 手写的
+`YoyoLink.kt`。API 和 Swift 是同一个形状、Kotlin 的写法：`bindEndpoint(config)`（`suspend`）、`LinkEndpoint`、`LinkListener`、
+`LinkSession`、`RpcResponse`、`RpcResponder`、`DuplexResponse` / `LinkDuplex`、`AuthReply`，回调接口 `Authenticator`、`RpcHandler`、
+`AddrObserver`、`LogSink`、`RtcSignaler`，函数 `generateLinkKey()`、`linkPublicKey(secretKey)`、`loadOrCreateLinkKey(path)`、
+`identityFingerprint(identityKey)`、`signBinding(…)`、`verifyBinding(…)`、`setLogSink(sink)`、`defaultGuardSettings()`、`linkVersion()`；
+异步的调用都是 `suspend fun`，数字是无符号类型（`UShort`、`UInt`、`ULong`），字节是 `ByteArray`。和 Swift 不同的两处（Kotlin 里
+重名，`link/ffi/uniffi.toml` 的 `[bindings.kotlin.rename]`）：错误 `LinkException`（`.Denied(code, detail)` 等）的字段叫 `detail`
+（`message` 是 Throwable 自己的）；端点的关闭叫 `shutdown()`（`close()` 是 AutoCloseable 的：只放掉句柄）。没有 `LinkSupport.swift`
+那样的包装（Flow、闭包版的 `listen`）：要的时候照它加在 `android/link` 里。
+
+- **先 `YoyoLink.init(context)`**（`Application.onCreate` 里，一次）：iroh 的 DNS（系统的 DNS 服务器）和网卡信息经 JNI 问 Android，
+  要 App 的 `Context`（`ndk-context`；`link/ffi/src/android.rs`）。不调的话第一个端点就让进程 abort（`android context was not initialized`）。
+- 权限：库的 manifest 带 `INTERNET`（合并进 App）。Android 11 起 App 读不了 netlink 的网卡列表、`/sys/class/net`（日志里有
+  `avc: denied { nlmsg_readpriv }`、`{ search } … sysfs_net`），iroh 照样能用：不是错。
+- **回调别阻塞**：`Authenticator`、`RpcHandler` 等在 Rust 的线程上同步调用（JNA 临时挂到 JVM 上），要立刻返回；回答经回答对象，
+  在自己的协程里做（`scope.launch { responder.respond(…) }`）。在回调里 `runBlocking` 调异步的 `respond` 会让进程 abort
+  （`attempting to detach while still running code`：JNA 在内层回调结束时把线程从 JVM 摘掉）。
+- 依赖：JNA（`net.java.dev.jna:jna@aar`，带它自己每个 ABI 的 `libjnidispatch.so`）、kotlinx-coroutines；`minSdk` 26。
+  `consumer-rules.pro` 给使用方的 R8 留住 JNA 和绑定（反射找的类、回调）。
+
 ### Node（`@yoyocontrol/link`）
 
 `bindEndpoint({ role, secretKey, port?, relays?, portmapper?, guard?, rtcPort?, rtcStunServers?, rtcExternalOnly?, bindIps? })` → `Endpoint`
@@ -913,6 +939,23 @@ Rust 的运行时上跑，里面的 panic 变成 `LinkError.Internal`（发布�
   `scripts/link-apple.sh check` 核对提交的绑定和代码一致；`scripts/link-apple.sh release <x.y.z>` 构建、核对、打 zip 并给出
   校验和（上传为 release 的附件，再把 URL 和校验和写进 `linkRelease`）。
 - 链接需要的系统库（根 `Package.swift` 已写）：Network、SystemConfiguration、Security、CoreFoundation、iconv、objc。
+- Kotlin / Android：`scripts/link-android.sh build`（沙盒外；要 NDK：`ANDROID_NDK_HOME` / `ANDROID_NDK_ROOT`，或 `$ANDROID_HOME/ndk/`
+  下最新的那个）按 API 26 用 NDK 的 clang 编三个 ABI 的 `.so`（`cargo rustc --crate-type cdylib`：`link/ffi/Cargo.toml` 不列 cdylib，
+  Apple 的构建不变；release profile，但留着符号表给 UniFFI 读绑定的元数据，拷进 `link/target/android/jniLibs/<abi>/` 时再
+  `llvm-strip`；按 16 KB 的页链接），用 `uniffi-bindgen`（`link/ffi` 的 bin，`bindgen` feature）从 arm64 的 `.so` 生成 Kotlin，
+  写进 `android/link`（提交）。`scripts/link-android.sh check` 核对提交的 Kotlin 和代码一致。然后 `cd android && ./gradlew :link:assembleRelease`
+  （JDK 17）→ `android/link/build/outputs/aar/link-release.aar`；没先编 `.so` 时 Gradle 直接报错。
+  2026-12-07 在 M 系列 Mac 上（NDK 27.2）：第一次 `build` 约 8 分钟（三个 ABI 各约 2.5–3 分钟的 fat LTO + 生成器），`.so`：arm64-v8a
+  12.5 MB、x86_64 15.3 MB、armeabi-v7a 8.6 MB（剥过符号），AAR 18.7 MB（压缩后，三个 ABI 都在里面；App 按 ABI 分包后只装一个）。
+  依赖只有 Android 的 `libc` / `libm` / `libdl`，不要 `libc++_shared.so`。
+  设备上的测试：`android/link/src/androidTest`（`ANDROID_SERIAL=<设备> ./gradlew :link:connectedDebugAndroidTest`）：库加载、钥匙、
+  身份绑定的签名和核对、同一进程里服务端 + 客户端两个端点经回环开会话（拒绝错的凭证、`welcome`、控制消息、RPC、数据报、关闭）；
+  加 `-Pandroid.testInstrumentationRunnerArguments.linkProbe=<id>@<ip:port>` 再和另一台机器上的 `uu-link-probe serve` 开一个会话
+  （RPC `/echo`、控制 ping → pong、数据报通道 14 回显；模拟器里本机是 `10.0.2.2`）。2026-12-07 在 Android 15（API 35，arm64 模拟器）
+  上五个都过了，probe 在这台 Mac 上（`serve --bind 127.0.0.1`，经模拟器的 NAT，RTT 10–100 ms）；同一天在一部真机上（Android 11，arm64，
+  家里的 Wi-Fi，probe `serve --bind <Mac 的局域网地址>`）五个也都过了，probe 记的是 `session opened Phone lan`。没验证的：x86_64 和
+  armeabi-v7a 的 `.so`（编了没在设备上跑过）、中继和打洞、换网络（App 要自己在网络变化时调 `networkChanged`）、App 开着 R8 时的规则、
+  WebRTC、媒体。
 - Node：`npm -w packages/link run native` 编本机的 `.node`（`release-node` profile：`panic = unwind`）放进
   `packages/link/native/uu-link.<platform>-<arch>[-gnu].node`；加载顺序 `$YOYO_LINK_NATIVE` → `native/` → JS 旁边（`dist/` 的拷贝，Linux 的 `vendor/link`）→ 仓库里的
   `link/target/{release-node,debug}`。`npm -w packages/link test`。

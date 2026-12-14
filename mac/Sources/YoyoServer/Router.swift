@@ -419,6 +419,8 @@ enum Router {
         }
         // a paired phone needs control; the unix socket's input waits while a phone holds it (RemoteControl.swift)
         try RemoteControl.shared.admitInput(from: req.remote)
+        // a phone's input waits while someone else uses this Mac (InputElsewhere.swift, ElsewhereYield)
+        if req.remote != nil, let refusal = InputElsewhereWatch.current?.yieldRefusal(event.type) { throw refusal }
         // A pointer move older than one already applied (the phone pipelines moves; they may overtake each other): not
         // applied, whatever path it would take (PointerMoveGate, Input.swift).
         if event.type == "move", let seq = event.seq {

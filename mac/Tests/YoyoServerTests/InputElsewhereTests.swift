@@ -37,6 +37,32 @@ final class InputElsewhereTests: XCTestCase {
         XCTAssertEqual(Set(plain.keys), ["at", "source", "pid"], "a plain process: no app fields")
     }
 
+    func testAPhonesInputYieldsWhileSomeoneElseIsOnIt() {
+        let hw = InputSighting(at: 10_000, origin: .hardware)
+        XCTAssertNil(ElsewhereYield.blocking("click", latest: nil, now: 10_000), "nobody else: through")
+        XCTAssertEqual(ElsewhereYield.blocking("click", latest: hw, now: 10_500), hw)
+        XCTAssertEqual(ElsewhereYield.blocking("move", latest: hw, now: 11_999), hw, "still within the quiet time")
+        XCTAssertNil(ElsewhereYield.blocking("move", latest: hw, now: 12_000), "quiet long enough: through again")
+        XCTAssertNil(ElsewhereYield.blocking("up", latest: hw, now: 10_100), "a release always goes through")
+        XCTAssertEqual(ElsewhereYield.blocking("key", latest: hw, now: 9_000), hw, "the clock went back a little")
+        XCTAssertNil(ElsewhereYield.blocking("key", latest: hw, now: 5_000), "far back: not stuck")
+    }
+
+    func testTheRefusalSaysWhoWithoutThePid() {
+        let e = ElsewhereYield.error(InputSighting(at: 7, origin: .process(321)), app: (name: "Screen Sharing", bundleId: "com.apple.ScreenSharing"))
+        XCTAssertEqual(e.status, 409)
+        XCTAssertEqual(e.extra["code"] as? String, "input-elsewhere")
+        XCTAssertEqual(e.message, "someone else is using this computer (Screen Sharing)")
+        let where_ = e.extra["elsewhere"] as? [String: Any]
+        XCTAssertEqual(where_?["source"] as? String, "process")
+        XCTAssertEqual(where_?["app"] as? String, "Screen Sharing")
+        XCTAssertNil(where_?["pid"])
+        XCTAssertNil(where_?["bundleId"])
+        let hw = ElsewhereYield.error(InputSighting(at: 7, origin: .hardware), app: nil)
+        XCTAssertEqual(hw.message, "someone else is using this computer (at the computer)")
+        XCTAssertEqual((hw.extra["elsewhere"] as? [String: Any])?["source"] as? String, "hardware")
+    }
+
     func testTheMaskHasTheWatchedTypes() {
         let mask = InputElsewhereWatch.mask
         for type: CGEventType in [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseUp, .otherMouseDragged, .mouseMoved, .scrollWheel] {

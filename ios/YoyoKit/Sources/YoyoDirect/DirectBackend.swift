@@ -93,6 +93,7 @@ struct DirectBackend: YoyoBackend {
         guard (200..<300).contains(code) else {
             if code == 401 { throw YoyoError.unauthorized }
             if code == 409, let refusal = ScreenControlledElsewhere(json: data) { throw refusal }
+            if code == 409, let elsewhere = ScreenInputElsewhere(json: data) { throw elsewhere }
             let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
             throw YoyoError.http(code, message)
         }

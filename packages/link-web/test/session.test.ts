@@ -81,6 +81,57 @@ test("control messages both ways; frames after welcome in the same message are k
   await session.close();
 });
 
+test("fetch: `signal` cancels at any moment — before the answer began the server is told at once, and no stream starts unheard", async () => {
+  const server = new ScriptedServer();
+  const { session } = await dial(server);
+  const isAbort = (e: unknown) => e instanceof DOMException && e.name === "AbortError";
+
+  // a server that takes its time before the head (a screen that is still waking): the request is given up meanwhile
+  const asked: { path: string; ch: { readyState: string; addEventListener(t: string, f: () => void): void; send(d: Uint8Array): void; close(): void }; reset: boolean }[] = [];
+  server.rpc = (h, _b, ch) => {
+    const entry = { path: String((h as { p?: unknown }).p), ch: ch as never, reset: false };
+    (ch as unknown as EventTarget).addEventListener("close", () => (entry.reset = true));
+    asked.push(entry);
+  };
+  const a = new AbortController();
+  const video = session.fetch("/stream", { method: "POST", body: "{}", signal: a.signal });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(asked.length, 1, "the request reached the server");
+  a.abort();
+  await assert.rejects(video, isAbort);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(asked[0]!.reset, true, "its channel is closed: the server knows nobody waits");
+
+  // cancelled before it was asked: nothing goes out
+  await assert.rejects(session.fetch("/status", { signal: AbortSignal.abort() }), isAbort);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(asked.length, 1);
+
+  // cancelled after the head, as before: the body ends, the channel is closed
+  server.rpc = (h, _b, ch) => {
+    const entry = { path: String((h as { p?: unknown }).p), ch: ch as never, reset: false };
+    (ch as unknown as EventTarget).addEventListener("close", () => (entry.reset = true));
+    asked.push(entry);
+    ch.send(encodeFrame({ s: 200, h: {} }));
+    ch.send(new Uint8Array([1, 2, 3]));
+  };
+  const b = new AbortController();
+  const res = await session.fetch("/stream", { method: "POST", body: "{}", signal: b.signal });
+  assert.equal(res.status, 200);
+  b.abort();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(asked[1]!.reset, true);
+
+  // `request` takes the signal too (until the head)
+  server.rpc = () => {};
+  const c = new AbortController();
+  const pending = session.request({ method: "GET", path: "/slow" }, undefined, c.signal);
+  await new Promise((r) => setTimeout(r, 20));
+  c.abort();
+  await assert.rejects(pending, (e: unknown) => e instanceof LinkError && e.kind === "closed");
+  await session.close();
+});
+
 test("RPC: head, body, FIN; the answer streams", async () => {
   const server = new ScriptedServer();
   const { session } = await dial(server);

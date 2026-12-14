@@ -1010,6 +1010,54 @@
         }
       }
     },
+    "Someone else is using the computer. Try again in a moment." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Someone else is using the computer. Try again in a moment."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "别处有人正在操作这台电脑，稍后再试。"
+          }
+        }
+      }
+    },
+    "Someone is using the computer itself. Try again in a moment." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Someone is using the computer itself. Try again in a moment."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有人正在电脑前操作，稍后再试。"
+          }
+        }
+      }
+    },
+    "Someone is using the computer through %@. Try again in a moment." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Someone is using the computer through %@. Try again in a moment."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有人正通过 %@ 操作这台电脑，稍后再试。"
+          }
+        }
+      }
+    },
     "Space" : {
       "localizations" : {
         "en" : {

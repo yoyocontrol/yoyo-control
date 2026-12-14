@@ -45,7 +45,8 @@ App 和网页可以**同时登着几个账号**（自己的、测试用的、帮
 - 设备锁开着时，锁钥匙也是每个账号各一把，在各自的链里。
 
 （第一个使用方的 App 和网页这样做；`account-web` 0.4.0 有登录的列表、`prompt=login` 和按账号忘掉；`YoyoAccount` 有
-`AccountSessionStore`（登录的列表、设备钥匙）、`AccountSignInRequest` 的 `prompt`；列电脑和对账仍在使用方那边。）
+`AccountSessionStore`（登录的列表、设备钥匙）、`AccountSignInRequest` 的 `prompt`；Android 的 `android/account`（2026-12-07）有同样的几样，
+另加 `AccountSessionStore.withSession`（401 只忘掉那一条）；列电脑和对账仍在使用方那边。）
 
 ## 组成
 
@@ -55,6 +56,7 @@ App 和网页可以**同时登着几个账号**（自己的、测试用的、帮
 | `@yoyocontrol/account`（`packages/account`） | 电脑（Node：Linux、Windows 服务端，及任何 Node 写的服务）；借出服务的那一端 | 电脑这一半（`AccountMember`）：加入 / 退出、钉主人、验入场券和背书、跟撤销名单、取服务；服务验服务票（`ServiceKeys`） |
 | `YoyoServer` 里的 `AccountMembership` | 电脑（Mac） | 同上，Swift，同一份成员文件，含加入码（`startJoin` / `confirmJoin` / `cancelJoin`）；还没有：服务 |
 | YoyoKit 的 `YoyoAccount` | iPhone / iPad | `AccountClient`（会话由 kit 存）：通过 Apple 登录、邮箱、电脑清单、入场券、加入钥匙、订阅、设备、退出、删除、同意扫码登录和加入码；给自己存登录的 App：`AccountServerClient` + `AccountSignInRequest`（经运营者的登录系统：授权码 + PKCE）+ `AccountSessionStore`（几个账号、设备钥匙）（`AccountServerAPI.swift`）。还没有：锁钥匙和批准 |
+| `android/account`（Gradle 模块 `:account`，包 `com.yoyocontrol.account`） | Android（API 26 起）及任何 JVM | `AccountServerAPI.swift` 的 Kotlin 版，给自己存登录的 App：`AccountServerClient`（OkHttp、挂起函数）+ `AccountSignInRequest`（登录窗口是 App 自己的 Custom Tab）+ `AccountSessionStore`（几个账号、设备钥匙：Ed25519 用 Bouncy Castle，各个 API 级别同一份）+ `AccountJoinCode`。纯 Kotlin/JVM，没有 Android 的类；`:account-device` 在设备上跑同一套测试。还没有：通过 Apple 登录、邮箱（`AccountClient` 那一半）、锁钥匙和批准 |
 | `@yoyocontrol/account-web`（`packages/account-web`） | 浏览器 | 网页的登录（会话绑在不可导出的设备钥匙上，每个请求签名；含扫码登录）、清单、入场券、同意别的端的码 |
 
 电脑这一半给服务端的只是一个判断：「这个 hello 带的入场券（和背书）放不放行，放行的是账号里的哪部设备」，以及撤销名单变了时「哪些令牌作废」。
@@ -175,5 +177,8 @@ App 和网页可以**同时登着几个账号**（自己的、测试用的、帮
    命名空间做成参数、去掉产品的文案、清单多给电脑的 `info`、`me()`；账号服务器能把 Apple 当网页的 OIDC 提供方（客户端密钥现签）；
    Yoyo Control 的网页用它登录（`webapp/`）、`@yoyocontrol/direct-web` 的 `admit` 凭入场券进电脑。0.4.0 加了几个账号同时登。第一个使用方的网页换用了它，iPhone App 换用了
    `YoyoAccount` 的 `AccountServerAPI.swift`（kit 0.7.9，以那个 App 的账号客户端为底子），那边不再有自己的账号代码。）
+6. **Android**：`android/account`（2026-12-07）：`AccountServerAPI.swift` 的 Kotlin 版（同样的类型、报文、宽松解码、几个账号、`prompt=login`、
+   回跳核对 `state`），JVM 上的单元测试、对着 `yoyo-account-dev` 走完整条路（登录、加入码加一台电脑、入场券、再登录、退出）的测试，
+   都在 Android 11 上跑过（模拟器，和一部真机）。还没有：Android 上产品自己的 Apple / 邮箱登录（`AccountClient` 那一半），设备锁（第 4 步）；还没发布。
 
 每一步做完在这里改状态；发布 npm 包按 `scripts/git-dist.sh`，Swift 按 `kit-vX.Y.Z`。

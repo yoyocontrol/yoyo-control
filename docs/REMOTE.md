@@ -88,6 +88,21 @@ Mac 菜单里「已配对的设备」可以逐个移除：令牌立刻失效，*
   `/input` 回 409 `controlled-elsewhere`（见 `LOCAL-API.md`「兼容承诺」）。
 - Mac 端能看见：有手机连着时菜单栏图标变成 iPhone，菜单写「X 正在控制这台 Mac」并提供「收回控制权」。
 
+### 别处有人在用
+
+两个人不该同时动一个指针，但服务不认识「别处」是谁：有人坐在电脑前、另一个远程控制 App、某个自动化程序，在它看来都只是
+「不是我发的输入」（`LOCAL-API.md`「别处来的输入」）。所以规则只看这个：
+
+- 最近 **2 s** 内有别处来的输入时，手机的输入（Link 会话的、配对设备的）不执行，回 409 `input-elsewhere`
+  （`{ error, code: "input-elsewhere", elsewhere: { at, source, app? } }`；Link 上是 `input.rejected`，同样带 `elsewhere`；不带 pid）。
+  控制权不动，安静满 2 s 后手机的输入照常。日志一段一行 `input-elsewhere: a phone's input waits (…)`。
+- 正在操作的一方继续：它的输入对它自己的服务不是「别处」，对另一边才是。所以先动的人用着，后来的人等对方停手。
+- 按键抬起（`up`）总是执行，不会留下按着的键。
+- 本机 socket 的使用方不受这条约束（照旧由它自己看 `input-elsewhere` 决定）；没有辅助功能权限、或宿主关了
+  `watchInputElsewhere` 时没有这条。只有 Mac 版有（Linux / Windows 服务端还不报别处来的输入）。
+- 客户端（iOS kit、`@yoyocontrol/screen-ui`）收到它不放开控制，提示一句「有人正通过 X 操作这台电脑 / 有人正在电脑前操作，稍后再试」，
+  一段时间（4 s 没再遇到）只说一次。
+
 ## 外网直连
 
 不经中继，在 5G 下也直连 Mac：服务请家里的路由器把 Link 的 UDP 端口（和 WebRTC 的）转过来，把「公网地址:端口」放进 Link 的绑定（`direct`）。

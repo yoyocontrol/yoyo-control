@@ -868,6 +868,17 @@ public final class YoyoScreenSession {
     /// The last finger lifted: back to smooth playback after a moment.
     public func endInteraction() { inner.touchEnded() }
 
+    /// When input last waited for someone else (`ScreenInputElsewhere`): its notice comes again only after a quiet spell.
+    private var lastElsewhereNotice: ContinuousClock.Instant?
+    static let elsewhereNoticeEvery: Duration = .seconds(4)
+
+    /// What to say when input waits for someone else on the computer.
+    static func elsewhereText(_ e: ScreenInputElsewhere) -> String {
+        if e.atComputer { return L("Someone is using the computer itself. Try again in a moment.") }
+        if let app = e.app { return L("Someone is using the computer through \(app). Try again in a moment.") }
+        return L("Someone else is using the computer. Try again in a moment.")
+    }
+
     private func inputFailed(_ error: Error) {
         if YoyoHost.current.handleError(error) { return }
         // another phone took control: watching now
@@ -878,6 +889,15 @@ public final class YoyoScreenSession {
             changed(.control)
             controlEffect(effect, held: held)
             Task { await refreshStatus() }
+            return
+        }
+        // someone else is using the computer: this input waited (dropped); control stays, one notice per stretch
+        if let elsewhere = error as? ScreenInputElsewhere {
+            let now = ContinuousClock.now
+            if lastElsewhereNotice.map({ now - $0 >= Self.elsewhereNoticeEvery }) ?? true {
+                notice(.message(Self.elsewhereText(elsewhere)))
+            }
+            lastElsewhereNotice = now
             return
         }
         if case YoyoError.http(409, _) = error {

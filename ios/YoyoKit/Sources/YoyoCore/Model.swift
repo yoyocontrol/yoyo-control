@@ -112,6 +112,44 @@ extension ScreenControlledElsewhere: Error, LocalizedError {
     public var errorDescription: String? { message }
 }
 
+/// `POST /input` (or a link's `input.rejected`) refused with 409 `input-elsewhere`: someone else is using the computer
+/// right now — a person at it, another remote-control app, some automation — and a phone's input waits until it has been
+/// quiet a moment (docs/REMOTE.md「别处有人在用」). Control stays with this phone; that input was dropped.
+public struct ScreenInputElsewhere: Sendable, Equatable {
+    public static let code = "input-elsewhere"
+
+    /// The app the other input came from, when the computer named one.
+    public var app: String?
+    /// The input came from the computer's own keyboard / mouse / trackpad (`source: "hardware"`).
+    public var atComputer: Bool
+    /// The server's `error` text (English, for logs).
+    public var message: String?
+
+    public init(app: String? = nil, atComputer: Bool = false, message: String? = nil) {
+        self.app = app
+        self.atComputer = atComputer
+        self.message = message
+    }
+
+    /// From a refusal's body (`{ error, code: "input-elsewhere", elsewhere: { source, app? } }`); nil for anything else.
+    public init?(object o: [String: Any]) {
+        guard o["code"] as? String == Self.code else { return nil }
+        let elsewhere = o["elsewhere"] as? [String: Any]
+        let app = (elsewhere?["app"] as? String).flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+        self.init(app: app, atComputer: elsewhere?["source"] as? String == "hardware",
+                  message: o["error"] as? String ?? o["message"] as? String)
+    }
+
+    public init?(json data: Data) {
+        guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        self.init(object: o)
+    }
+}
+
+extension ScreenInputElsewhere: Error, LocalizedError {
+    public var errorDescription: String? { message }
+}
+
 /// What kind of display it is (`ScreenDisplay.kind`). Unknown values decode as nil.
 public enum ScreenDisplayKind: String, Sendable, Equatable, Hashable {
     /// The Mac's own panel.

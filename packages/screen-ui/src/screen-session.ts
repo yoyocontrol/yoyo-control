@@ -16,7 +16,7 @@ import type { ClipboardPut, ClipboardPutResponse, ClipboardStatus, ScreenBackend
 import { TwoFingerScroll, type DragStep, type Point, type ScrollStep } from "./gestures.js";
 import { ScreenPicture } from "./picture.js";
 import { ScreenMedia } from "./session.js";
-import { ControlModel, controlAnswer, controlledElsewhere } from "./viewer.js";
+import { ControlModel, controlAnswer, controlledElsewhere, inputElsewhere } from "./viewer.js";
 import { WakeKeeper } from "./wake.js";
 
 /**
@@ -90,6 +90,8 @@ export type ScreenNotice =
   | { t: "tookOver"; name: string | null }
   /** The screen is no longer this device's (an input was refused). */
   | { t: "noLongerControl" }
+  /** Someone else is using the computer (at it, or through `app`): input waits; control stays. Once per stretch. */
+  | { t: "elsewhere"; app: string | null; atComputer: boolean }
   /** An input without control was dropped: point at the take button. */
   | { t: "nudge" }
   /** The computer's pairing window opened (it never shows in a remote picture). */
@@ -944,8 +946,18 @@ export class YoyoScreenSession {
     this.send(this.isMac ? PASTE_KEY.mac : this._status?.platform === "linux" ? PASTE_KEY.linux : PASTE_KEY.windows);
   }
 
+  /** When input last waited for someone else (ms, `performance.now()`): its notice comes again after a quiet spell. */
+  private lastElsewhere = -Infinity;
+
   private inputFailed(e: unknown): void {
     if (this.handleError(e)) return;
+    const elsewhere = inputElsewhere(e);
+    if (elsewhere) {
+      const now = performance.now();
+      if (now - this.lastElsewhere >= 4000) this.notice({ t: "elsewhere", ...elsewhere });
+      this.lastElsewhere = now;
+      return;
+    }
     const device = controlledElsewhere(e);
     if (device) {
       const effect = this.viewers.refused(device);

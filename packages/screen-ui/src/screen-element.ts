@@ -703,6 +703,9 @@ export class YoyoScreenElement extends HTMLElement {
       case "noLongerControl":
         this.toast(w.t("noLongerControl"));
         break;
+      case "elsewhere":
+        this.toast(n.atComputer ? w.t("elsewhereAtComputer") : n.app ? w.t("elsewhereThrough", { app: n.app }) : w.t("elsewhere"));
+        break;
       case "nudge":
         this.nudgePill();
         break;

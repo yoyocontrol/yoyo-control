@@ -1,5 +1,6 @@
-//! uu Link for Swift (UniFFI, proc-macro style). The generated bindings live in
-//! `ios/YoyoKit/Sources/YoyoLink/Generated/` and the idiomatic wrapper beside them (target `YoyoLink`).
+//! uu Link for Swift and Kotlin (UniFFI, proc-macro style). The generated Swift lives in
+//! `ios/YoyoKit/Sources/YoyoLink/Generated/` and the idiomatic wrapper beside it (target `YoyoLink`); the Kotlin in
+//! `android/link` (scripts/link-android.sh), which also calls `android.rs` once for the app's `Context`.
 //!
 //! Every async call runs on the core's one tokio runtime (`uu_link::runtime`) and is awaited through its join
 //! handle, so a panic inside becomes an `Internal` error instead of unwinding into Swift. Callbacks into Swift
@@ -22,6 +23,9 @@ use uu_link as core;
 use uu_link::media;
 
 uniffi::setup_scaffolding!("uu_link_ffi");
+
+#[cfg(target_os = "android")]
+mod android;
 
 // MARK: errors
 

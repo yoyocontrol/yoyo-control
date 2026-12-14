@@ -284,10 +284,13 @@ export class LinkSession {
 
   // MARK: RPC
 
-  /** One request (docs/LINK.md「RPC 流」); resolves with the answer once its head came. */
-  request(request: RpcRequest, body?: Uint8Array): Promise<RpcResponse> {
+  /**
+   * One request (docs/LINK.md「RPC 流」); resolves with the answer once its head came. `signal` cancels it until then
+   * (rejects `closed`, the server is told); once the head is in, `RpcResponse.cancel()` does.
+   */
+  request(request: RpcRequest, body?: Uint8Array, signal?: AbortSignal | null): Promise<RpcResponse> {
     if (this.closeInfo) return Promise.reject(new LinkError("closed", this.closeInfo.description));
-    return rpcRequest(this.pc, request, body, RPC_TIMEOUT_MS, this.streams, this.creditPool);
+    return rpcRequest(this.pc, request, body, RPC_TIMEOUT_MS, this.streams, this.creditPool, signal);
   }
 
   /**
@@ -304,14 +307,32 @@ export class LinkSession {
   /**
    * `fetch` over RPC: `path` (with its query) and a `RequestInit` (method, headers, a string / bytes / Blob body;
    * `signal` cancels) → a `Response` streaming the answer's body. For code written against HTTP (a `ScreenTransport`).
+   * `signal` works as the browser's fetch has it, at any moment: fired before the answer began, the call rejects with
+   * an `AbortError` and the server is told at once; after, the body ends and the server stops sending. (It used to be
+   * heard only once the head was in: a request given up before that went on, and a stream that then began — a
+   * screen's video — ran with nobody to read it or to end it.)
    */
   async fetch(path: string, init: RequestInit = {}): Promise<Response> {
+    const signal = init.signal ?? null;
+    const aborted = () => new DOMException("The operation was aborted.", "AbortError");
+    if (signal?.aborted) throw aborted();
     const headers: Record<string, string> = {};
     new Headers(init.headers).forEach((v, k) => (headers[k] = v));
     let body: Uint8Array | undefined;
     if (init.body !== undefined && init.body !== null) body = new Uint8Array(await new Response(init.body).arrayBuffer());
-    const res = await this.request({ method: init.method ?? "GET", path, headers }, body);
-    init.signal?.addEventListener("abort", () => res.cancel(), { once: true });
+    let res: RpcResponse;
+    try {
+      res = await this.request({ method: init.method ?? "GET", path, headers }, body, signal);
+    } catch (e) {
+      if (signal?.aborted) throw aborted();
+      throw e;
+    }
+    // (fired in the moment the head was handed over)
+    if (signal?.aborted) {
+      res.cancel();
+      throw aborted();
+    }
+    signal?.addEventListener("abort", () => res.cancel(), { once: true });
     return res.toResponse();
   }
 

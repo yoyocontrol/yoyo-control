@@ -6,3 +6,26 @@ ffi_module_name = "YoyoLinkFFI"
 ffi_module_filename = "YoyoLinkFFI"
 omit_argument_labels = false
 generate_module_map = false
+
+# Kotlin (Android): the generated file is part of the library in android/link (scripts/link-android.sh); it loads
+# libuu_link_ffi.so through JNA.
+[bindings.kotlin]
+package_name = "com.yoyocontrol.link"
+cdylib_name = "uu_link_ffi"
+
+# Kotlin names that would clash: Throwable's own `message` (every LinkError variant's field), AutoCloseable's
+# `close()` (the endpoint's; `close()` there frees the handle, `shutdown()` closes the endpoint).
+[bindings.kotlin.rename]
+"LinkEndpoint.close" = "shutdown"
+"LinkError.InvalidArgument.message" = "detail"
+"LinkError.Bind.message" = "detail"
+"LinkError.Connect.message" = "detail"
+"LinkError.Timeout.message" = "detail"
+"LinkError.Denied.message" = "detail"
+"LinkError.Protocol.message" = "detail"
+"LinkError.Closed.message" = "detail"
+"LinkError.Binding.message" = "detail"
+"LinkError.Datagram.message" = "detail"
+"LinkError.Io.message" = "detail"
+"LinkError.Media.message" = "detail"
+"LinkError.Internal.message" = "detail"

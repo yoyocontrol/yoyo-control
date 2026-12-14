@@ -13,7 +13,8 @@ import os
 // else is `hardware` (no posting process: the HID system, physical devices and virtual-HID drivers alike) or
 // `process` (another process posted it). Reported as `{"type":"input-elsewhere",…}` on `/events` (the first at once,
 // then at most one per second while it goes on) and as `/status`'s `inputElsewhere` (the latest);
-// `/status.features.inputElsewhere` says whether the tap is in. What to do about it is the client's call.
+// `/status.features.inputElsewhere` says whether the tap is in. What the unix socket's clients do about it is their
+// call; a phone's input yields by itself (`ElsewhereYield` below).
 
 /// Where an input event came from, when not from this process.
 enum InputOrigin: Equatable {
@@ -65,6 +66,35 @@ struct InputElsewhereCore: Equatable {
     }
 }
 
+/// A phone's input yields to someone else using this Mac (docs/REMOTE.md「别处有人在用」): while input from elsewhere
+/// was seen in the last `quiet` ms — a person at the keyboard, another remote-control app, any automation — a link
+/// session's or a paired device's input is refused (409 `input-elsewhere`), so two people never move the same pointer;
+/// once it has been quiet that long, the phone's input goes through again. Whoever is already operating keeps going
+/// (their input is not "elsewhere" to their own service). A button release (`up`) always goes through: no button is
+/// left held. Nobody is named or known: only that the input was not this service's. Pure.
+enum ElsewhereYield {
+    static let quiet: Int64 = 2000
+    static let code = "input-elsewhere"
+
+    /// The sighting `type` yields to at `now`, or nil when it may go through.
+    static func blocking(_ type: String, latest: InputSighting?, now: Int64) -> InputSighting? {
+        guard type != "up", let s = latest else { return nil }
+        // a sighting "from the future" (the clock went back) counts as just now, for at most `quiet` more
+        let age = now - s.at
+        return age < quiet && age > -quiet ? s : nil
+    }
+
+    /// The refusal: `{ error, code: "input-elsewhere", elsewhere: { at, source, app? } }` (no pid: it is the
+    /// computer's own business).
+    static func error(_ s: InputSighting, app: (name: String?, bundleId: String?)?) -> HTTPError {
+        var elsewhere = s.json(app: app)
+        elsewhere["pid"] = nil
+        elsewhere["bundleId"] = nil
+        let who = app?.name.map { " (\($0))" } ?? (s.origin == .hardware ? " (at the computer)" : "")
+        return HTTPError(409, "someone else is using this computer\(who)", extra: ["code": code, "elsewhere": elsewhere])
+    }
+}
+
 /// The live watch: the tap (installed while Accessibility is granted, retried until it is), the latest sighting, the
 /// `/events` lines. One per service.
 final class InputElsewhereWatch: @unchecked Sendable {
@@ -105,6 +135,27 @@ final class InputElsewhereWatch: @unchecked Sendable {
     var statusJSON: Any {
         guard let s = core.withLock({ $0.latest }) else { return NSNull() }
         return s.json(app: Self.app(of: s.origin))
+    }
+
+    /// The refusal of a phone's `type` input while someone else is using this Mac (`ElsewhereYield`), or nil.
+    func yieldRefusal(_ type: String) -> HTTPError? {
+        guard let s = ElsewhereYield.blocking(type, latest: core.withLock({ $0.latest }), now: Self.nowMs()) else { return nil }
+        let first = yieldLog.withLock { last -> Bool in
+            defer { last = s.at }
+            return last.map { s.at - $0 >= ElsewhereYield.quiet } ?? true
+        }
+        let app = Self.app(of: s.origin)
+        if first { log("input-elsewhere: a phone's input waits (\(app?.name ?? (s.origin == .hardware ? "hardware" : "a process")))") }
+        return ElsewhereYield.error(s, app: app)
+    }
+
+    /// The sighting last yielded to (one log line per stretch).
+    private let yieldLog = OSAllocatedUnfairLock<Int64?>(initialState: nil)
+
+    static func nowMs() -> Int64 {
+        var now = timespec()
+        clock_gettime(CLOCK_REALTIME, &now)
+        return Int64(now.tv_sec) * 1000 + Int64(now.tv_nsec) / 1_000_000
     }
 
     func start() {
@@ -188,9 +239,7 @@ final class InputElsewhereWatch: @unchecked Sendable {
             return
         }
         guard let origin = InputOrigin.of(sourcePid: event.getIntegerValueField(.eventSourceUnixProcessID), me: me) else { return }
-        var now = timespec()
-        clock_gettime(CLOCK_REALTIME, &now)
-        let sighting = InputSighting(at: Int64(now.tv_sec) * 1000 + Int64(now.tv_nsec) / 1_000_000, origin: origin)
+        let sighting = InputSighting(at: Self.nowMs(), origin: origin)
         guard core.withLock({ $0.note(sighting) }) else { return }
         queue.async { [weak self] in self?.report(sighting) }
     }

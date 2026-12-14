@@ -3,6 +3,7 @@ import Testing
 @testable import YoyoClipboard
 @testable import YoyoCore
 @testable import YoyoDirect
+@testable import YoyoLinkClient
 @testable import YoyoScreen
 
 /// Several phones on one account's screen (PROTOCOL.md「屏幕」`POST /screen/control`, v2 additive): the holder's device in
@@ -80,6 +81,20 @@ struct ScreenControlDeviceTests {
                       "not json", ""] {
             #expect(ScreenControlledElsewhere(json: Data(other.utf8)) == nil, "\(other)")
         }
+    }
+
+    @Test func inputElsewhereBody() {
+        let body = #"{"error":"someone else is using this computer (Screen Sharing)","code":"input-elsewhere","elsewhere":{"at":7,"source":"process","app":"Screen Sharing"}}"#
+        #expect(ScreenInputElsewhere(json: Data(body.utf8)) == ScreenInputElsewhere(app: "Screen Sharing", atComputer: false, message: "someone else is using this computer (Screen Sharing)"))
+        let hw = ScreenInputElsewhere(json: Data(#"{"error":"x","code":"input-elsewhere","elsewhere":{"source":"hardware"}}"#.utf8))
+        #expect(hw?.atComputer == true && hw?.app == nil)
+        #expect(ScreenInputElsewhere(json: Data(#"{"code":"input-elsewhere","elsewhere":"?"}"#.utf8)) == ScreenInputElsewhere())
+        #expect(ScreenInputElsewhere(json: Data(#"{"code":"controlled-elsewhere"}"#.utf8)) == nil)
+        #expect(ScreenInputElsewhere(json: Data("not json".utf8)) == nil)
+        // a link's input.rejected maps to the same error
+        let e = YoyoLinkConnection.rejection(["t": "input.rejected", "seq": 3, "status": 409, "code": "input-elsewhere",
+                                              "message": "m", "elsewhere": ["source": "hardware"]])
+        #expect((e as? ScreenInputElsewhere) == ScreenInputElsewhere(atComputer: true, message: "m"))
     }
 
     // MARK: This phone

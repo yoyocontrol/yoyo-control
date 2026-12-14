@@ -14,6 +14,7 @@
 +link/
 +linux/
 +windows/
++android/
 +ios/README.md
 +ios/YoyoKit/
 +ios/Scripts/
@@ -27,6 +28,7 @@
 +scripts/git-dist.sh
 +scripts/npm-publish.sh
 +scripts/link-apple.sh
++scripts/link-android.sh
 +scripts/link-node.sh
 +scripts/link-trace.py
 +scripts/public/

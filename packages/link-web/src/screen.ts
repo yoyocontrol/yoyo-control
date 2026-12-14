@@ -36,7 +36,7 @@ function device(v: unknown): { id: string; name?: string } | null {
   return typeof o.name === "string" ? { id: o.id, name: o.name } : { id: o.id };
 }
 
-/** `input.rejected {seq, status, code, message, controllerDevice?}` as the error `POST /input` would have answered. */
+/** `input.rejected {seq, status, code, message, controllerDevice?, elsewhere?}` as the error `POST /input` would have answered. */
 export function inputRejection(o: Record<string, unknown>): LinkRequestError {
   const status = num(o.status) ?? 400;
   const message = str(o.message) ?? `HTTP ${status}`;
@@ -44,6 +44,8 @@ export function inputRejection(o: Record<string, unknown>): LinkRequestError {
   if (typeof o.code === "string") body.code = o.code;
   const holder = device(o.controllerDevice ?? o.holder);
   if (holder) body.controllerDevice = holder;
+  // `input-elsewhere`: who else is using the computer ({ source, app? }), as `/input`'s 409 body has it
+  if (o.elsewhere && typeof o.elsewhere === "object" && !Array.isArray(o.elsewhere)) body.elsewhere = o.elsewhere;
   return new LinkRequestError(status, message, body);
 }
 

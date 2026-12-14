@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ControlModel, controlAnswer, controlledElsewhere, controlPill } from "../src/viewer.js";
+import { ControlModel, controlAnswer, controlledElsewhere, controlPill, inputElsewhere } from "../src/viewer.js";
 import { Words } from "../src/strings.js";
 
 test("another device taking over from this one is said once; a stale poll is ignored", () => {
@@ -18,6 +18,16 @@ test("another device taking over from this one is said once; a stale poll is ign
   assert.equal(ControlModel.displayName(" ", w), "Another device");
   assert.deepEqual(controlledElsewhere({ body: { code: "controlled-elsewhere", controllerDevice: { id: "x", name: "Mia" } } }), { id: "x", name: "Mia" });
   assert.equal(controlledElsewhere({ body: { code: "other" } }), null);
+});
+
+test("someone else using the computer: input waits, said with who when the computer names it", () => {
+  assert.deepEqual(inputElsewhere({ body: { code: "input-elsewhere", elsewhere: { source: "process", app: "Screen Sharing" } } }), { app: "Screen Sharing", atComputer: false });
+  assert.deepEqual(inputElsewhere({ body: { code: "input-elsewhere", elsewhere: { source: "hardware" } } }), { app: null, atComputer: true });
+  assert.deepEqual(inputElsewhere({ body: { code: "input-elsewhere" } }), { app: null, atComputer: false });
+  assert.equal(inputElsewhere({ body: { code: "controlled-elsewhere" } }), null);
+  assert.equal(inputElsewhere(new Error("x")), null);
+  const w = new Words({ language: "zh-Hans" });
+  assert.equal(w.t("elsewhereThrough", { app: "Screen Sharing" }), "有人正通过 Screen Sharing 操作这台电脑，稍后再试。");
 });
 
 test("the page opens watching: only a real input takes the screen, over the agent too; another device's only with Take Over", () => {

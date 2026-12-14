@@ -307,6 +307,11 @@ final class LinkPeer: @unchecked Sendable {
             }
             who = d
         }
+        // someone else is using this Mac: a phone's input waits (InputElsewhere.swift, ElsewhereYield)
+        if let refusal = InputElsewhereWatch.current?.yieldRefusal(Self.inputType(event.json)) {
+            reject(event.seq, refusal.status, ElsewhereYield.code, refusal.message, extra: ["elsewhere": refusal.extra["elsewhere"] as Any])
+            return
+        }
         // authority mode: the host decided; to the routes it is the local socket's input (no phone identity)
         let req = Router.linkRequest(method: "POST", path: "/input", headers: ["content-type": "application/json"],
                                      body: event.json, remote: who)
@@ -319,7 +324,8 @@ final class LinkPeer: @unchecked Sendable {
         guard answer.status == 200 else {
             let message = answer.body["error"] as? String ?? "refused"
             let code = answer.body["code"] as? String ?? Self.rejectCode(answer.status)
-            reject(event.seq, answer.status, code, message, controller: answer.body["controllerDevice"])
+            reject(event.seq, answer.status, code, message, controller: answer.body["controllerDevice"],
+                   extra: answer.body["elsewhere"].map { ["elsewhere": $0] } ?? [:])
             return
         }
         authority?.activity(device)
@@ -338,10 +344,17 @@ final class LinkPeer: @unchecked Sendable {
 
     /// `input.rejected {seq, status, code, message, controllerDevice?}` (`controllerDevice`: who controls, with
     /// `controlled-elsewhere`, as `/input`'s 409 body).
-    private func reject(_ seq: UInt32, _ status: Int, _ code: String, _ message: String, controller: Any? = nil) {
+    private func reject(_ seq: UInt32, _ status: Int, _ code: String, _ message: String, controller: Any? = nil,
+                        extra: [String: Any] = [:]) {
         var m: [String: Any] = ["t": "input.rejected", "seq": Int(seq), "status": status, "code": code, "message": message]
         if let controller, !(controller is NSNull) { m["controllerDevice"] = controller }
+        for (k, v) in extra where m[k] == nil { m[k] = v }
         send(m)
+    }
+
+    /// An `/input` body's `type` ("" when it has none: the routes answer that one 400).
+    static func inputType(_ json: Data) -> String {
+        ((try? JSONSerialization.jsonObject(with: json)) as? [String: Any])?["type"] as? String ?? ""
     }
 
     // MARK: RPC

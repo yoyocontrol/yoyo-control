@@ -133,7 +133,8 @@ Ctrl+Cmd+Q（要辅助功能权限）。显示器保持亮着。等锁上（≤ 
 - `/status` 的 `inputElsewhere`：最近一次（`{ at, source, pid?, app?, bundleId? }`），没有过为 `null`。
 - `/status.features.inputElsewhere`：此刻在看（`true`）；没有辅助功能权限时 `false`（每 3 s 重试，授权后自己开始）。
 
-Yoyo Control 自己不因此做任何事（`/automation` 照旧），怎么用由使用方决定。典型用法：自动化程序替用户操作时，看到最近几秒有
+对本机使用方，Yoyo Control 不因此做任何事（`/automation` 照旧），怎么用由使用方决定；手机的输入则会自己让开
+（`REMOTE.md`「别处有人在用」：最近 2 s 有别处来的输入时回 409 `input-elsewhere`）。典型用法：自动化程序替用户操作时，看到最近几秒有
 `input-elsewhere` 就先停手（有人在用这台 Mac），安静几秒后再继续，或者去问用户。用 `YoyoServer` 库搭自己服务的 App 可以用
 `ServiceHost.Options.watchInputElsewhere = false` 关掉它。
 

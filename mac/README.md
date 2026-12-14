@@ -382,8 +382,11 @@ Reported as `/events` lines `{"type":"input-elsewhere","at":<ms since 1970>,"sou
 (the first at once, then at most one per second while it goes on) and as `/status`'s `inputElsewhere` (the latest, or
 `null`); `/status.features.inputElsewhere` is true while the tap is in (false without Accessibility; it is retried every
 3 s, so a later grant starts it). The callback only reads a field and the clock (the event passes unchanged; the tap is
-re-enabled when the system times it out). The service itself does nothing about it: a client decides (e.g. holds its
-automation while a person is at the keyboard, ../docs/LOCAL-API.md). `ServiceHost.Options.watchInputElsewhere = false`
+re-enabled when the system times it out). For the unix socket's clients the service does nothing about it: a client
+decides (e.g. holds its automation while a person is at the keyboard, ../docs/LOCAL-API.md). A phone's input yields by
+itself (`ElsewhereYield`, ../docs/REMOTE.md「别处有人在用」): with input from elsewhere in the last 2 s, a link session's
+or paired device's input is a 409 `input-elsewhere` (`elsewhere: { at, source, app? }`), control stays; `up` always
+goes through. `ServiceHost.Options.watchInputElsewhere = false`
 leaves the tap out.
 
 ### Scrolling

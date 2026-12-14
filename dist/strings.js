@@ -61,6 +61,9 @@ export const STRINGS = {
     agentTouchToTakeOver: { en: "The agent is using the screen. Touch to take over.", zh: "Agent 正在使用屏幕。触摸即可接管。" },
     touchToControl: { en: "Touch to take control.", zh: "触摸即可开始控制。" },
     noLongerControl: { en: "You no longer have control of the screen.", zh: "你已不再控制屏幕。" },
+    elsewhereAtComputer: { en: "Someone is using the computer itself. Try again in a moment.", zh: "有人正在电脑前操作，稍后再试。" },
+    elsewhereThrough: { en: "Someone is using the computer through {app}. Try again in a moment.", zh: "有人正通过 {app} 操作这台电脑，稍后再试。" },
+    elsewhere: { en: "Someone else is using the computer. Try again in a moment.", zh: "别处有人正在操作这台电脑，稍后再试。" },
     // the connection
     connecting: { en: "Connecting…", zh: "连接中…" },
     reconnecting: { en: "Reconnecting…", zh: "重新连接中…" },

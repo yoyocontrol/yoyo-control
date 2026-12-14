@@ -199,6 +199,18 @@ export declare const STRINGS: {
         readonly en: "You no longer have control of the screen.";
         readonly zh: "你已不再控制屏幕。";
     };
+    readonly elsewhereAtComputer: {
+        readonly en: "Someone is using the computer itself. Try again in a moment.";
+        readonly zh: "有人正在电脑前操作，稍后再试。";
+    };
+    readonly elsewhereThrough: {
+        readonly en: "Someone is using the computer through {app}. Try again in a moment.";
+        readonly zh: "有人正通过 {app} 操作这台电脑，稍后再试。";
+    };
+    readonly elsewhere: {
+        readonly en: "Someone else is using the computer. Try again in a moment.";
+        readonly zh: "别处有人正在操作这台电脑，稍后再试。";
+    };
     readonly connecting: {
         readonly en: "Connecting…";
         readonly zh: "连接中…";

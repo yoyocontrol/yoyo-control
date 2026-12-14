@@ -85,6 +85,19 @@ export function controlPill(controlling, canControl, role) {
         return { t: "other", name: role.name };
     return role.t === "agent" ? { t: "agent" } : { t: "free" };
 }
+/**
+ * A refusal because someone else is using the computer right now (409 `code: "input-elsewhere"`: a person at it, another
+ * remote-control app…): the input waited (it was dropped), control stays. `app`: the app it came from, when named;
+ * `atComputer`: its own keyboard / mouse.
+ */
+export function inputElsewhere(error) {
+    const body = error?.body;
+    if (!body || body.code !== "input-elsewhere")
+        return null;
+    const e = (body.elsewhere ?? {});
+    const app = typeof e.app === "string" && e.app.trim() ? e.app.trim() : null;
+    return { app, atComputer: e.source === "hardware" };
+}
 /** A refusal because another device holds control (409 `code: "controlled-elsewhere"` with `controllerDevice`). */
 export function controlledElsewhere(error) {
     const body = error?.body;

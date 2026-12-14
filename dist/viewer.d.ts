@@ -58,5 +58,14 @@ export declare function controlPill(controlling: boolean, canControl: boolean, r
     t: "other";
     name: string | null;
 } | null;
+/**
+ * A refusal because someone else is using the computer right now (409 `code: "input-elsewhere"`: a person at it, another
+ * remote-control app…): the input waited (it was dropped), control stays. `app`: the app it came from, when named;
+ * `atComputer`: its own keyboard / mouse.
+ */
+export declare function inputElsewhere(error: unknown): {
+    app: string | null;
+    atComputer: boolean;
+} | null;
 /** A refusal because another device holds control (409 `code: "controlled-elsewhere"` with `controllerDevice`). */
 export declare function controlledElsewhere(error: unknown): ControlDevice | null;

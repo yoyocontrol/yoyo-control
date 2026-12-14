@@ -2,7 +2,7 @@ import { AVSyncDriver, browserNetPath, ConnectionModel, Interactivity, isUnreach
 import { DIRECT_ROUTE } from "./contracts.js";
 /** The stream request's maximum width (docs/PROTOCOL.md: 3840). */
 export const VIDEO_MAX_WIDTH = 3840;
-export class ScreenSession {
+export class ScreenMedia {
     backend;
     opts;
     cb;
@@ -658,3 +658,5 @@ export function storedVolume(pref) {
     const v = Number(pref);
     return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
 }
+/** @deprecated the media part's old name: `ScreenMedia` (a host wants `YoyoScreenSession`). */
+export const ScreenSession = ScreenMedia;

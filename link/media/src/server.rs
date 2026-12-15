@@ -100,6 +100,9 @@ pub struct ServerMedia {
     q_retx: VecDeque<Vec<u8>>,
     q_video: VecDeque<Vec<u8>>,
     queued_video_bytes: usize,
+    /// On a LAN: the queued video bytes up to the end of the newest key or recovery frame, released at
+    /// `RateConfig::lan_key_pacing_bps` ([`ServerMedia::pacing_bps`]).
+    burst_bytes: usize,
     events: VecDeque<ServerEvent>,
     emitted: Option<(u64, u64, Micros)>,
     /// Video release pacing: byte credit and when it was last topped up.
@@ -133,6 +136,7 @@ impl ServerMedia {
             q_retx: VecDeque::new(),
             q_video: VecDeque::new(),
             queued_video_bytes: 0,
+            burst_bytes: 0,
             events: VecDeque::new(),
             emitted: None,
             pace_credit: 0.0,
@@ -235,6 +239,11 @@ impl ServerMedia {
             }
         }
         self.queued_video_bytes += wire_bytes;
+        if matches!(meta.kind, wire::FrameKind::Key | wire::FrameKind::Recovery)
+            && self.rate.profile() == crate::rate::NetworkProfile::Lan
+        {
+            self.burst_bytes = self.queued_video_bytes;
+        }
         self.tx_pending.push_back(TxTrace {
             stream,
             frame,
@@ -283,6 +292,9 @@ impl ServerMedia {
     /// frame three times the size would sit in the bottleneck's queue three times as long (at 20 fps: 1.46 × the
     /// target; never below 1.1 ×).
     fn pacing_bps(&self, now: Micros) -> u64 {
+        if self.burst_bytes > 0 {
+            return self.rate.lan_key_pacing_bps(now);
+        }
         let pacing = self.rate.pacing_bps(now) as f64;
         let target = self.rate.target_bps() as f64;
         let share = self.video.values().map(|v| (v.fps_cap() / v.config().fps.max(1.0)).sqrt()).fold(1.0, f64::min);
@@ -520,6 +532,7 @@ impl ServerMedia {
             && let Some(d) = self.q_retx.pop_front().or_else(|| self.q_video.pop_front())
         {
             self.queued_video_bytes = self.queued_video_bytes.saturating_sub(d.len());
+            self.burst_bytes = self.burst_bytes.saturating_sub(d.len()).min(self.queued_video_bytes);
             self.pace_credit -= d.len() as f64;
             self.trace_out(now, &d);
             d

@@ -304,9 +304,23 @@ Lan、`cellular` → Cellular，其余 Default）；QUIC 判定持续拥塞时�
   长路径（RTT 过 ~130 ms）上 200 ms 放不下一轮 NACK（要在期限前 1.2 个 RTT 发出），FEC 补不上的帧全丢、都等恢复帧（x264 是
   关键帧，低码率下很糊）：路径**持续**有随机丢包时（客户端最近 10 s 里 2 s 丢包率的最低值 ≥ 2 %，`nack_deadline_loss`），期限至少
   1.5 × RTT 中位数（≤ 600 ms），一轮 NACK 放得下。只排队不丢包的路径不放宽：那里的分片只是晚到，NACK 会把重发灌进满着的队列。
+- **路径静默时不判丢**（`VideoReceiveConfig::silence` / `silence_hold`）：到了期限（或 NACK 已经救不了）的帧，只要期限之后什么都还没到
+  （任何通道：声音、别的帧），或者已经 20 ms 什么都没到，就先不放弃，最多再等 400 ms；之后一有东西到，照旧判丢。NACK 照样发。
+  家里的 Wi-Fi 会把数据报扣住 80–250 ms 再一起送到（省电、扫描、AWDL；一部手机的逐帧跟踪：往返中位 10 ms、最大 117–240 ms），
+  以前那段时间里帧被判丢、去要恢复帧，恢复帧（一张 77 KB 的 P 帧）又被同一个队列扣住，扣住的分片到了也没用：单个丢帧变成
+  0.4–0.8 s 的停顿。模拟器的 `wifi`（见「测试工具」）：每 30 s 丢 1 帧、丢后停 148–176 ms → 0 丢；别的路径不变（5g 2 Mbps 的
+  四个种子：队列 p95 30–45 → 40–47 ms，丢帧 2–4 → 2–3）。
 - 起步：会话里还没下调过（没有天花板）时，码率每秒涨 50 %（平时 8 %），发出去的有目标的四分之一就算用满（平时一半）；丢包超过
   丢包门槛、又不是随机丢包时按平时的涨。屏幕是一阵一阵地发（静止、打字、然后整屏滚动）：以前 5G 上从 3.5 涨到 20 Mbps 要 ~100 s，头一分钟
   滚动只有 11 Mbps。第一次下调（排队、丢包）就结束起步。
+- **局域网起步更高、关键帧一口气发**：服务端自己的路径是局域网时一开会话就按 `Lan` 算（不等客户端约 1 s 后的第一份 `link.stats`），
+  起步中（还没下调过）的目标直接到 `lan_start_bps` 12 Mbps（以前和互联网一样 3.5）；局域网上关键帧和恢复帧按至少
+  `lan_key_pacing_bps` 60 Mbps 放出去（平时是目标的 1.8 倍，受上次拥塞时量到的瓶颈约束同样有效），QUIC 的媒体窗口
+  `2 × 目标 × srtt` 仍是上限（8 ms 的往返、12 Mbps 时约 24 Mbps）。画面在等的正是这种帧：第一帧、丢帧之后那帧。
+  实测（Mac 屏幕服务 + `uu-link-probe watch`，本机回环，2026-12-15）：VideoToolbox 新会话的第一个关键帧不管 3.2 还是 10.8 Mbps
+  都是约 76 KB；以前按 5.5 Mbps 放 128 ms，现在 7.7 ms。（模拟器的编码器按码率给关键帧大小：12 Mbps 时约 200 KB，`wifi`
+  的种子 2、3 里这么大的第一帧撞上一次扣住、丢了，第一帧 620 ms；把它定成实测的 76 KB 时 `lan` 40 ms、`wifi` 60 ms、不丢。
+  真的屏幕很密（4K 满屏小字）、第一帧大得多时仍有这个风险。）比 12 Mbps 慢的局域网在第一阵里就排起队、照常被降。
 - NACK 发两遍：每个 NACK 10 ms 后单独再发一次（`ClientConfig::nack_repeat`）。5G 上来不及第二轮 NACK，一个上行数据报丢了就是
   一帧丢了加 ~250 ms 冻结；发送端对半个 RTT 内重发过的分片不理重复的请求。
 - 随机丢包不降码率（`LossKind`）：按丢包降码率（1 s 里 > 10 %、持续 1 s → `目标 × (1 − 0.5 × 丢包率)`）只对**像拥塞的**丢包。
@@ -651,6 +665,12 @@ target/release/uu-link-probe dial-rtc http://127.0.0.1:47830/rtc <fingerprint> -
   `Pair <配对码>`：在 Link 上配对（「配对」），日志 `link: paired <名字> (from <来源>)`。
   守卫用核心的（同远程访问的数字：60 s 内 10 次失败冷却 5 min，32 个会话，没认证的分两池，见「守卫」）。
 - **RPC**：经远程访问的白名单进现有路由（`Router.handle`，认证结果就是会话的设备），流式回答照样流式。
+- **提前开采集**（`CapturePrestart`）：会话一开（这里的会话就是要看屏幕），按这台设备上次 `video.open` 的参数先把 ScreenCaptureKit
+  起好、编码器热好（`WarmEncoder`：新会话的第一张约多花 40–50 ms，热的时候编一张黑画面扔掉）；它的 `video.open` 参数一样就直接接着用
+  （日志 `… open (…, capture started ahead)`），不一样就停掉、照旧新起；5 s 没人要就停。一台设备第一次来、上次要的是别的显示器，都照旧。
+  实测（同上，`--open-after 250`）：`video.open` 到第一帧 293 ms（起采集约 140 ms：可共享内容 50–80 + `startCapture` 约 80；
+  编码器 45 ms；76 KB 关键帧按 5.5 Mbps 放 128 ms）→ 只提前开采集 147 ms → 再加局域网的关键帧突发 37 ms。负载高的 Mac 上起采集
+  要一秒多（一份手机的跟踪：负载 54 时第一帧 2.2 s），提前开就藏在手机连上到要流之间。
 - **视频**：`video.open` 的 `query` 按 `/stream` 解析（同一套参数、同样的 400 / 503），跑同一个视频循环（`VideoStreamLoop`：
   有变化才编、refine、keepalive、指针合并），只是出口换成 Link 的 sink：`can_send_frame` 代替确认窗口，媒体层的
   `TargetBitrate.encoder_bps` 代替码率台阶；refine 照样临时加码率，但加到的码率不超过目标 × `fps` × `refineEvery`
@@ -982,6 +1002,7 @@ Rust 的运行时上跑，里面的 panic 变成 `LinkError.Internal`（发布�
   | 配置 | 内容 |
   | --- | --- |
   | `lan` | 单程 2 ms |
+  | `wifi`（只在模拟器里） | 单程 3 ms + 0–3 ms，0.1 % 丢包，约每 8 s 扣住 80–250 ms（不丢，一起送到），约每 20 s 一次 20–60 ms 的连续丢包，80 Mbps |
   | `5g` | 单程 35 ms + 0–15 ms 抖动（不乱序），1 % 随机丢包，0.2 % 的包开始一串 5–20 个的连续丢包，30 Mbps 瓶颈、队列 60 ms |
   | `bad` | 60 ms + 0–40 ms，5 % 丢包，0.5 % 开始 30 个的连续丢包，10 Mbps、队列 100 ms |
   | `handover` | 35 ms + 0–5 ms，从第 10 s 起每 10 s 断 300 ms，之后 3 s 多 20 ms |
@@ -992,9 +1013,9 @@ Rust 的运行时上跑，里面的 panic 变成 `LinkError.Internal`（发布�
   （通道 14）和合成的数据报负载（通道 15），打印 `link:` 行和汇总。服务端默认不碰路由器（`--portmap` 才映射）。服务端给每个会话
   的目标设 `--floor-mbps` 的下限（给负载留地方；`0`：只跟码率控制，和真的服务端一样，量拥塞控制时用这个）。`--download` 在同一个
   会话里从第 2 s 起拉这么多 `/bytes`，打印速度（和 `--video` 一起：画面旁边的大文件传输）。
-- `uu-link-probe watch <id> <ip:port> [--credential <text>] [--query <流的查询>] [--seconds 30] [--csv <file>] [--h264 <file>] [--bind <ip>]`：
+- `uu-link-probe watch <id> <ip:port> [--credential <text>] [--query <流的查询>] [--seconds 30] [--open-after <ms>] [--csv <file>] [--h264 <file>] [--bind <ip>]`：
   一台没有屏幕的手机，接真的屏幕服务端（Mac 的、yoyo-linux）：按 `--credential` 开会话、`video.open`，每帧回「解码了」，每 5 s 一行 `link:`，最后汇总——各类帧数、
-  fps、变了的画面从截屏到到达的时间（服务端的墙钟对本机的，同一台机器上才准；`over best` 以最快的一帧当两边时钟的差）、最长的几段空白、丢了 / 跳过多少。
+  fps、`first picture … ms after video.open`（`--open-after`：`welcome` 之后过这么久才要流，像手机的屏幕页那样）、变了的画面从截屏到到达的时间（服务端的墙钟对本机的，同一台机器上才准；`over best` 以最快的一帧当两边时钟的差）、最长的几段空白、丢了 / 跳过多少。
   `--csv` 一帧一行，`--h264` 把交给解码器的访问单元原样写成一个 Annex-B 文件（解码器放得出来的话，画面坏就是流坏）。
   yoyo-linux 在一台 Mac 上整条跑：`YOYO_VIDEO_HELPER=<linux/test/synthvideo> YOYO_LINK_NATIVE=<.node> node linux/server.mjs --host 127.0.0.1 --port 7390
   --link on --link-home <dir> --link-bind 127.0.0.1 --link-rtc-port off`（令牌经 stdin；另起一个程序握着 `GET /link/authority`、对每个 `auth` 回 `ok`），

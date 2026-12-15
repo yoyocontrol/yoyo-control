@@ -261,6 +261,11 @@ impl Session {
             _endpoint: p.endpoint,
         });
         let handle = Arc::new(Handle { conn: p.conn });
+        // A server on a LAN path knows it before the client's first `link.stats` (~1 s in): the rate rules start
+        // from the LAN's (RateConfig::lan_start_bps) for the stream's first pictures, not the internet's.
+        if inner.side == Side::Server && inner.path().kind == PathKind::Lan {
+            inner.media.set_network(PathKind::Lan, Iface::Other);
+        }
         match inner.conn.transport() {
             Transport::Quic => info!("link session opened {} {}", inner.peer_name(), inner.path().kind),
             Transport::Rtc => info!("link session opened {} {} (rtc)", inner.peer_name(), inner.path().kind),

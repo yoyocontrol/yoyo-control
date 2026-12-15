@@ -53,6 +53,11 @@ pub enum NetworkProfile {
 #[derive(Clone, Debug)]
 pub struct RateConfig {
     pub start_bps: u64,
+    /// The start on a LAN path ([`NetworkProfile::Lan`] before the first decrease): a key frame at 3.5 Mbps takes
+    /// ~100 ms to pace out (a 76 KB screen key frame at the 1.8× pacing), and the first second's scroll is blurry —
+    /// for a link that carries tens of Mbps. A LAN slower than this shows a queue within a round trip of the first
+    /// burst and is cut like any other.
+    pub lan_start_bps: u64,
     pub min_bps: u64,
     pub max_bps: u64,
     pub lan_max_bps: u64,
@@ -135,6 +140,11 @@ pub struct RateConfig {
     /// burst then waits in the sender's queue, not in the bottleneck's (where it would overflow a short queue
     /// and hold audio up).
     pub pacing_factor: f64,
+    /// On a LAN a key or recovery frame goes out at this rate at least (the pacing above otherwise): such a frame is
+    /// what the picture waits for — the stream's first, the one after a loss — and at 1.8× a few Mbps a 76 KB key
+    /// frame takes ~100 ms to leave. A LAN's queue (an access point's) holds the burst; its delay is the key-frame
+    /// grace's. Not above the capacity measured at the last congestion decrease (the bottleneck pacing).
+    pub lan_key_pacing_bps: u64,
     pub bottleneck_pacing: f64,
     pub bottleneck_hold: Micros,
     /// A delay-based decrease also needs a standing queue: the lowest one-way delay of the last `queue_window`
@@ -170,6 +180,7 @@ impl Default for RateConfig {
     fn default() -> RateConfig {
         RateConfig {
             start_bps: 3_500_000,
+            lan_start_bps: 12_000_000,
             min_bps: 300_000,
             max_bps: 20_000_000,
             lan_max_bps: 40_000_000,
@@ -207,6 +218,7 @@ impl Default for RateConfig {
             capacity_bucket: Micros::from_millis(200),
             capacity_window: Micros::from_secs(3),
             pacing_factor: 1.8,
+            lan_key_pacing_bps: 60_000_000,
             bottleneck_pacing: 1.1,
             bottleneck_hold: Micros::from_secs(30),
             queue_window: Micros::from_millis(200),
@@ -653,6 +665,11 @@ impl RateController {
             self.target = self.max_bps() as f64;
             self.last_change = Some(RateChange::Profile);
         }
+        let lan_start = self.cfg.lan_start_bps.min(self.max_bps()) as f64;
+        if profile == NetworkProfile::Lan && self.in_startup() && self.target < lan_start {
+            self.target = lan_start;
+            self.last_change = Some(RateChange::Profile);
+        }
         self.publish(now);
     }
 
@@ -889,6 +906,17 @@ impl RateController {
     /// How fast video should be released to the transport (bits/s).
     pub fn pacing_bps(&self, now: Micros) -> u64 {
         let mut rate = self.cfg.pacing_factor * self.target;
+        if let Some((cap, until)) = self.bottleneck
+            && now < until
+        {
+            rate = rate.min(self.cfg.bottleneck_pacing * cap);
+        }
+        rate.max(1.1 * self.target) as u64
+    }
+
+    /// How fast a key or recovery frame is released on a LAN ([`RateConfig::lan_key_pacing_bps`]).
+    pub fn lan_key_pacing_bps(&self, now: Micros) -> u64 {
+        let mut rate = (self.cfg.lan_key_pacing_bps as f64).max(self.cfg.pacing_factor * self.target);
         if let Some((cap, until)) = self.bottleneck
             && now < until
         {
@@ -1483,6 +1511,17 @@ mod tests {
         assert_eq!(h.bps(), 300_000);
         c.set_profile(ms(3), NetworkProfile::Lan);
         assert_eq!(c.max_bps(), 40_000_000);
+    }
+
+    #[test]
+    fn a_lan_starts_higher_until_the_first_decrease() {
+        let mut c = RateController::new(RateConfig::default());
+        let h = c.handle();
+        c.set_profile(ms(1), NetworkProfile::Lan);
+        assert_eq!(h.bps(), 12_000_000);
+        c.on_persistent_congestion(ms(2));
+        c.set_profile(ms(3), NetworkProfile::Lan);
+        assert_eq!(h.bps(), 300_000);
     }
 
     #[test]

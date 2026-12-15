@@ -74,6 +74,9 @@ struct VideoStreamOptions {
     /// Minimum interval between live pictures (1 / fps).
     var interval: TimeInterval = 1.0 / 30
     var tuning = StreamTuning.default
+    /// A width past 1080p's area to measure against when the stream's own width encodes slowly (`FastWidthTrial`;
+    /// the source must `resize` to it). nil: none.
+    var fastWidth: Int?
     /// A stats line (capture callbacks, pictures sent, encode, flow) this often, also handed to `onStats`; nil: none.
     var statsInterval: TimeInterval?
     /// The latest stats (tests).
@@ -337,6 +340,9 @@ extension Router {
         var keyFrames = 0
         var lastKeyBytes: Int?
         var encodeEWMA: Double?
+        /// Below 1080p's area with a faster size possible: which one encodes faster (made at the first picture).
+        var widthTrial: FastWidthTrial?
+        var slowLog = SlowPictureLog()
         /// The newest picture the window last held back (counted once).
         var limitedID: VideoPictureID?
         func newWindow() -> VideoStreamWindow {
@@ -552,6 +558,29 @@ extension Router {
                         window.encodeMs.append(encodeMs)
                         latestWidth = unit.width
                         let isNew = f.id != shown
+                        if encodeMs > SlowPictureLog.thresholdMs {
+                            slowLog.note(label: label, encodeMs: encodeMs, timing: encoder.lastTiming, isKey: unit.isKey,
+                                         kind: "\(wanted)", width: unit.width, bytes: unit.data.count,
+                                         sinceLastMs: previousStart.isFinite ? (encodeStart - previousStart) * 1000 : nil,
+                                         bitrate: encoder.bitrate, at: now)
+                        }
+                        if isNew, wanted == .live, let fast = o.fastWidth {
+                            if widthTrial == nil { widthTrial = FastWidthTrial(narrow: unit.width, wide: fast) }
+                            switch widthTrial?.note(encodeMs: encodeMs, width: unit.width, isKey: unit.isKey) {
+                            case let .resize(w)?:
+                                log("\(label) \(codecName): encode p50 \(String(format: "%.1f", widthTrial?.narrowMedian ?? 0)) ms at "
+                                    + "\(unit.width)px; trying \(w)px (past 1080p's area)")
+                                source.resize(width: w)
+                            case let .learned(wide, before, after)?:
+                                log("\(label) \(codecName): encode p50 \(String(format: "%.1f", before)) ms at \(widthTrial!.narrow)px, "
+                                    + "\(String(format: "%.1f", after)) ms at \(widthTrial!.wide)px; "
+                                    + (wide ? "keeping \(widthTrial!.wide)px" : "back to \(widthTrial!.narrow)px"))
+                                if !wide { source.resize(width: widthTrial!.narrow) }
+                                VideoEncoder.learnAbove1080p(o.codec, wide)
+                            case nil:
+                                break
+                            }
+                        }
                         let kind: VideoPictureKind = unit.isKey ? .key : isNew ? .delta : wanted == .refine ? .refine
                             : wanted == .keepalive ? .keepalive : .delta
                         guard let sent = sink.sendPicture(unit, kind: kind, publishedAt: f.publishedAt) else { return }

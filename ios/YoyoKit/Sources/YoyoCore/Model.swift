@@ -655,6 +655,10 @@ public struct ScreenPlayoutReport: Sendable, Equatable {
     public var net: ScreenNetReport?
     /// The Mac's sound on the phone (`ScreenAudioReport`), while its stream is open.
     public var audio: ScreenAudioReport? = nil
+    /// Once per stream, in the first report after its first picture showed: the stream asked for → that picture on
+    /// the screen (ms), and the page started (this visit) → that picture (ms; only for the visit's first stream).
+    public var firstPictureMs: Double? = nil
+    public var visitToPictureMs: Double? = nil
 
     public init(mode: ScreenPlayoutMode, fps: Double? = nil, gapP50Ms: Double? = nil, gapP90Ms: Double? = nil,
          arrivalGapP50Ms: Double? = nil, arrivalGapP90Ms: Double? = nil, hitchesPerSec: Double? = nil,
@@ -684,6 +688,9 @@ public struct ScreenPlayoutReport: Sendable, Equatable {
         }
         if let net = net?.json, !net.isEmpty { d["net"] = net }
         if let audio { d["audio"] = audio.json }
+        for (key, value) in [("firstPictureMs", firstPictureMs), ("visitToPictureMs", visitToPictureMs)] {
+            if let value, value.isFinite, value >= 0 { d[key] = value.rounded() }
+        }
         return d
     }
 

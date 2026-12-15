@@ -358,6 +358,18 @@ final class FrameStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         }
     }
 
+    /// Capture at another width from now on (`FastWidthTrial`): ScreenCaptureKit takes the new configuration in place;
+    /// pictures already captured keep their size, and the encoder starts a new session (a key frame) at the new one.
+    func resize(width: Int) {
+        guard let stream else { return }
+        var p = params
+        p.maxWidth = width
+        let config = streamConfiguration(p, fps: Int((1 / interval).rounded()), showsCursor: showsCursor)
+        Task {
+            do { try await stream.updateConfiguration(config) } catch { log("stream: resize to \(width)px failed: \(error.localizedDescription)") }
+        }
+    }
+
     func stop() {
         if sleepAssertion != 0 {
             IOPMAssertionRelease(sleepAssertion)

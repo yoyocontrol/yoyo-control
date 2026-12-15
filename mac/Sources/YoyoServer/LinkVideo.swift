@@ -249,6 +249,7 @@ extension Router {
             o = VideoStreamOptions(codec: setup.codec, label: label)
             o.interval = 1 / Double(setup.fps)
             o.tuning = StreamTuning.current.limited(toKbps: setup.options.maxKbps)
+            o.fastWidth = setup.fastWidth
             if !frames.showsCursor {
                 let tracker = DisplayPointerTracker(display: display)
                 tracker.start()

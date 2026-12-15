@@ -188,6 +188,8 @@ final class ScreenStreamStats: Sendable {
         /// When `quality` came (host time).
         var qualityAt: Double?
         var audioReport: (@Sendable () -> ScreenAudioReport?)?
+        /// The first picture's timing (ms), until a report carries it.
+        var firstPicture: (asked: Double, visit: Double?)?
         /// A link stream's pictures by frame number, until shown (or old), and the finished ones (`takeFrameTrace`).
         var frames: [UInt32: FrameTrace] = [:]
         var framesDone: [FrameTrace] = []
@@ -405,13 +407,24 @@ final class ScreenStreamStats: Sendable {
     func takeReport(at now: Double) -> ScreenPlayoutReport? {
         let (report, audio) = state.withLock { s -> (ScreenPlayoutReport?, (@Sendable () -> ScreenAudioReport?)?) in
             if let at = s.reportedAt, now - at < Self.reportEvery { return (nil, nil) }
-            guard let report = s.report(at: now) else { return (nil, nil) }
+            guard var report = s.report(at: now) else { return (nil, nil) }
             s.reportedAt = now
+            if let f = s.firstPicture {
+                report.firstPictureMs = f.asked
+                report.visitToPictureMs = f.visit
+                s.firstPicture = nil
+            }
             return (report, s.audioReport)
         }
         guard var report else { return nil }
         report.audio = audio?()
         return report
+    }
+
+    /// The stream's first picture showed `askedMs` after the stream was asked for (`visitMs`: after the page started),
+    /// for the next report.
+    func firstPicture(askedMs: Double, visitMs: Double?) {
+        state.withLock { $0.firstPicture = (askedMs, visitMs) }
     }
 
     /// Where the report's `audio` comes from (nil: no sound stream open).

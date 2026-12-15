@@ -67,6 +67,15 @@ extension Router {
     static func videoWidthCap(codec: VideoCodec, clientMaxWidth: Int,
                               size: (Int) -> (width: Int, height: Int),
                               prefersAbove1080p: (VideoCodec) -> Bool = VideoEncoder.prefersAbove1080p) -> Int {
+        videoWidthChoice(codec: codec, clientMaxWidth: clientMaxWidth, size: size, prefersAbove1080p: prefersAbove1080p).width
+    }
+
+    /// `videoWidthCap`, and when it stays below 1080p's area although the client and the source allow a picture past
+    /// it: that width (`fast`), for the stream to measure against (`FastWidthTrial`).
+    static func videoWidthChoice(codec: VideoCodec, clientMaxWidth: Int,
+                                 size: (Int) -> (width: Int, height: Int),
+                                 prefersAbove1080p: (VideoCodec) -> Bool = VideoEncoder.prefersAbove1080p)
+        -> (width: Int, fast: Int?) {
         let cap: Int
         if videoMaxWidthIsDefault {
             let source = size(100_000).width
@@ -75,10 +84,11 @@ extension Router {
         } else {
             cap = min(clientMaxWidth, videoMaxWidth)
         }
-        guard videoMaxWidthIsDefault, prefersAbove1080p(codec),
-              let fast = VideoEncoder.fastWidth(minWidth: cap, limit: min(clientMaxWidth, videoFastWidthLimit), size: size)
-        else { return cap }
-        return fast
+        guard videoMaxWidthIsDefault,
+              let fast = VideoEncoder.fastWidth(minWidth: cap, limit: min(clientMaxWidth, videoFastWidthLimit), size: size),
+              fast != size(cap).width
+        else { return (cap, nil) }
+        return prefersAbove1080p(codec) ? (fast, nil) : (cap, fast)
     }
 
     /// A stream's frame rate: the client's `fps` (default 2), at most `maxFPS`.

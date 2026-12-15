@@ -494,6 +494,7 @@ final class LinkReports: @unchecked Sendable {
         }
         lock.unlock()
         if let line { log("\(label) \(line)") }
+        if let first = r.firstPictureLine { log("\(label) phone: \(first)") }
     }
 
     /// `phone smooth … ; audio …` since the last call (nil before the first report).

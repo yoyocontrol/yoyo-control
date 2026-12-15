@@ -94,6 +94,8 @@ public final class VideoEncoder {
         var waitMs = 0.0
         var packMs = 0.0
         var flushed = false
+        /// The first picture of a new session (its set-up and a key frame).
+        var newSession = false
     }
     private(set) var lastTiming = Timing()
 
@@ -101,6 +103,8 @@ public final class VideoEncoder {
     private var width = 0
     private var height = 0
     private var lastPTS: CMTime = .invalid
+    /// Pictures submitted to the current session.
+    private var framesInSession = 0
     /// Wait this long for the output handler before forcing it out with CompleteFrames.
     static let flushAfter: TimeInterval = 0.04
 
@@ -174,7 +178,8 @@ public final class VideoEncoder {
         let codec = self.codec
         var frameProps: [CFString: Any] = [:]
         if forceKey { frameProps[kVTEncodeFrameOptionKey_ForceKeyFrame] = kCFBooleanTrue }
-        if ltrEnabled == true {
+        // A session just made (a size change, a rebuild) starts with a key frame and knows none of the old one's tokens.
+        if ltrEnabled == true, framesInSession > 0 {
             if !options.acknowledgedLTR.isEmpty {
                 frameProps[kVTEncodeFrameOptionKey_AcknowledgedLTRTokens] = options.acknowledgedLTR.map(\.value) as CFArray
             }
@@ -195,7 +200,8 @@ public final class VideoEncoder {
                         packMs: packMs)
         }
         let t1 = DispatchTime.now().uptimeNanoseconds
-        lastTiming = Timing(submitMs: ms(t0, t1))
+        lastTiming = Timing(submitMs: ms(t0, t1), newSession: framesInSession == 0)
+        framesInSession += 1
         guard status == noErr else {
             log("video: \(codec.rawValue) encode failed (\(status)); rebuilding the session")
             invalidate()
@@ -234,6 +240,7 @@ public final class VideoEncoder {
         width = 0
         height = 0
         lastPTS = .invalid
+        framesInSession = 0
     }
 
     // MARK: session
@@ -379,9 +386,20 @@ public final class VideoEncoder {
     /// Measured once per codec and process (~0.5 s): whether a picture just above 1080p's area (1824×1144) encodes
     /// at least 20% faster than a 1600×1000 one on this Mac. If so, streams widen their pictures past that line
     /// (`fastWidth`): lower latency AND a sharper picture, for ~20% more bytes per picture.
+    ///
+    /// Only a first guess: below 1080p's area the M1 Pro's encoder has two speeds. A 1600×1000 session paced at 60 fps
+    /// encodes in ~7–11 ms for its first 3–12 s, then ~16–19 ms for good; 1824×1144 stays at ~8–11 ms. When the probe
+    /// meets the early speed (28 % of 158 starts) it says "no difference" and the stream later encodes at ~18 ms.
+    /// A stream at the narrow size therefore measures itself (`FastWidthTrial`) and `learnAbove1080p` corrects this.
     public static func prefersAbove1080p(_ codec: VideoCodec) -> Bool {
         calibrationLock.lock(); defer { calibrationLock.unlock() }
         if let known = calibrated[codec] { return known }
+        // YOYO_VIDEO_ABOVE_1080P=0 / 1: this first guess without the probe (measuring; streams still correct it)
+        if let forced = ProcessInfo.processInfo.environment["YOYO_VIDEO_ABOVE_1080P"], forced == "0" || forced == "1" {
+            calibrated[codec] = forced == "1"
+            log("video: \(codec.rawValue) first guess \(forced == "1" ? "above" : "below") 1080p's area (YOYO_VIDEO_ABOVE_1080P)")
+            return forced == "1"
+        }
         func median(_ w: Int, _ h: Int) -> Double? {
             let enc = VideoEncoder(codec: codec, bitrate: 2_500_000)
             var times: [Double] = []
@@ -403,6 +421,15 @@ public final class VideoEncoder {
         }
         calibrated[codec] = result
         return result
+    }
+
+    /// What a stream found out for real (`FastWidthTrial`): from now on streams start at the size that was faster.
+    static func learnAbove1080p(_ codec: VideoCodec, _ prefers: Bool) {
+        calibrationLock.lock(); defer { calibrationLock.unlock() }
+        if calibrated[codec] != prefers {
+            log("video: \(codec.rawValue) streams \(prefers ? "now use" : "no longer use") pictures above 1080p's area (measured in a stream)")
+        }
+        calibrated[codec] = prefers
     }
 
     /// Start the calibration of both codecs on a background thread (at helper start), so the first stream does

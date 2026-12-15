@@ -349,6 +349,8 @@ enum Router {
         var options: StreamRequestOptions
         var codec: VideoCodec
         var fps: Int
+        /// The width past 1080p's area the stream may switch to when it encodes slowly (`FastWidthTrial`); nil: none.
+        var fastWidth: Int?
     }
 
     static func captureSetup(_ req: HTTPRequest) throws -> CaptureSetup {
@@ -356,11 +358,12 @@ enum Router {
         let options = try StreamRequestOptions.parse(req)
         let codec = try options.codec()
         let display = params.display
-        params.maxWidth = videoWidthCap(codec: codec, clientMaxWidth: params.maxWidth) {
+        let choice = videoWidthChoice(codec: codec, clientMaxWidth: params.maxWidth) {
             Displays.targetSize(display, maxWidth: $0)
         }
+        params.maxWidth = choice.width
         let fps = videoFPS(requested: try req.int("fps"))
-        return CaptureSetup(params: params, options: options, codec: codec, fps: fps)
+        return CaptureSetup(params: params, options: options, codec: codec, fps: fps, fastWidth: choice.fast)
     }
 
     /// `h264 @60 fps stream <id>, cursor client, maxKbps 3000` for a stream's open line.
@@ -392,6 +395,7 @@ enum Router {
         o.interval = 1 / Double(setup.fps)
         o.tuning = StreamTuning.current.limited(toKbps: setup.options.maxKbps)
         o.statsInterval = 10
+        o.fastWidth = setup.fastWidth
         // cursor=client (the pictures leave the pointer out): the pointer as cursor parts.
         var pointer: DisplayPointerTracker?
         if !frames.showsCursor {

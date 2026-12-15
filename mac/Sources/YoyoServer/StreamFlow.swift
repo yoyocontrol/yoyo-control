@@ -734,6 +734,7 @@ final class StreamFlow: @unchecked Sendable {
         let profileLines = updateProfile(at: now)
         lock.unlock()
         for line in profileLines { log("\(label) \(line)") }
+        if let first = r.firstPictureLine { log("\(label) client: \(first)") }
         if profileLines.count > 1 { wake() }  // a step down for the loop to apply
     }
 

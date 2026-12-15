@@ -422,6 +422,8 @@ Every switch the helper reads (nothing else is read; the tests have their own op
   down (`StreamTuning.fromEnvironment`).
 - `YOYO_VIDEO_MAX_WIDTH` (320…3840): the widest video picture, as is; unset, the width is automatic
   (`Router.videoWidthCap`).
+- `YOYO_VIDEO_ABOVE_1080P` (`0` / `1`): the first guess of whether pictures past 1080p's area encode faster, without the
+  start-up probe (measuring; streams still correct it, `FastWidthTrial`).
 - `YOYO_VIDEO_CODECS` (a comma list of `h264` / `hevc`): the codecs a stream may use, default both
   (`StreamCodecs.serverAllowed`; the client's order still decides).
 - `YOYO_AUDIO=off` (or 0 / false / no): `/audio` answers 503 "audio off".

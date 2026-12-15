@@ -238,6 +238,51 @@ final class StreamFlowControllerTests: XCTestCase {
         XCTAssertEqual(Router.videoWidthCap(codec: .h264, clientMaxWidth: 3840, size: hd, prefersAbove1080p: { _ in true }), 1824)
     }
 
+    func testFastWidthCandidate() {
+        // A 2336×1510 source (the 1168×755 mode of a 3456-px panel): two thirds is under 1600, so 1600; past 1080p's
+        // area from 1792 (1792×1158).
+        let mode = { (w: Int) in scaledSize(sourceWidth: 2336, sourceHeight: 1510, maxWidth: w) }
+        let no = Router.videoWidthChoice(codec: .hevc, clientMaxWidth: 3840, size: mode, prefersAbove1080p: { _ in false })
+        XCTAssertEqual(no.width, 1600)
+        XCTAssertEqual(no.fast, 1792)  // the stream measures itself against it
+        let yes = Router.videoWidthChoice(codec: .hevc, clientMaxWidth: 3840, size: mode, prefersAbove1080p: { _ in true })
+        XCTAssertEqual(yes.width, 1792)
+        XCTAssertNil(yes.fast)
+        // Already past it (a 3456-px source → 2304), or the client allows no more: nothing to try.
+        let retina = { (w: Int) in scaledSize(sourceWidth: 3456, sourceHeight: 2234, maxWidth: w) }
+        XCTAssertNil(Router.videoWidthChoice(codec: .hevc, clientMaxWidth: 3840, size: retina, prefersAbove1080p: { _ in false }).fast)
+        XCTAssertNil(Router.videoWidthChoice(codec: .hevc, clientMaxWidth: 1600, size: mode, prefersAbove1080p: { _ in false }).fast)
+    }
+
+    func testFastWidthTrialKeepsTheFasterSize() {
+        var t = FastWidthTrial(narrow: 1600, wide: 1792)
+        // the encoder's early speed: fast enough, keep watching
+        for _ in 0..<FastWidthTrial.samples { XCTAssertNil(t.note(encodeMs: 8, width: 1600, isKey: false)) }
+        // then slow: try the wide size once a full sample is slow (key frames are not counted)
+        XCTAssertNil(t.note(encodeMs: 90, width: 1600, isKey: true))
+        var action: FastWidthTrial.Action?
+        for _ in 0..<FastWidthTrial.samples { action = t.note(encodeMs: 18, width: 1600, isKey: false) ?? action }
+        XCTAssertEqual(action, .resize(1792))
+        // pictures still at the old size, then the new session's first ones, are not counted
+        XCTAssertNil(t.note(encodeMs: 18, width: 1600, isKey: false))
+        for _ in 0..<FastWidthTrial.settle { XCTAssertNil(t.note(encodeMs: 40, width: 1792, isKey: false)) }
+        action = nil
+        for _ in 0..<FastWidthTrial.samples { action = t.note(encodeMs: 10, width: 1792, isKey: false) ?? action }
+        XCTAssertEqual(action, .learned(prefersWide: true, narrowMs: 18, wideMs: 10))
+        XCTAssertTrue(t.done)
+        XCTAssertNil(t.note(encodeMs: 30, width: 1792, isKey: false))
+    }
+
+    func testFastWidthTrialGoesBackWhenNotFaster() {
+        var t = FastWidthTrial(narrow: 1600, wide: 1792)
+        var action: FastWidthTrial.Action?
+        for _ in 0..<FastWidthTrial.samples { action = t.note(encodeMs: 17, width: 1600, isKey: false) ?? action }
+        XCTAssertEqual(action, .resize(1792))
+        action = nil
+        for _ in 0..<(FastWidthTrial.settle + FastWidthTrial.samples) { action = t.note(encodeMs: 16, width: 1792, isKey: false) ?? action }
+        XCTAssertEqual(action, .learned(prefersWide: false, narrowMs: 17, wideMs: 16))
+    }
+
     func testVideoWindowCoversOneRTTAtTheFrameRate() {
         // 60 fps over a 140 ms path: a fixed 4 in flight would cap it at ~28/s; the window covers the RTT instead.
         var f = StreamFlowController(widths: [1600], frameInterval: 1.0 / 60)

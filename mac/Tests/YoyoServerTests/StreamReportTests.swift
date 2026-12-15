@@ -8,6 +8,17 @@ import Foundation
 final class StreamPlayoutReportTests: XCTestCase {
     private func json(_ text: String) -> Any? { try? JSONSerialization.jsonObject(with: Data(text.utf8)) }
 
+    func testFirstPictureTiming() {
+        let r = StreamPlayoutReport(json: ["mode": "smooth", "firstPictureMs": 412.4, "visitToPictureMs": 2310])
+        XCTAssertEqual(r?.firstPictureLine, "first picture 412 ms after asking, 2310 ms after the page started")
+        XCTAssertEqual(StreamPlayoutReport(json: ["mode": "smooth", "firstPictureMs": 90])?.firstPictureLine,
+                       "first picture 90 ms after asking")
+        // only once per stream: a report without it says nothing; a bad value is left out
+        XCTAssertNil(StreamPlayoutReport(json: ["mode": "smooth", "fps": 30])?.firstPictureLine)
+        XCTAssertNil(StreamPlayoutReport(json: ["mode": "smooth", "firstPictureMs": -1])?.firstPictureLine)
+        XCTAssertEqual(r?.json["firstPictureMs"] as? Double, 412)
+    }
+
     func testDecodesLenientlyAndFormatsTheLogLine() throws {
         let full = try XCTUnwrap(StreamPlayoutReport(json: json(#"""
             {"mode":"smooth","fps":29.8,"gapP50Ms":33,"gapP90Ms":41,"arrivalGapP50Ms":33.4,"arrivalGapP90Ms":52,

@@ -31,6 +31,10 @@ struct StreamPlayoutReport: Sendable, Equatable {
     var net: StreamNetReport?
     /// The client's sound playout (`report.audio`; StreamAudioReport.swift), while its sound stream is open.
     var audio: StreamAudioReport?
+    /// Once per stream: the stream asked for → its first picture on the client's screen, and the page started → that
+    /// picture (ms; the client's clock).
+    var firstPictureMs: Double?
+    var visitToPictureMs: Double?
 
     static let modes: Set<String> = ["smooth", "latency"]
 
@@ -61,6 +65,15 @@ struct StreamPlayoutReport: Sendable, Equatable {
                   bufferCapMs: num("bufferCapMs"), stall150PerSec: num("stall150PerSec"), stall300PerSec: num("stall300PerSec"),
                   jitterP95Ms: num("jitterP95Ms"), touchBufferMs: num("touchBufferMs"),
                   net: StreamNetReport(json: obj["net"]), audio: StreamAudioReport(json: obj["audio"]))
+        firstPictureMs = num("firstPictureMs").map { min($0, 600_000) }
+        visitToPictureMs = num("visitToPictureMs").map { min($0, 600_000) }
+    }
+
+    /// `first picture 412 ms after asking, 2310 ms after the page started` (nil without `firstPictureMs`).
+    var firstPictureLine: String? {
+        guard let firstPictureMs else { return nil }
+        return String(format: "first picture %.0f ms after asking", firstPictureMs)
+            + (visitToPictureMs.map { String(format: ", %.0f ms after the page started", $0) } ?? "")
     }
 
     /// The stats line's part: `smooth 59.6 fps hitch 0.4/s stall 0.1/s buf 52 ms jit 48 ms` (`stall`: gaps ≥ 150 ms;
@@ -87,6 +100,8 @@ struct StreamPlayoutReport: Sendable, Equatable {
         for (k, v) in fields { if let v { d[k] = (v * 10).rounded() / 10 } }
         if let net { d["net"] = net.json }
         if let audio { d["audio"] = audio.json }
+        if let firstPictureMs { d["firstPictureMs"] = firstPictureMs.rounded() }
+        if let visitToPictureMs { d["visitToPictureMs"] = visitToPictureMs.rounded() }
         return d
     }
 }

@@ -178,6 +178,8 @@ final class ScreenSession {
     private var streamLive = false
     /// When the current stream was opened (for how quickly it ended).
     private var streamOpenedAt: ContinuousClock.Instant?
+    /// When this visit began (`newVisit`), until its first picture showed (the report's `visitToPictureMs`).
+    private var visitStartedAt: ContinuousClock.Instant?
     /// Whether an ended stream is reopened at once or tried again later (`retryStreamAfter`).
     private var reopenPolicy = ScreenStreamReopenPolicy()
     /// Whether the current stream draws the pointer itself (then the one drawn here goes).
@@ -359,6 +361,7 @@ final class ScreenSession {
 
     /// A new visit: the sound is tried again, the way chosen afresh.
     func newVisit() {
+        visitStartedAt = .now
         audioGaveUp = false
         audioPolicy.reset()
         reopenPolicy.reset()
@@ -776,6 +779,12 @@ final class ScreenSession {
         if cursorPolicy.picture() { host?.sessionResetCursor() }
         guard !streamLive else { return }
         streamLive = true
+        let now = ContinuousClock.now
+        func ms(_ d: Duration) -> Double { Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15 }
+        if let asked = streamOpenedAt {
+            stats.firstPicture(askedMs: ms(now - asked), visitMs: visitStartedAt.map { ms(now - $0) })
+        }
+        visitStartedAt = nil
         waitingToRetry = false
         retryTask?.cancel()
         retryTask = nil

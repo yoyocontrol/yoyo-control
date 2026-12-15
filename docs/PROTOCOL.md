@@ -178,7 +178,13 @@ iOS 客户端在能硬解 HEVC 的机型上发 `hevc,h264`，否则 `h264`。
   不超过源（3456 px 的 Retina Mac → 2304，约每个显示点 1.33 像素，比手机横屏全图要的还多；真实桌面截图上 1792 的文字明显发虚，
   2304 与原生差别很小；M1 Pro 上 HEVC 编码 2304 约 12 ms、2560 约 14 ms、1792 约 8 ms），再与客户端 `maxWidth` 取小；结果仍不到
   1080p 像素数、而服务启动时测得本机硬件编码器在画面像素数超过 1920×1080 时明显更快（M1 Pro：1600×1034 约 16 ms，1792×1158 约
-  9 ms）时，在客户端 `maxWidth`、源尺寸与 2048 px 之内放宽到刚超过 1080p 像素数的宽度。
+  9 ms）时，在客户端 `maxWidth`、源尺寸与 2048 px 之内放宽到刚超过 1080p 像素数的宽度。启动时的测速只是第一个猜测：M1 Pro 上
+  1080p 以下的画面有两种速度（一个 1600×1000 的会话按 60 帧编，头 3–12 s 约 7–11 ms，之后一直约 16–20 ms），测速碰上前一种时
+  （158 次启动里 28 %）会说「没差别」。所以停在 1080p 以下、又能放宽的流自己量：每 60 张新画面的编码中位数到了 13 ms，就换到放宽的
+  宽度（一个关键帧）；在那里的 60 张（先略过 10 张）快了至少 20 % 就留下，之后的流也从那里开始，否则换回去、不再试
+  （`FastWidthTrial`，日志 `encode p50 20.6 ms at 1600px; trying 1792px` / `… 12.3 ms at 1792px; keeping 1792px`）。
+- **慢的画面**：编码超过 100 ms 的画面单独记一行（至多每 5 s 一行）：`slow picture: 312.4 ms (submit 0.1 wait 312.2 pack 0.1
+  new session); live key 1792px 180 KB at 9000 kbps, 4012.3 ms after the last; load 12.3 memory warn thermal nominal`。
 
 **日志**：每条流每 10 s 一行 `stats:`（截屏回调、发出的画面、编码耗时、指针分段数，以及流控：编码器、宽度、码率、RTT、窗口
 最小的排队延迟 `qdmin`、临时天花板 `cap`、上调 / 下调次数 `climbs` / `downs`，有跳过的下调时 `held N`，不是 `wifi` 档时还有档位），
@@ -258,6 +264,8 @@ interface ScreenPlayoutReport {   // 客户端最近约 3 s；除 mode 外都可
   bufferCapMs?: number;           // 抖动缓冲深度的上限（smooth；100）
   net?: ScreenNetReport;          // 客户端这边的网络（见「网络质量」）
   audio?: ScreenAudioReport;      // 声音流开着时的声音播放
+  firstPictureMs?: number;        // 每条流一次（它的第一幅画面显示之后的第一份报告）：请求这条流 → 第一幅画面显示（ms）
+  visitToPictureMs?: number;      // 同上，从这次打开页面算起（只在这次的第一条流上）；服务端记一行 `phone: first picture 412 ms after asking, …`
 }
 interface ScreenAudioReport {     // 计数（underruns … cuts）与 stretchMs 是自上一份带 audio 的报告以来的
   outputMs: number;               // AVAudioSession.outputLatency（0…1000）

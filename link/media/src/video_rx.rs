@@ -68,6 +68,14 @@ pub struct VideoReceiveConfig {
     /// While a frame is still arriving its deadline follows its newest original shard (a big key frame at a low
     /// rate takes longer than `max_deadline` to stream in), up to this long after its first shard.
     pub max_streaming: Micros,
+    /// A frame past its deadline isn't given up while the path is silent: nothing of any kind (audio, other frames)
+    /// has come since its deadline, or for `silence`. A radio that goes away (Wi-Fi power save, a scan; a cell's
+    /// scheduling) holds the datagrams 80–250 ms and then delivers them together: a frame given up meanwhile costs
+    /// a recovery frame — which the held queue delays too — and its own shards arrive for nothing (a phone's trace
+    /// on home Wi-Fi: 0.4–0.8 s stalls after single losses). Once anything arrives the frame is lost as before; at
+    /// most `silence_hold` past its deadline. NACKs still go meanwhile.
+    pub silence: Micros,
+    pub silence_hold: Micros,
 }
 
 impl Default for VideoReceiveConfig {
@@ -95,6 +103,8 @@ impl Default for VideoReceiveConfig {
             quiet_late_max: Micros::from_millis(60),
             max_missing_nack: 8,
             max_streaming: Micros::from_secs(1),
+            silence: Micros::from_millis(20),
+            silence_hold: Micros::from_millis(400),
         }
     }
 }
@@ -321,6 +331,8 @@ pub(crate) struct VideoStreamReceiver {
     stall_max: VecDeque<(Micros, Micros)>,
     /// Smoothed verdicts on quiet-timer NACKs: 1 = the shard was only late.
     quiet_late: f64,
+    /// When the last media datagram of any channel arrived (`hear`): the path's silence.
+    heard: Option<Micros>,
     /// Every frame's fate, for the app's trace.
     pub(crate) traces: TraceQueue<RxTrace>,
 }
@@ -342,6 +354,7 @@ impl VideoStreamReceiver {
             pending_nacks: Vec::new(),
             stats: VideoRxStats::default(),
             delivered_times: VecDeque::new(),
+            heard: None,
             rtt: Micros::from_millis(100),
             rtt_p50: Micros::from_millis(100),
             path_loss: 0.0,
@@ -788,6 +801,18 @@ impl VideoStreamReceiver {
     }
 
     /// Deliver what can be delivered, declare frames past their deadline lost, skip what can't be used.
+    /// A media datagram (any channel) arrived now.
+    pub(crate) fn hear(&mut self, now: Micros) {
+        self.heard = Some(now);
+    }
+
+    /// `f` is past its deadline (or can't complete) but the path is silent: wait (`VideoReceiveConfig::silence`).
+    fn held(&self, now: Micros, f: &Frame) -> bool {
+        let Some(heard) = self.heard else { return false };
+        now < f.deadline + self.cfg.silence_hold
+            && (now - heard >= self.cfg.silence || (now >= f.deadline && heard < f.deadline))
+    }
+
     pub(crate) fn advance(&mut self, now: Micros, out: &mut Vec<ReceivedFrame>) {
         self.refresh_quiet(now);
         // No head: it never showed up (a later frame would have made a placeholder for it), so nothing is known.
@@ -823,7 +848,9 @@ impl VideoStreamReceiver {
                 continue;
             }
             // past its deadline, or it can't complete any more: lost now
-            if head.deadline <= now || !head.can_complete(now, self.rtt_p50, self.answer_wait(self.rtt), &self.cfg) {
+            if (head.deadline <= now || !head.can_complete(now, self.rtt_p50, self.answer_wait(self.rtt), &self.cfg))
+                && !self.held(now, head)
+            {
                 let reported = head.lost_reported;
                 let f = self.next_frame;
                 let gone = self.frames.remove(&f);
@@ -849,6 +876,7 @@ impl VideoStreamReceiver {
                 !f.lost_reported
                     && (chain_ok || f.placeholder || f.resync_flag())
                     && !f.can_complete(now, self.rtt_p50, answer, &self.cfg)
+                    && !self.held(now, f)
             })
             .map(|(&n, _)| n)
             .collect();
@@ -1023,7 +1051,13 @@ impl VideoStreamReceiver {
             // and wasn't already), else it waits for the head to pass it and nothing happens then.
             let matters = chain_ok || f.placeholder || f.resync_flag();
             if n == self.next_frame || (matters && !f.lost_reported) {
-                consider(f.deadline);
+                if f.deadline > now || !self.held(now, f) {
+                    consider(f.deadline);
+                }
+                if self.heard.is_some() {
+                    // held at its deadline: decided at the first arrival, or here at the latest
+                    consider(f.deadline + self.cfg.silence_hold);
+                }
             }
             if !matters {
                 continue;
@@ -1324,6 +1358,64 @@ mod tests {
         assert_eq!(p.rx.stats.frames_lost, 1);
         assert!(p.rx.urgent);
         assert_eq!(p.rx.report(ms(44)).lost, vec![2]);
+    }
+
+    /// Frame 2's first shard comes at 10 ms (deadline 85 ms), the rest only at 250 ms: the radio held them.
+    fn held_frame(p: &mut Pair) -> Vec<(VideoHeader, Vec<u8>)> {
+        p.frame(Micros(0), FrameKind::Key, 0, 100, |_| false);
+        p.delivered();
+        let mut q = VecDeque::new();
+        p.tx.send_frame(ms(5), meta(FrameKind::Delta, 0), &[7u8; 3000], 0.0, 1200, &mut q).unwrap();
+        let mut shards: Vec<(VideoHeader, Vec<u8>)> = q
+            .iter()
+            .map(|d| {
+                let (h, b) = VideoHeader::parse(d).unwrap();
+                (h, b.to_vec())
+            })
+            .collect();
+        let (h, b) = shards.remove(0);
+        p.rx.hear(ms(10));
+        p.rx.on_shard(ms(10), &h, &b, ms(50), &mut p.out);
+        shards
+    }
+
+    #[test]
+    fn a_frame_held_by_a_silent_path_is_not_given_up() {
+        let mut p = Pair::new();
+        let rest = held_frame(&mut p);
+        // nothing at all arrives: past its deadline it waits (NACKs may still go)
+        p.rx.advance(ms(150), &mut p.out);
+        p.rx.collect_nacks(ms(150));
+        p.rx.advance(ms(200), &mut p.out);
+        assert_eq!(p.rx.stats.frames_lost, 0);
+        assert!(p.rx.next_timeout(ms(200)).is_some_and(|t| t <= ms(85) + ms(400)));
+        // the held shards come together: the frame is whole, nothing was lost
+        for (h, b) in rest {
+            p.rx.hear(ms(250));
+            p.rx.on_shard(ms(250), &h, &b, ms(50), &mut p.out);
+        }
+        assert_eq!(p.delivered(), vec![2]);
+        assert_eq!(p.rx.stats.frames_lost, 0);
+    }
+
+    #[test]
+    fn a_frame_past_its_deadline_on_a_live_path_is_lost() {
+        let mut p = Pair::new();
+        held_frame(&mut p);
+        // something else arrives after its deadline (sound, another stream): the path delivers, the shards are gone
+        p.rx.hear(ms(90));
+        p.rx.advance(ms(90), &mut p.out);
+        assert_eq!(p.rx.stats.frames_lost, 1);
+    }
+
+    #[test]
+    fn a_silent_path_holds_a_frame_only_so_long() {
+        let mut p = Pair::new();
+        held_frame(&mut p);
+        p.rx.advance(ms(400), &mut p.out);
+        assert_eq!(p.rx.stats.frames_lost, 0);
+        p.rx.advance(ms(85) + ms(400), &mut p.out);
+        assert_eq!(p.rx.stats.frames_lost, 1);
     }
 
     #[test]

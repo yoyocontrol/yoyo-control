@@ -259,6 +259,9 @@ impl ClientMedia {
             if let Some(t) = wire::media_tseq(d) {
                 self.arrivals.on_arrival(t, now);
                 self.last_media = Some(now);
+                for v in self.video.values_mut() {
+                    v.hear(now);
+                }
                 self.next_feedback.get_or_insert(now + self.cfg.feedback_interval);
                 return self.on_media(now, ch, d);
             }

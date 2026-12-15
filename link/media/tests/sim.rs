@@ -9,7 +9,8 @@ fn show(r: &Report) {
     println!(
         "           input {} discrete / {} moves, p50 {:.1} p99 {:.1} ms (excess p99 {:.1}); keys {} recovery {}; \
          enc skips {}; down loss {:.2} %; latency p50 {:.0} ms; queue p95 after 5 s {:.1} ms; pacer p95 {:.1} ms; \
-         rate downs {:?}; audio pre-red loss {:.1} %; audio/cursor max {:.0}/{:.0} ms; sent {:.2} Mbps (line {:.2})",
+         rate downs {:?}; audio pre-red loss {:.1} %; audio/cursor max {:.0}/{:.0} ms; sent {:.2} Mbps (line {:.2}); \
+         first frame {:.0} ms; longest stall after a loss {:.0} ms",
         r.input_discrete,
         r.input_moves_applied,
         r.input_p50_ms,
@@ -28,6 +29,8 @@ fn show(r: &Report) {
         r.cursor_max_ms,
         r.true_sent_mbps,
         r.line_sent_mbps,
+        r.first_frame_ms,
+        r.resume_gap_max_ms,
     );
     println!("           server {}", r.server_line);
     println!("           client {}", r.client_line);
@@ -60,6 +63,9 @@ fn table() {
     println!("{}", Report::header());
     let runs = [
         Scenario::new(LinkProfile::lan(), 1),
+        Scenario::new(LinkProfile::wifi(), 1),
+        Scenario::new(LinkProfile::wifi(), 2),
+        Scenario::new(LinkProfile::wifi(), 3),
         Scenario::new(LinkProfile::five_g(), 1),
         scrolling(LinkProfile::five_g().with_rate("5g-scroll", 30_000_000), 1),
         scrolling(LinkProfile::five_g().with_rate("5g-2mbps", 2_000_000), 1),

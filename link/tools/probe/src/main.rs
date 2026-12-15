@@ -7,7 +7,7 @@
 //!     uu-link-probe dial <id> <ip:port>[,<ip:port>…] [--token <t>] [--seconds 10] [--load-mbps 8] [--video] [--download <MiB>]
 //!             [--speed-test [ms]] [--relay <url>] [--bind <ip>]
 //!     uu-link-probe dial-rtc <http://127.0.0.1:47830/rtc> <fingerprint> [same options as dial]
-//!     uu-link-probe watch <id> <ip:port>[,<ip:port>…] [--credential <text>] [--query <stream query>] [--seconds 30]
+//!     uu-link-probe watch <id> <ip:port>[,<ip:port>…] [--credential <text>] [--query <stream query>] [--seconds 30] [--open-after <ms>]
 //!             [--csv <file>] [--h264 <file>] [--relay <url>] [--bind <ip>]
 //!
 //! `serve` (each session's target at least `--floor-mbps`; 0: the rate controller's alone, as a real server's) prints
@@ -73,7 +73,7 @@ fn usage() -> ! {
          \x20      uu-link-probe serve-rtc [serve options]\n\
          \x20      uu-link-probe dial <id> <ip:port>[,…] [--token <t>] [--seconds 10] [--load-mbps 8] [--video] [--download <MiB>] [--speed-test [ms]] [--relay <url>] [--bind <ip>]\n\
          \x20      uu-link-probe dial-rtc <signal url> <fingerprint> [--token <t>] [--seconds 10] [--load-mbps 8] [--video] [--download <MiB>] [--bind <ip>]\n\
-         \x20      uu-link-probe watch <id> <ip:port>[,…] [--credential <text>] [--query <stream query>] [--seconds 30] [--csv <file>] [--h264 <file>] [--relay <url>] [--bind <ip>]"
+         \x20      uu-link-probe watch <id> <ip:port>[,…] [--credential <text>] [--query <stream query>] [--seconds 30] [--open-after <ms>] [--csv <file>] [--h264 <file>] [--relay <url>] [--bind <ip>]"
     );
     exit(2)
 }
@@ -961,7 +961,12 @@ async fn watch(args: &[String]) {
         }
     };
     println!("session ({}): {:.1} ms to welcome, path {:?}", s.transport(), t0.elapsed().as_secs_f64() * 1e3, s.path());
+    // `--open-after <ms>`: ask for the stream this long after `welcome` (a phone's screen page asks a few hundred ms later)
+    if let Some(ms) = flag(args, "--open-after") {
+        tokio::time::sleep(Duration::from_millis(ms.parse().unwrap_or_else(|_| usage()))).await;
+    }
     s.open_video(1);
+    let asked = Instant::now();
     s.send_control(&json!({"t": "video.open", "id": 1, "query": query})).await.unwrap();
     // the control stream: what the server says about the stream
     {
@@ -1034,6 +1039,9 @@ async fn watch(args: &[String]) {
                     let now = Instant::now();
                     let wall = micros_now();
                     let e2e_ms = (wall as f64 - f.meta.capture_us as f64) / 1e3;
+                    if last_at.is_none() {
+                        println!("watch: first picture {:.1} ms after video.open", (now - asked).as_secs_f64() * 1e3);
+                    }
                     let gap_ms = last_at.map_or(0.0, |t| (now - t).as_secs_f64() * 1e3);
                     last_at = Some(now);
                     let _ = s.frame_decoded(f.stream, f.frame, true);

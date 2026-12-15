@@ -123,6 +123,31 @@ impl LinkProfile {
         }
     }
 
+    /// Home Wi-Fi on the same LAN: 3 ms one way, 3 ms jitter, 0.1 % random loss, a stall of 80–250 ms every ~8 s
+    /// (the radio away: power save, a scan, AWDL; nothing lost, held, then delivered together), a 20–60 ms fade
+    /// every ~20 s, 80 Mbps with a 30 ms queue. Modelled on a phone's field trace (docs/LINK.md「逐帧跟踪」: round trip
+    /// p50 10 ms, max 117–240 ms; frames given up while their shards were held).
+    pub fn wifi() -> LinkProfile {
+        LinkProfile {
+            name: "wifi",
+            delay: Micros::from_millis(3),
+            jitter: Micros::from_millis(3),
+            loss: 0.001,
+            fades_per_s: 0.05,
+            fade: (Micros::from_millis(20), Micros::from_millis(60)),
+            stalls_per_s: 0.12,
+            stall: (Micros::from_millis(80), Micros::from_millis(250)),
+            rate_bps: Some(80_000_000),
+            queue: Micros::from_millis(30),
+            rate_change: None,
+            reorder: 0.0,
+            reorder_delay: Micros::ZERO,
+            blackout: None,
+            after_blackout: Micros::ZERO,
+            overhead: 48,
+        }
+    }
+
     /// 35 ms one way, 15 ms jitter, 1 % random loss, fades of 5–20 ms (0.2 % of the time), 30 Mbps with a 60 ms
     /// queue, a little reordering.
     pub fn five_g() -> LinkProfile {
@@ -702,7 +727,11 @@ pub struct Scenario {
 
 impl Scenario {
     pub fn new(profile: LinkProfile, seed: u64) -> Scenario {
-        let network = if profile.name == "lan" { NetworkProfile::Lan } else { NetworkProfile::Cellular };
+        let network = if profile.name == "lan" || profile.name == "wifi" {
+            NetworkProfile::Lan
+        } else {
+            NetworkProfile::Cellular
+        };
         Scenario {
             profile,
             seed,
@@ -786,6 +815,10 @@ pub struct Report {
     pub key_frames: u64,
     pub recovery_frames: u64,
     /// Capture → delivery (ms).
+    /// The first frame delivered, from the start (ms): the stream's first picture.
+    pub first_frame_ms: f64,
+    /// The longest gap between frames shown with frames lost or skipped in between (ms).
+    pub resume_gap_max_ms: f64,
     pub latency_p50_ms: f64,
     pub latency_p95_ms: f64,
     /// Bottleneck queueing delay of downlink datagrams, and the time they waited in the pacer (ms).
@@ -963,6 +996,7 @@ pub fn run(s: &Scenario) -> Report {
     let mut cursor_ms: Vec<f64> = Vec::new();
     let mut gaps_ms: Vec<f64> = Vec::new();
     let mut last_shown: Option<(u32, Micros)> = None;
+    let mut first_frame: Option<Micros> = None;
     let stats_from = start + Micros::from_secs(5);
     let mut server_from: Option<crate::stats::MediaStats> = None;
     let mut server_to: Option<crate::stats::MediaStats> = None;
@@ -1120,6 +1154,7 @@ pub fn run(s: &Scenario) -> Report {
                         gaps_ms.push((now - at).as_millis_f64());
                     }
                     last_shown = Some((f.frame, now));
+                    first_frame.get_or_insert(now);
                     // `delivered_at` is on the client's clock
                     let delivered = if s.client_clock.is_empty() { f.delivered_at } else { now };
                     latencies.push((delivered - info.at).as_millis_f64());
@@ -1275,6 +1310,8 @@ pub fn run(s: &Scenario) -> Report {
         encoder_skips: enc.skips,
         key_frames: tx.key_frames,
         recovery_frames: tx.recovery_frames,
+        first_frame_ms: first_frame.map_or(-1.0, |t| (t - start).as_millis_f64()),
+        resume_gap_max_ms: gaps_ms.iter().copied().fold(0.0, f64::max),
         latency_p50_ms: percentile(latencies.iter().copied(), 0.5).unwrap_or(0.0),
         latency_p95_ms: percentile(latencies.iter().copied(), 0.95).unwrap_or(0.0),
         queue_p95_ms: percentile(down.stats.queue_ms.iter().map(|q| q.1), 0.95).unwrap_or(0.0),

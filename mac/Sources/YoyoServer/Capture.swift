@@ -301,9 +301,14 @@ final class FrameStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     let showsCursor: Bool
     /// `cursor=client`: the pointer the stream sends as cursor parts (set before the stream's loop starts).
     var pointer: DisplayCursorFeed?
-    /// Every callback, for a link session's trace (set before the capture starts): its `SCFrameStatus` (-1: none),
-    /// whether the fps gate dropped it, the newest accepted picture's number, and display → callback (ms).
-    var onTrace: (@Sendable (_ status: Int, _ gated: Bool, _ seq: Int, _ latencyMs: Double?) -> Void)?
+    /// Every callback, for a link session's trace (may be set while the capture runs: one started ahead,
+    /// CapturePrestart.swift): its `SCFrameStatus` (-1: none), whether the fps gate dropped it, the newest accepted
+    /// picture's number, and display → callback (ms).
+    var onTrace: (@Sendable (_ status: Int, _ gated: Bool, _ seq: Int, _ latencyMs: Double?) -> Void)? {
+        get { cond.lock(); defer { cond.unlock() }; return traceHook }
+        set { cond.lock(); traceHook = newValue; cond.unlock() }
+    }
+    private var traceHook: (@Sendable (_ status: Int, _ gated: Bool, _ seq: Int, _ latencyMs: Double?) -> Void)?
     private let queue = DispatchQueue(label: "yoyo-control.stream")
     private let cond = NSCondition()
     private var stream: SCStream?
@@ -423,8 +428,8 @@ final class FrameStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             }
         }
         defer {
-            if let onTrace {
-                cond.lock(); let n = seq; cond.unlock()
+            cond.lock(); let n = seq, hook = traceHook; cond.unlock()
+            if let onTrace = hook {
                 onTrace(status.map { $0.rawValue } ?? -1, gated, n, latencyMs)
             }
         }

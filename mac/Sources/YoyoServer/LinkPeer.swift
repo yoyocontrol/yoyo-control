@@ -69,6 +69,8 @@ final class LinkPeer: @unchecked Sendable {
                 Task { await self.traceLoop(trace) }
             }
         }
+        // a session here is the screen being opened: its capture starts now, with what this device asked for last time
+        CapturePrestart.shared.sessionOpened(device: device.id)
         if let authority {
             authority.session("opened", device: device)
             controlToken = authority.observe { [weak self] holder in self?.controlChanged(authorityHolder: holder) }
@@ -97,6 +99,7 @@ final class LinkPeer: @unchecked Sendable {
             if let authority { authority.removeObserver(token) } else { server?.control.removeObserver(token) }
         }
         authority?.session("closed", device: device)
+        CapturePrestart.shared.sessionClosed(device: device.id)
         traceStop.set()
         outbox.finish()
     }

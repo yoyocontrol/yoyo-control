@@ -327,6 +327,7 @@ enum Router {
         let display = setup.params.display
         let frames = FrameStream(setup.params, fps: fps, showsCursor: !setup.options.cursorClient)
         defer { frames.stop() }
+        let warm = setup.warmEncoder(ltr: false)
         try frames.start(fps: fps)
         // a capture that stops before its first frame is an error; a slow one keeps going (late frames still go out)
         let why = "no ScreenCaptureKit frame in \(Int((firstFrameWait * 1000).rounded())) ms"
@@ -336,7 +337,7 @@ enum Router {
         case .failed: throw HTTPError(503, "display \(display): \(why)")
         }
         log("display \(display): stream open (\(setupLine(setup, frames)))")
-        try serveCapture(req, conn, frames, setup, status: status)
+        try serveCapture(req, conn, frames, setup, status: status, warm: warm)
     }
 
     /// How long a new stream waits for ScreenCaptureKit's first complete frame before its head goes out.
@@ -351,6 +352,13 @@ enum Router {
         var fps: Int
         /// The width past 1080p's area the stream may switch to when it encodes slowly (`FastWidthTrial`); nil: none.
         var fastWidth: Int?
+
+        /// The stream's encoder, warmed at the capture's size while the capture starts (`WarmEncoder`).
+        func warmEncoder(ltr: Bool) -> WarmEncoder {
+            let size = Displays.targetSize(params.display, maxWidth: params.maxWidth)
+            return WarmEncoder(codec: codec, bitrate: StreamTuning.current.limited(toKbps: options.maxKbps).startKbps * 1000,
+                               frameRate: fps, ltr: ltr, width: size.width, height: size.height)
+        }
     }
 
     static func captureSetup(_ req: HTTPRequest) throws -> CaptureSetup {
@@ -376,7 +384,7 @@ enum Router {
     /// Serve a started ScreenCaptureKit capture as the response: head, status parts, then video parts until the client
     /// hangs up.
     private static func serveCapture(_ req: HTTPRequest, _ conn: Connection, _ frames: FrameStream, _ setup: CaptureSetup,
-                                     status: Bool) throws {
+                                     status: Bool, warm: WarmEncoder? = nil) throws {
         let display = setup.params.display
         let id = setup.options.streamID
         var head: [(String, String)] = [
@@ -396,6 +404,7 @@ enum Router {
         o.tuning = StreamTuning.current.limited(toKbps: setup.options.maxKbps)
         o.statsInterval = 10
         o.fastWidth = setup.fastWidth
+        o.warm = warm
         // cursor=client (the pictures leave the pointer out): the pointer as cursor parts.
         var pointer: DisplayPointerTracker?
         if !frames.showsCursor {

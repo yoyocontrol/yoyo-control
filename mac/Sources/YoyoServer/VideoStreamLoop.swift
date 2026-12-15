@@ -85,6 +85,9 @@ struct VideoStreamOptions {
     var ltr = false
     /// A link session's trace: one `enc` record per encoded picture, `drop` per one the encoder dropped; nil: none.
     var trace: ((_ type: String, _ fields: [String: Any]) -> Void)?
+    /// An encoder warmed while the capture started (`WarmEncoder`); the loop takes it when it was made for the same
+    /// codec, frame rate and long-term references, else makes its own.
+    var warm: WarmEncoder?
 
     init(codec: VideoCodec, label: String = "video: stream") {
         self.codec = codec
@@ -307,8 +310,9 @@ extension Router {
     static func videoStreamLoop(_ source: VideoPictureSource, sink: VideoStreamSink, _ o: VideoStreamOptions) {
         let clock = StreamClock.now
         let t = o.tuning
-        let encoder = VideoEncoder(codec: o.codec, bitrate: t.startKbps * 1000, expectedFrameRate: Int((1 / o.interval).rounded()),
-                                   ltr: o.ltr)
+        let frameRate = Int((1 / o.interval).rounded())
+        let encoder = o.warm?.take(codec: o.codec, frameRate: frameRate, ltr: o.ltr, bitrate: t.startKbps * 1000)
+            ?? VideoEncoder(codec: o.codec, bitrate: t.startKbps * 1000, expectedFrameRate: frameRate, ltr: o.ltr)
         let codecName = o.codec.rawValue
         let label = o.label
         let feed = source.cursorFeed
@@ -679,3 +683,37 @@ extension Router {
     }
 }
 #endif
+
+/// A stream's encoder made and warmed (`VideoEncoder.warmUp`) on another thread while ScreenCaptureKit starts: the
+/// capture's start (~140 ms: the shareable content, then `startCapture`) and the encoder's (~50 ms: the session and its
+/// first picture) no longer add up before the first picture goes out.
+final class WarmEncoder: @unchecked Sendable {
+    let codec: VideoCodec
+    let frameRate: Int
+    let ltr: Bool
+    private let encoder: VideoEncoder
+    private let done = DispatchSemaphore(value: 0)
+
+    init(codec: VideoCodec, bitrate: Int, frameRate: Int, ltr: Bool, width: Int, height: Int) {
+        self.codec = codec
+        self.frameRate = frameRate
+        self.ltr = ltr
+        let encoder = VideoEncoder(codec: codec, bitrate: bitrate, expectedFrameRate: frameRate, ltr: ltr)
+        self.encoder = encoder
+        let done = done
+        // the stream's own threads are user-interactive (the hardware encoder inherits the QoS)
+        DispatchQueue.global(qos: .userInteractive).async {
+            encoder.warmUp(width: width, height: height)
+            done.signal()
+        }
+    }
+
+    /// The warmed encoder (waits for the warm-up) when it was made for these settings, at this bit rate; nil: not.
+    func take(codec: VideoCodec, frameRate: Int, ltr: Bool, bitrate: Int) -> VideoEncoder? {
+        done.wait()
+        done.signal()  // a second take (none expected) doesn't block
+        guard codec == self.codec, frameRate == self.frameRate, ltr == self.ltr else { return nil }
+        encoder.setBitrate(bitrate)
+        return encoder
+    }
+}

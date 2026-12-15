@@ -199,7 +199,7 @@ extension Router {
     /// A link session's `video.open`: `/stream`'s request (the same query, parsed the same way) into `sink` until it is
     /// closed, the session ends or the capture stops. `opened` gets what the HTTP response head would say. Throws an
     /// HTTPError for what `/stream` answers with an error status.
-    static func linkStream(_ req: HTTPRequest, sink: LinkVideoSink, label: String,
+    static func linkStream(_ req: HTTPRequest, sink: LinkVideoSink, label: String, device: String? = nil,
                            opened: (_ headers: [String: String], _ width: Int, _ height: Int, _ codec: VideoCodec) -> Void) throws {
         PointerHolds.shared.streamOpened()
         defer { PointerHolds.shared.streamClosed() }
@@ -230,7 +230,10 @@ extension Router {
             let wantsStatus = try statusRequested(req)
             let setup = try captureSetup(req)
             let display = setup.params.display
-            let frames = FrameStream(setup.params, fps: setup.fps, showsCursor: !setup.options.cursorClient)
+            // the capture this device's session started ahead (CapturePrestart.swift); its query is remembered for next time
+            let ahead = device.flatMap { CapturePrestart.shared.take(device: $0, setup: setup) }
+            if let device { CapturePrestart.shared.remember(device: device, query: req.query) }
+            let frames = ahead?.frames ?? FrameStream(setup.params, fps: setup.fps, showsCursor: !setup.options.cursorClient)
             if let trace = sink.trace {
                 frames.onTrace = { status, gated, seq, latencyMs in
                     trace.write("cap", ["st": status, "gated": gated, "seq": seq,
@@ -238,18 +241,20 @@ extension Router {
                 }
             }
             cleanup.append { frames.stop() }
-            try frames.start(fps: setup.fps)
+            let warm = ahead?.warm ?? setup.warmEncoder(ltr: true)
+            if ahead == nil { try frames.start(fps: setup.fps) }
             let why = "no ScreenCaptureKit frame in \(Int((firstFrameWait * 1000).rounded())) ms"
             switch frames.firstFrame(within: firstFrameWait) {
             case .firstFrame: break
             case .noFirstFrame: log("display \(display): \(why); keeping ScreenCaptureKit")
             case .failed: throw HTTPError(503, "display \(display): \(why)")
             }
-            log("display \(display): \(label) open (\(setupLine(setup, frames)))")
+            log("display \(display): \(label) open (\(setupLine(setup, frames))\(ahead != nil ? ", capture started ahead" : ""))")
             o = VideoStreamOptions(codec: setup.codec, label: label)
             o.interval = 1 / Double(setup.fps)
             o.tuning = StreamTuning.current.limited(toKbps: setup.options.maxKbps)
             o.fastWidth = setup.fastWidth
+            o.warm = warm
             if !frames.showsCursor {
                 let tracker = DisplayPointerTracker(display: display)
                 tracker.start()
@@ -319,7 +324,7 @@ extension LinkPeer {
         let t = Thread { [self] in
             var reason = "ended"
             do {
-                try Router.linkStream(req, sink: sink, label: label) { headers, width, height, codec in
+                try Router.linkStream(req, sink: sink, label: label, device: device.id) { headers, width, height, codec in
                     session.openVideo(stream: id)
                     send(["t": "video.opened", "id": Int(id), "codec": codec.rawValue, "width": width, "height": height,
                           "headers": headers])

@@ -136,6 +136,23 @@ public final class VideoEncoder {
         return buffer
     }
 
+    /// Make the session for a `width` × `height` stream and encode one black picture into it, thrown away. A new
+    /// session's first picture takes ~40–50 ms more than the ones after it (M1 Pro, HEVC and H.264 alike); warmed while
+    /// the capture starts, the stream's first real picture (a forced key frame) doesn't pay that. A first picture of
+    /// another size makes a new session as before.
+    func warmUp(width: Int, height: Int) {
+        guard let buffer = makeInputBuffer(width: width, height: height) else { return }
+        if CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess {
+            if let base = CVPixelBufferGetBaseAddress(buffer) { memset(base, 0, CVPixelBufferGetDataSize(buffer)) }
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+        }
+        _ = encodeFrame(buffer, time: StreamClock.now(), forceKey: true)
+        warmedUp = true
+    }
+
+    /// `warmUp` ran on this encoder (its first real picture is not a new session's).
+    private(set) var warmedUp = false
+
     /// Tag a BGRA buffer as BT.709 (what the session converts with and signals in the VUI).
     public static func tagColor(_ buffer: CVPixelBuffer) {
         CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)

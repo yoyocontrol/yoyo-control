@@ -1,4 +1,5 @@
 import CoreGraphics
+import QuartzCore
 import XCTest
 @testable import YoyoServer
 
@@ -20,6 +21,15 @@ final class AutomationTests: XCTestCase {
         XCTAssertFalse(core.esc)
         XCTAssertEqual(core.set(active: false, label: ""), [], "already inactive")
         XCTAssertEqual(core.set(active: true, label: "x"), [.installTap, .showBorder], "every false → true shows the border")
+    }
+
+    /// A border that animates keeps every stream of the display at the full frame rate on a still screen (the window
+    /// is left out of the picture, the frames still come): `AutomationOverlay.borderLayer`.
+    func testTheBorderDoesNotMove() {
+        let border = AutomationOverlay.borderLayer(CGRect(x: 0, y: 0, width: 1440, height: 900))
+        XCTAssertNil(border.animationKeys())
+        XCTAssertEqual(border.opacity, 1)
+        XCTAssertEqual(border.path?.boundingBox, AutomationOverlayGeometry.borderRect(CGRect(x: 0, y: 0, width: 1440, height: 900)))
     }
 
     func testNoTapMeansNoEsc() {

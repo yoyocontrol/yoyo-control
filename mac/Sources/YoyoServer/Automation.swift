@@ -9,7 +9,9 @@ import QuartzCore
 // keyboard tap that turns a bare Escape into `{"type":"abort","reason":"esc"}` on `/events` (the key itself is
 // swallowed). The border windows ignore the mouse, sit on every Space, and are never in a picture
 // (`sharingType = .none`, and every capture leaves this process's windows out: Capture.swift, NativeFilter.swift). The
-// state machine (`AutomationCore`) and the geometry are pure; `Automation.shared` runs their effects.
+// border does not move: a window left out of the picture still makes ScreenCaptureKit report a changed frame for
+// every frame it animates, the whole display dirty (see `AutomationOverlay.borderLayer`). The state machine
+// (`AutomationCore`) and the geometry are pure; `Automation.shared` runs their effects.
 
 /// What a state change does.
 enum AutomationEffect: Equatable {
@@ -324,6 +326,26 @@ final class AutomationOverlay {
         windows.forEach { $0.orderFrontRegardless() }
     }
 
+    /// The glowing line along a display's edge (`bounds`: the display in its window's coordinates). It has no
+    /// animation, and must not get one: the window is left out of every picture, but while it changes the compositor
+    /// redraws the display and ScreenCaptureKit hands every stream a "complete" frame with the whole display dirty.
+    /// Measured with the 1.6 s breathing opacity this border used to have, on a still screen (M1 Pro, 1600 px H.264
+    /// stream asked at 60 fps): 57 changed frames a second encoded and sent and never a sharpening pass, against no
+    /// changed frame and the sharpening passes without it; the window server took 71 % of a core against 14 %.
+    static func borderLayer(_ bounds: CGRect) -> CAShapeLayer {
+        let border = CAShapeLayer()
+        border.frame = bounds
+        border.path = CGPath(rect: AutomationOverlayGeometry.borderRect(bounds), transform: nil)
+        border.fillColor = nil
+        border.strokeColor = orange.cgColor
+        border.lineWidth = AutomationOverlayGeometry.lineWidth
+        border.shadowColor = orange.cgColor
+        border.shadowOpacity = 1
+        border.shadowRadius = AutomationOverlayGeometry.glowRadius
+        border.shadowOffset = .zero
+        return border
+    }
+
     private func makeWindow(_ screen: NSScreen) -> NSWindow {
         let window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isOpaque = false
@@ -341,24 +363,7 @@ final class AutomationOverlay {
         view.wantsLayer = true
         let root = view.layer!
 
-        let border = CAShapeLayer()
-        border.frame = bounds
-        border.path = CGPath(rect: AutomationOverlayGeometry.borderRect(bounds), transform: nil)
-        border.fillColor = nil
-        border.strokeColor = Self.orange.cgColor
-        border.lineWidth = AutomationOverlayGeometry.lineWidth
-        border.shadowColor = Self.orange.cgColor
-        border.shadowOpacity = 1
-        border.shadowRadius = AutomationOverlayGeometry.glowRadius
-        border.shadowOffset = .zero
-        let breathe = CABasicAnimation(keyPath: "opacity")
-        breathe.fromValue = 1.0
-        breathe.toValue = 0.55
-        breathe.duration = 1.6
-        breathe.autoreverses = true
-        breathe.repeatCount = .infinity
-        breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        border.add(breathe, forKey: "breathe")
+        let border = Self.borderLayer(bounds)
         root.addSublayer(border)
 
         let label = NSTextField(labelWithString: text)

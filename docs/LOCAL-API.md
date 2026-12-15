@@ -52,7 +52,7 @@ socket；exit 75 表示「请马上再起一个」（不计失败、不退避）
 
 程序要替用户操作这台 Mac 时，先告诉 Yoyo Control，让用户看得见、停得下：
 
-- `POST /automation { active: true, label?: "Claude" }` → 每块屏幕一圈橙色呼吸边框，顶部胶囊
+- `POST /automation { active: true, label?: "Claude" }` → 每块屏幕一圈橙色发光边框（不动：会动的边框让这块屏幕的每条流在画面静止时也满帧发送），顶部胶囊
   「Claude 正在使用这台电脑 · 按 Esc 停止」/ "Claude is using this computer · press Esc to stop"（按系统语言；没有 `label` 时是
   「自动化程序正在使用这台电脑」/ "Automation is using this computer"）。`label` 是谁在操作（一行，≤ 40 个字符，控制字符变空格），
   文案由 Yoyo Control 按系统语言组织，使用方不用管本地化。active 期间再发一次带新 `label` 的请求会重画胶囊。

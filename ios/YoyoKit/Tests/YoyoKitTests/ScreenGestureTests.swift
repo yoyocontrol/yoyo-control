@@ -1020,7 +1020,7 @@ struct ScreenGestureTests {
         let mac = 1_761_170_000.0, host = 5_000.0
         for i in 0..<20 {
             let v27 = core.push(i, macTime: mac + Double(i) / 30, arrival: host + Double(i) / 30 + 0.04 + (i % 3 == 0 ? 0.012 : 0))
-            #expect(v27 == .queued)
+            #expect(v27 == (i == 0 ? .now : .queued))
             _ = core.next(target: host + Double(i) / 30 + 0.2)
         }
         let depth = core.depth, base = core.base

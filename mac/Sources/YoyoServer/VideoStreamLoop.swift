@@ -544,11 +544,25 @@ extension Router {
                     var result: VideoEncodeResult?
                     if let f = source.latest(make: { encoder.makeInputBuffer(width: $0, height: $1) }) {
                         frame = f
+                        var forced = false
                         if let pacing {
                             let (key, options) = pacing.encodeOptions(at: encodeStart)
-                            result = encoder.encodeFrame(f.buffer, time: encodeStart, forceKey: needKey || key, options: options)
+                            forced = needKey || key
+                            result = encoder.encodeFrame(f.buffer, time: encodeStart, forceKey: forced, options: options)
                         } else {
-                            result = encoder.encodeFrame(f.buffer, time: encodeStart, forceKey: wantKey)
+                            forced = wantKey
+                            result = encoder.encodeFrame(f.buffer, time: encodeStart, forceKey: forced)
+                        }
+                        // A key the rate control skipped is encoded again at once, not a frame later: a session
+                        // warmed at a low rate skips its first real picture (a 3.5 Mbps HEVC or H.264 session, 140 ms
+                        // after the warm-up's black key, every time; FirstKeyRetryTests), and the immediate second
+                        // try gives the key at the size the rate asks for. Someone waits on a key (a stream's first
+                        // picture, a recovery).
+                        if forced, case .dropped? = result {
+                            o.trace?("drop", ["seq": Int(f.id.frame), "encMs": LinkTrace.round3((clock() - encodeStart) * 1000),
+                                              "retry": true])
+                            window.drops += 1
+                            result = encoder.encodeFrame(f.buffer, time: clock(), forceKey: true)
                         }
                     }
                     if boost { encoder.setBitrate(normal) }

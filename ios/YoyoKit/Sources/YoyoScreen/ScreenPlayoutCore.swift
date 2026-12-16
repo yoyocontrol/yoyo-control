@@ -142,6 +142,8 @@ struct ScreenPlayout<Picture> {
         var arrival: Double
     }
     private var queue: [Waiting] = []
+    /// The first picture was shown (`push`: it shows at once).
+    private var shownFirst = false
     /// Back from interactive: the depth in use (`level`) rises from the interactive depth to `depth`; `at`: when it was
     /// last advanced (nil until the first picture after).
     private var ramp: (level: Double, at: Double?)?
@@ -255,6 +257,13 @@ struct ScreenPlayout<Picture> {
         guard let macTime else {
             dropped += queue.count
             queue.removeAll()
+            return .now
+        }
+        // The stream's first picture shows at once: nothing is on screen to keep smooth, and someone is waiting for it
+        // (it waited the default depth, 18–33 ms on a LAN, 2026-12-16). Its delay is still the first sample.
+        if !shownFirst {
+            shownFirst = true
+            if sample { _ = observe(delay: arrival - macTime, macTime: macTime, arrival: arrival) }
             return .now
         }
         if interactive {

@@ -54,7 +54,7 @@ struct ScreenPlayoutTests {
             let now = host0 + Double(tick) / hz
             if now > end { break }
             while next < pictures.count, pictures[next].arrival <= now {
-                _ = core.push(next, macTime: pictures[next].macTime, arrival: pictures[next].arrival)
+                if core.push(next, macTime: pictures[next].macTime, arrival: pictures[next].arrival) == .now { shown[next] = now }
                 depths.append((pictures[next].arrival, core.depth))
                 next += 1
             }
@@ -135,21 +135,23 @@ struct ScreenPlayoutTests {
 
     @Test func theQueueNeverGrowsPastItsCapAndOnlyTheNewestDuePictureShows() {
         var core = ScreenPlayout<Int>()
-        // twenty pictures at once (a burst), not yet due: at most twelve wait, the oldest are dropped
+        // twenty pictures at once (a burst), not yet due (the first shows at once): at most twelve wait, the oldest are
+        // dropped
         for i in 0..<20 {
-            #expect(core.push(i, macTime: Self.macEpoch + Double(i) * 0.001, arrival: Self.host0) == .queued)
+            #expect(core.push(i, macTime: Self.macEpoch + Double(i) * 0.001, arrival: Self.host0) == (i == 0 ? .now : .queued))
             #expect(core.queued <= core.config.maxQueue)
         }
-        #expect(core.queued == 12 && core.dropped == 8)
+        #expect(core.queued == 12 && core.dropped == 7)
         #expect(core.next(target: Self.host0) == nil)  // not due yet (the default depth)
         // when they're due (the default depth plus a refresh), the newest shows and the ones before it are dropped
         #expect(core.next(target: Self.host0 + 0.060) == 19)
-        #expect(core.dropped == 19 && core.queued == 0)
+        #expect(core.dropped == 18 && core.queued == 0)
         #expect(core.next(target: Self.host0 + 1) == nil)
     }
 
     @Test func noFrameTimeMeansShowAtOnce() {
         var core = ScreenPlayout<Int>()
+        #expect(core.push(0, macTime: Self.macEpoch - 0.02, arrival: Self.host0 - 0.02) == .now)
         #expect(core.push(1, macTime: Self.macEpoch, arrival: Self.host0) == .queued)
         // an older server's picture has no X-Frame-Time: shown now, and what waited is dropped
         #expect(core.push(2, macTime: nil, arrival: Self.host0 + 0.01) == .now)
@@ -427,6 +429,14 @@ struct ScreenPlayoutTests {
         #expect(plain.depth > 0.045)
         #expect(depths.allSatisfy { $0.depth <= 0.040 + 1e-9 })
         #expect(abs(capped.depth - 0.040) < 1e-9)
+    }
+
+    @Test func aStreamsFirstPictureShowsAtOnce() {
+        var core = ScreenPlayout<Int>()
+        core.lead = 1.0 / 120
+        #expect(core.push(1, macTime: 10, arrival: 100) == .now, "nothing on screen yet: no smoothing to do")
+        #expect(core.push(2, macTime: 10.017, arrival: 100.017) == .queued, "then the jitter buffer")
+        #expect(core.base != nil, "the first picture's delay was sampled")
     }
 
     @Test func theReportCarriesTheBufferCap() throws {

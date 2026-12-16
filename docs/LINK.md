@@ -906,6 +906,9 @@ target/release/uu-link-probe dial-rtc http://127.0.0.1:47830/rtc <fingerprint> -
   实测（同上，`--open-after 250`）：`video.open` 到第一帧 293 ms（起采集约 140 ms：可共享内容 50–80 + `startCapture` 约 80；
   编码器 45 ms；76 KB 关键帧按 5.5 Mbps 放 128 ms）→ 只提前开采集 147 ms → 再加局域网的关键帧突发 37 ms。负载高的 Mac 上起采集
   要一秒多（一份手机的跟踪：负载 54 时第一帧 2.2 s），提前开就藏在手机连上到要流之间。
+  热编码器时的码率若低（3.5 Mbps，外网的起步），VideoToolbox 的低延迟码控会把第一张真画面当超预算跳过（HEVC、H.264 都是，
+  每次都跳；8 Mbps 以上热的不跳），局域网每次开流都白等一帧（约 17–25 ms，跟踪里第一条 `drop`）。视频循环里**要的关键帧被跳过就用同一
+  张立刻再编一次**（跟踪里 `drop` 带 `retry: true`），第二次总能出来、大小也是按码率的（`FirstKeyRetryTests`）。
 - **视频**：`video.open` 的 `query` 按 `/stream` 解析（同一套参数、同样的 400 / 503），跑同一个视频循环（`VideoStreamLoop`：
   有变化才编、refine、keepalive、指针合并），只是出口换成 Link 的 sink：`can_send_frame` 代替确认窗口，媒体层的
   `TargetBitrate.encoder_bps` 代替码率台阶；refine 照样临时加码率，但加到的码率不超过目标 × `fps` × `refineEvery`

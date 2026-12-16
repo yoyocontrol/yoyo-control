@@ -65,7 +65,11 @@ packages/link-web         @yoyocontrol/link-web（浏览器：WebRTC 上的会�
   下载 109 → 127 Mbps，4 条并行 206 → 417 Mbps（中继那段是 TCP）。
 - `addr_info()` = `{id, relays, direct}`：本机网卡地址、路由器映射、对端观察到的地址；`watch_addr` 在变化时通知。
 - 客户端拨 `{id, relays, direct}`：`direct` 是服务端发布的地址 + 配对链接里的。iroh 同时试、打洞、保留多条路径，
-  选 RTT 最好的。
+  数据走哪条由 Link 自己的选路（`path::LinkPathSelector`，两端都装）定：中继只在没有别的路时用；IP 路径比 RTT，**局域网的
+  路径算快 30 ms**（`LAN_RTT_ADVANTAGE`），IPv6 快 3 ms，同一档里新的要快 5 ms 才换（这两条同 iroh 自带的）。为什么：手机和电脑
+  在同一个 Wi-Fi 时，经路由器映射的公网地址绕一圈回来（hairpin）的那条和局域网那条 RTT 差不多，iroh 自带的选路谁先量出来就
+  一直用谁。2026-12-16 手机上连开四次，后两次停在 hairpin 上：起步按外网的 3.5 Mbps（局域网是 12 Mbps），50 KB 的关键帧按
+  5.5 Mbps 节奏发了 80 ms，路由器的 NAT 丢了 11 % 的包、要了一次恢复。局域网那条真的坏了（慢 30 ms 以上）才让给公网的。
 - 网络变了（iOS 的 `NWPathMonitor` 每次更新）就调 `network_changed(iface)`：立刻重新探测地址和路径；`iface` 记进统计。
 - 保活：连接 5 s、每条路径 5 s；空闲 20 s 断开。连接死了会话就结束，由上层的连接器重新竞速。
 - 路径分类（日志、界面）：

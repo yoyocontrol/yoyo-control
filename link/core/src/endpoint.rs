@@ -402,6 +402,7 @@ impl Endpoint {
             .clear_address_lookup()
             .transport_config(transport_config(config.role, TargetBitrate::new(config.initial_target_bps), None))
             .portmapper_config(if portmap { PortmapperConfig::default() } else { PortmapperConfig::Disabled })
+            .path_selector(std::sync::Arc::new(crate::path::LinkPathSelector))
             .clear_ip_transports();
         if config.bind_ips.is_empty() {
             builder = builder

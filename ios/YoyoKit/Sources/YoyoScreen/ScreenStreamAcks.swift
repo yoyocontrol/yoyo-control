@@ -190,6 +190,8 @@ final class ScreenStreamStats: Sendable {
         var audioReport: (@Sendable () -> ScreenAudioReport?)?
         /// The first picture's timing (ms), until a report carries it.
         var firstPicture: (asked: Double, visit: Double?)?
+        /// Sends a report now when one is due (the stream's way: `onReportDue`).
+        var reportNow: (@Sendable (Double) -> Void)?
         /// A link stream's pictures by frame number, until shown (or old), and the finished ones (`takeFrameTrace`).
         var frames: [UInt32: FrameTrace] = [:]
         var framesDone: [FrameTrace] = []
@@ -423,9 +425,19 @@ final class ScreenStreamStats: Sendable {
 
     /// The stream's first picture showed `askedMs` after the stream was asked for (`visitMs`: after the page started),
     /// for the next report.
-    func firstPicture(askedMs: Double, visitMs: Double?) {
-        state.withLock { $0.firstPicture = (askedMs, visitMs) }
+    /// The report goes at once (not with the next picture: a still screen sends none for a long while, and the first
+    /// picture's timing waited for one, or was lost when the page closed first).
+    func firstPicture(askedMs: Double, visitMs: Double?, at now: Double = CACurrentMediaTime()) {
+        let send = state.withLock { s -> (@Sendable (Double) -> Void)? in
+            s.firstPicture = (askedMs, visitMs)
+            s.reportedAt = nil
+            return s.reportNow
+        }
+        send?(now)
     }
+
+    /// How the stream sends a report out of turn (`firstPicture`).
+    func onReportDue(_ send: @escaping @Sendable (Double) -> Void) { state.withLock { $0.reportNow = send } }
 
     /// Where the report's `audio` comes from (nil: no sound stream open).
     func setAudioReport(_ source: (@Sendable () -> ScreenAudioReport?)?) {

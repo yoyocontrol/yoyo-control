@@ -47,6 +47,7 @@ final class ScreenLinkStream: ScreenStreamConnection, @unchecked Sendable {
     }
 
     func start() {
+        stats.onReportDue { [weak self] now in self?.sendReport(at: now) }
         let video = link.openVideo(query: query) { [weak self] event in self?.handle(event) }
         let closeNow = state.withLock { s -> Bool in
             if s.done { return true }
@@ -103,13 +104,7 @@ final class ScreenLinkStream: ScreenStreamConnection, @unchecked Sendable {
 
     /// With a picture: the playout report when one is due, and the link's round trip now and then.
     private func tick(at now: Double) {
-        if let report = stats.takeReport(at: now) {
-            // with every picture's way through this phone since the last one (the Mac's trace)
-            var object = report.json
-            object["frames"] = stats.takeFrameTrace(at: now)
-            object["clock"] = ["hostMs": (now * 1e6).rounded() / 1000, "wallMs": Date().timeIntervalSince1970 * 1000]
-            if let json = try? JSONSerialization.data(withJSONObject: object) { state.withLock { $0.video }?.report(json) }
-        }
+        sendReport(at: now)
         let due = state.withLock { s -> Bool in
             guard s.rttAt.map({ now - $0 >= Self.rttEvery }) ?? true else { return false }
             s.rttAt = now
@@ -118,6 +113,16 @@ final class ScreenLinkStream: ScreenStreamConnection, @unchecked Sendable {
         guard due, let rtt = link.rttMinMs else { return }
         stats.netQuality(ScreenNetQuality(grade: .unknown, rttMs: ScreenNetQuality.Rtt(min: rtt)), at: now)
         onRtt()
+    }
+
+    /// The playout report when one is due, with every picture's way through this phone since the last one (the Mac's
+    /// trace).
+    private func sendReport(at now: Double) {
+        guard let report = stats.takeReport(at: now) else { return }
+        var object = report.json
+        object["frames"] = stats.takeFrameTrace(at: now)
+        object["clock"] = ["hostMs": (now * 1e6).rounded() / 1000, "wallMs": Date().timeIntervalSince1970 * 1000]
+        if let json = try? JSONSerialization.data(withJSONObject: object) { state.withLock { $0.video }?.report(json) }
     }
 
     private func finish(_ error: Error?) {

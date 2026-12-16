@@ -188,6 +188,77 @@ async fn a_tcp_flow_carries_both_directions_and_their_ends() {
     assert_eq!((ss.tcp_opened, ss.tcp_up, ss.tcp_down), (1, cs.tcp_up, cs.tcp_down));
 }
 
+/// A TCP server on loopback that takes connections and never says or closes anything; `seen` counts them.
+async fn silent_server() -> (SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = seen.clone();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((c, _)) = l.accept().await {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            held.push(c);
+        }
+    });
+    (addr, seen)
+}
+
+/// Waits until the server's side of `session` has closed `n` flow connections (false: it did not in `within`).
+async fn closed(session: &Session, n: u64, within: Duration) -> bool {
+    let end = tokio::time::Instant::now() + within;
+    while session.exit_stats().tcp_closed < n {
+        if tokio::time::Instant::now() >= end {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    true
+}
+
+// A connection the client is done with (its end sent) to a far server that never closes: the session's end closes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_flow_ends_with_its_session() {
+    let mut s = server(Some(local())).await;
+    let (target, seen) = silent_server().await;
+    let c = dial(&s, true).await;
+    let served = s.sessions.recv().await.unwrap();
+    let mut f = c.open_flow(&FlowDest::Addr(target)).await.unwrap();
+    f.writer.write_all(b"hello").await.unwrap();
+    assert_eq!(f.reader.status().await.unwrap(), FlowStatus::Connected);
+    f.writer.finish().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(seen.load(std::sync::atomic::Ordering::Relaxed), 1);
+    // held open while the session is: the far server may still answer
+    assert_eq!(served.exit_stats().tcp_closed, 0);
+    c.close(uu_link::CloseCode::Normal, "done").await;
+    assert!(closed(&served, 1, Duration::from_secs(5)).await, "the connection outlived its session");
+}
+
+// …and so does nothing moving for `tcp_half_idle`, in a session that goes on; a connection open both ways is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_flow_ends_when_nothing_moves() {
+    let mut s = server(Some(ExitConfig { tcp_half_idle: Duration::from_millis(300), ..local() })).await;
+    let (target, _) = silent_server().await;
+    let c = dial(&s, true).await;
+    let served = s.sessions.recv().await.unwrap();
+    let mut whole = c.open_flow(&FlowDest::Addr(target)).await.unwrap();
+    whole.writer.write_all(b"hello").await.unwrap();
+    assert_eq!(whole.reader.status().await.unwrap(), FlowStatus::Connected);
+    let mut half = c.open_flow(&FlowDest::Addr(target)).await.unwrap();
+    half.writer.write_all(b"hello").await.unwrap();
+    assert_eq!(half.reader.status().await.unwrap(), FlowStatus::Connected);
+    half.writer.finish().await.unwrap();
+    assert!(closed(&served, 1, Duration::from_secs(5)).await, "the half-closed connection stayed");
+    // the client reads its end
+    assert!(half.reader.read_chunk(16).await.is_err());
+    // the one open both ways is still there
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(served.exit_stats().tcp_closed, 1);
+    drop(whole);
+    assert!(closed(&served, 2, Duration::from_secs(5)).await);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_name_is_resolved_by_the_server() {
     let s = server(Some(local())).await;

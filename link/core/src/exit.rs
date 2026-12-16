@@ -45,6 +45,9 @@ pub const MAX_TCP_FLOWS: u32 = 1024;
 pub const MAX_UDP_FLOWS: usize = 1024;
 /// A UDP flow nobody used for this long is forgotten (its socket closed).
 pub const UDP_IDLE: Duration = Duration::from_secs(120);
+/// A TCP flow with one direction ended and nothing moving in the other for this long is closed (what a NAT gives a
+/// half-closed connection): the far side of a connection the client is done with may never close it.
+pub const TCP_HALF_IDLE: Duration = Duration::from_secs(120);
 /// What one flow's stream may hold unread (QUIC's stream receive window; both sides of an exit session). A stream
 /// moves at most this much a round trip, so the default 1.25 MB is 250 Mbps at 40 ms; this is 800 Mbps at 40 ms and
 /// 210 at 150 ms. Its bound is noq's stream buffer, which closes the connection ("too many gaps in stream buffer")
@@ -96,6 +99,7 @@ pub struct ExitConfig {
     pub max_udp_flows: usize,
     pub connect_timeout: Duration,
     pub udp_idle: Duration,
+    pub tcp_half_idle: Duration,
 }
 
 impl Default for ExitConfig {
@@ -108,6 +112,7 @@ impl Default for ExitConfig {
             max_udp_flows: MAX_UDP_FLOWS,
             connect_timeout: Duration::from_secs(10),
             udp_idle: UDP_IDLE,
+            tcp_half_idle: TCP_HALF_IDLE,
         }
     }
 }
@@ -303,6 +308,8 @@ fn put_addr(out: &mut BytesMut, a: SocketAddr) {
 pub struct ExitCounters {
     pub tcp_opened: AtomicU64,
     pub tcp_failed: AtomicU64,
+    /// The server's: connections it made for flows and has closed again.
+    pub tcp_closed: AtomicU64,
     /// Bytes client → internet / internet → client over TCP flows.
     pub tcp_up: AtomicU64,
     pub tcp_down: AtomicU64,
@@ -319,6 +326,7 @@ pub struct ExitCounters {
 pub struct ExitStats {
     pub tcp_opened: u64,
     pub tcp_failed: u64,
+    pub tcp_closed: u64,
     pub tcp_up: u64,
     pub tcp_down: u64,
     pub udp_up: u64,
@@ -334,6 +342,7 @@ impl ExitCounters {
         ExitStats {
             tcp_opened: l(&self.tcp_opened),
             tcp_failed: l(&self.tcp_failed),
+            tcp_closed: l(&self.tcp_closed),
             tcp_up: l(&self.tcp_up),
             tcp_down: l(&self.tcp_down),
             udp_up: l(&self.udp_up),
@@ -794,10 +803,24 @@ pub(crate) async fn serve_tcp(s: Arc<Inner>, exit: Arc<ExitServer>, mut send: Se
         }
     };
     let _ = tcp.set_nodelay(true);
+    // counted when the connection is closed again, however the flow ends
+    struct Closed(Arc<ExitCounters>);
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            self.0.tcp_closed.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let _closed = Closed(counters.clone());
     if send.write_all(&[FlowStatus::Connected.code()]).await.is_err() {
         return;
     }
     let (mut tcp_r, mut tcp_w) = tcp.into_split();
+    // taken before `down` holds the stream: the client stopped reading, or the session ended
+    let gone = send.stopped();
+    // when bytes last moved, either way (ms since `began`)
+    let began = tokio::time::Instant::now();
+    let moved = AtomicU64::new(0);
+    let touch = || moved.store(began.elapsed().as_millis() as u64, Ordering::Relaxed);
     // client → internet
     let up = async {
         loop {
@@ -808,6 +831,7 @@ pub(crate) async fn serve_tcp(s: Arc<Inner>, exit: Arc<ExitServer>, mut send: Se
                         return false;
                     }
                     counters.tcp_up.fetch_add(b.len() as u64, Ordering::Relaxed);
+                    touch();
                 }
                 Ok(None) => {
                     let _ = tcp_w.shutdown().await;
@@ -831,6 +855,7 @@ pub(crate) async fn serve_tcp(s: Arc<Inner>, exit: Arc<ExitServer>, mut send: Se
                         return false;
                     }
                     counters.tcp_down.fetch_add(n as u64, Ordering::Relaxed);
+                    touch();
                 }
                 Err(_) => {
                     send.reset();
@@ -839,20 +864,54 @@ pub(crate) async fn serve_tcp(s: Arc<Inner>, exit: Arc<ExitServer>, mut send: Se
             }
         }
     };
-    tokio::pin!(up, down);
+    // nothing moved for `tcp_half_idle`
+    let half_idle = exit.config.tcp_half_idle;
+    let quiet = async {
+        loop {
+            let due = began + Duration::from_millis(moved.load(Ordering::Relaxed)) + half_idle;
+            if tokio::time::Instant::now() >= due {
+                return;
+            }
+            tokio::time::sleep_until(due).await;
+        }
+    };
     // an error on either side ends both (dropping the halves resets what is still open); a clean end of one
-    // direction leaves the other running
-    tokio::select! {
-        ok = &mut up => {
-            if ok {
-                down.await;
+    // direction leaves the other running — while its side is there and bytes still come: a far server that never
+    // closes a connection the client is done with would hold it (and its task) for good, past the session's end
+    let cut = {
+        tokio::pin!(up, down);
+        tokio::select! {
+            ok = &mut up => {
+                if ok {
+                    touch();
+                    tokio::select! {
+                        _ = &mut down => false,
+                        // only reading the socket now: the stream's end would go unseen until the next byte
+                        _ = gone => true,
+                        _ = quiet => true,
+                    }
+                } else {
+                    false
+                }
+            }
+            ok = &mut down => {
+                if ok {
+                    touch();
+                    // (the session's end is an error of `up`'s read)
+                    tokio::select! {
+                        _ = &mut up => false,
+                        _ = quiet => true,
+                    }
+                } else {
+                    false
+                }
             }
         }
-        ok = &mut down => {
-            if ok {
-                up.await;
-            }
-        }
+    };
+    if cut {
+        // not the far side's end: the client reads an error, not a clean close
+        send.reset();
+        recv.stop();
     }
 }
 

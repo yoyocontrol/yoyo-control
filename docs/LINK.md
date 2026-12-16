@@ -16,6 +16,7 @@ link/                     Rust workspace（Cargo.lock 提交；rust-toolchain.to
   wasm/   uu-link-wasm      wasm-bindgen → 浏览器（客户端媒体层 ClientMedia）
   tools/  uu-link-netem     UDP 损伤代理；uu-link-probe：serve / dial（QUIC）、serve-rtc / dial-rtc（WebRTC）实测
   vendor/sctp-proto        str0m 的 SCTP（crates.io 0.10.8）加 uu 的补丁（「WebRTC」）
+  vendor/noq-proto         iroh 底下的 QUIC（crates.io 1.4.0）加 uu 的补丁（「拥塞控制」里的「noq 的补丁」）
 scripts/link-apple.sh     YoyoLinkFFI.xcframework + Swift 绑定
 scripts/link-android.sh   Android 的 libuu_link_ffi.so + Kotlin 绑定
 android/link              Android 库（AAR，Kotlin 包 com.yoyocontrol.link）
@@ -376,6 +377,25 @@ BBR 探带宽时会在瓶颈留一点队列，码率控制按延迟把它当拥�
 全程只丢 40 个包、同时的 50 Hz 数据报往返 p50 86.5 ms 0 丢。`bad` 档（单向约 10 % 丢包，成串）丢包率在闸门上下，BBR
 时垮时起：0.5–0.7 Mbps（10 Mbps 的链路），会话不断。
 
+**noq 的补丁**（`link/vendor/noq-proto`，crates.io 1.4.0 的源码，每处标着 `uu patch`；`link/Cargo.toml` 的
+`[patch.crates-io]`）。批量窗口占上风的会话（下载 / 上传、出口）在一条干净的 100 Mbps、往返 40 ms 的路上只有 28 Mbps，
+普通 TCP 有 75–90：查下来是 noq 1.4 的三处，逐个改掉后 28 → 69 → 87 Mbps（下面「出口」的对比表）。
+
+- **BBRv3 的最大带宽窗口每个来回就翻一格。** 它该每个探测周期翻一格（Linux 的 `BBR_ACKS_PROBE_STOPPING → INIT`），noq 没有
+  离开 `ProbeStopping` 的那一步，于是 DOWN / CRUISE 里每个来回都翻：带宽估计只记得最近两个来回，起步时丢一次包把
+  `bw_shortterm` 压下去之后，估计就停在那（100 → 31 Mbps）再也回不来。补丁加上 `AckPhase::Init`，翻一格之后进它。
+- **探带宽时每次三个来回就收。** `maybe_go_down` 拿窗口和 `inflight_longterm` 比来判断「还顶着上限」，可这个 ack 刚把上限
+  抬高过（按字节数抬，几乎每个 ack 都抬），所以总是「没顶着」，带宽没涨满的计数不清零。补丁按抬高之前的上限比。
+- **节拍器把迟到的额度扔了。** 按速率发的那条路（`delay_at_rate`，BBR 给 `pacing_rate` 时走它）桶里最多攒 2 ms 的量，差一个包
+  就让发送方等；等的定时器是用户态的（tokio 1 ms 一格），醒晚了多出来的时间赚到的额度被桶的上限截掉，一直有数据要发的
+  连接实际只发出 BBR 给的速率的 74–81 %，BBR 再把这个量成路径的带宽。补丁：被叫去等的发送方，等的这段时间赚到的都算数
+  （上限 10 ms 的量、256 个包）；闲着的连接的桶照旧是 2 ms。
+- **流重组器把挨着的块当缺口数**（下面「出口」的流窗口）：`Assembler` 里块数超过 2048 就关连接（`too many gaps in stream
+  buffer`），而整包的块它从不合并，有没有缺口都一样——一条流有 2.4 MB 没读走连接就断。补丁：超了先把挨着的块并成一块，
+  还超才算缺口太多。
+
+这几处都不是 uu 特有的，还没报给上游；升 noq 时逐个看上游修了没有，修了的就删。
+
 **只有批量的会话**（`TargetBitrate::set_bulk_only`；出口会话两端都是）：媒体窗口退到最小（16 × MTU），窗口和 pacing 全归
 BBR。否则服务端在局域网 / 回环上起步的媒体目标（12 Mbps）就成了下载的地板，BBR 说了不算。
 
@@ -491,9 +511,10 @@ s→c  u8 状态                                                     0 之后就
   再逐个试（隔 250 ms 起下一个，先连上的赢）。套接字开 `TCP_NODELAY`。
 - 客户端不等状态就可以写（TLS 的 ClientHello 跟着请求走）；连不上时那些字节丢掉，客户端读到非 0 的状态。
 - 一个会话最多 1024 条（`ExitConfig::max_tcp_flows`），再多的回 6；出口会话的并发流上限相应放大。
-- 流的接收窗口 1 875 000 字节（QUIC 缺省 1.25 MB）：一条流一个来回最多走一个窗口，实测 37 ms 的路上 96 MiB 下载
-  208 → 301 Mbps。不能再大：noq 1.4 的流重组器里块数超过 2048 就关连接（`too many gaps in stream buffer`），而整包的块它
-  从不合并，不管有没有缺口——4 MiB 的窗口在 300 Mbps 下 2 s 内就断。服务端一个出口会话所有流合计最多留 32 MiB 没读的。
+- 流的接收窗口 4 000 000 字节（QUIC 缺省 1.25 MB）：一条流一个来回最多走一个窗口（往返 40 ms 时缺省的是 250 Mbps，这个是
+  800；150 ms 时 67 对 210）。上限来自 noq 的流重组器（块数超过 2048 就关连接）：打过补丁的只数真的缺口（「拥塞控制」里的
+  「noq 的补丁」），4 MB 里按最小的包也放不下 2048 个；没打补丁时 4 MiB 的窗口在 300 Mbps 下 2 s 内就断，现在往返 20 ms、
+  丢 5 %、340 Mbps 下传 128 MiB 不断。服务端一个出口会话所有流合计最多留 32 MiB 没读的。
 
 ### UDP：通道 6 的数据报
 
@@ -526,22 +547,40 @@ u8 hdr (通道 6), u8 0x61, u8 atyp | 0x10（分片）, u16 flow, [地址, u16 �
 
 ### 实测
 
-2026-12-15，M 系列 Mac，release。`uu-link-probe target`（一个收发字节的 TCP 服务 + UDP 回声）当网站，`serve --exit local`
+2026-12-15 / 16，M 系列 Mac，release。`uu-link-probe target`（一个收发字节的 TCP 服务 + UDP 回声）当网站，`serve --exit local`
 当出口，`exit-bench` 当客户端（「测试工具」）；本机的几行经 `uu-link-netem`。
 
 | 路径 | 新连接首字节 p50 | 下载 / 上传（一条连接） | 4 条并行 | UDP 往返 p50 |
 | --- | --- | --- | --- | --- |
 | 本机回环（不经出口的直连 TCP：0.6 ms） | 1.4 ms | 760–885 / 890–927 Mbps | 1037 Mbps（8 条） | 0.7–0.9 ms |
-| 单程 20 ms，100 Mbps | 46 ms | 80.9 / 80.7 Mbps | 90.1 Mbps | 44 ms |
-| `5g`（30 Mbps，RTT ≈ 95 ms，丢 1 % + 成串） | 96 ms | 23–25 / 23–25 Mbps | 14–24 Mbps | 94 ms |
-| `bad` | 185 ms（p90 599） | 0.7 / 0.5 Mbps | | 173 ms，19 % 丢 |
-| **公网**：家里的 Mac 当出口，美西的 VPS 当客户端，打洞的直连，RTT 37 ms | 40 ms | 301 / 279 Mbps（96 MiB） | 444 Mbps | 38 ms，0 丢 |
+| 单程 20 ms，100 Mbps | 46 ms | 80.5 / 80.1 Mbps | 92.6 Mbps | 44 ms |
+| `5g`（30 Mbps，RTT ≈ 95 ms，丢 1 % + 成串） | 96–100 ms | 20–26 / 15–26 Mbps | 27 Mbps | 92–94 ms |
+| `bad` | 185 ms（p90 390–600） | 0.7–0.9 / 0.5–0.6 Mbps | | 173 ms，19–33 % 丢 |
+| **公网**：家里的 Mac 当出口，美西的 VPS 当客户端，打洞的直连，RTT 37 ms | 40 ms | 434 / 336 Mbps（256 MiB；96 MiB 282 / 268） | 477 Mbps | 38 ms，0 丢 |
 
-- 公网那一行：同一条路上 `ssh` 管道（普通 TCP）传同样 96 MiB 是 150–400 Mbps，出口不比它慢。那台 VPS（2 核）上客户端进程
-  占 35 %（下载）/ 76 %（上传）的一个核。经出口开一个真的 HTTPS 页面：TLS 握完 203 ms、首字节 307 ms；从 CDN 拉 50 MB
+- 公网那一行：同一条路上 `ssh` 管道（普通 TCP）传 96 MiB 是 150–400 Mbps，出口不比它慢。那台 VPS（2 核）上客户端进程
+  占 89 %（下载）/ 98 %（上传）的一个核：到顶的是它，不是路（流窗口 1.875 MB、noq 没打补丁时是 301 / 279 Mbps）。经出口开一个真的 HTTPS 页面：TLS 握完 203 ms、首字节 307 ms；从 CDN 拉 50 MB
   102 Mbps；对面看到的是家里的地址；默认策略下出口的局域网和回环都连不上（SOCKS 报 2）。
 - 首字节 ≈ 1 个 RTT + 出口连网站的时间，UDP 往返 ≈ RTT：出口这层几乎不加延迟。
-- `5g` 的 4 条并行每次差得多（14–24 Mbps），没查。
+- `5g` 的一条连接每次差得多（上传 15–26 Mbps）：成串的丢包把丢包率推到闸门附近时 BBR 会垮一下。
+
+**和普通 TCP 比**（同一条路、同一个 `target`，`exit-bench --direct` 是不经出口直接连）。问题是「传流」比「传 IP 包」的隧道
+强在哪：IP 包隧道里的 TCP 自己端到端地扛这条路上的丢包，所以隧道最好也就是下表「普通 TCP」那一列（还要再扣封装）。
+2026-12-16，两个 Linux 容器（arm64，内核的 cubic），两头的网卡各挂 `tc netem`（单程的延迟 / 丢包 / 限速，关掉 TSO / GSO / GRO）：
+
+| 路（往返） | 新连接首字节 p50：TCP / 出口 | 下载 / 上传：普通 TCP | 下载 / 上传：经出口 |
+| --- | --- | --- | --- |
+| 100 Mbps，40 ms，不丢 | 102 / 48 ms | 78 / 91 Mbps | 86–88 / 88 Mbps（刚连上就传；先开过 20 条连接再传 71 / 77） |
+| 100 Mbps，40 ms，丢 0.1 % | 98 / 51 ms | 13.4 / 13.7 Mbps | 78 / 80 Mbps |
+| 30 Mbps，42 ms，丢 1 % | 107 / 52 ms | 3.9 / 3.8 Mbps | 25.7 / 24.1 Mbps |
+| 10 Mbps，120 ms，丢 3 % | 267 / 129 ms | 0.8 / 0.9 Mbps | 5.1 / 6.4 Mbps |
+| 1 Gbps，10 ms，不丢 | 27 / 14 ms | 907 / 888 Mbps | 430 / 479 Mbps |
+
+- 有丢包的路上经出口是普通 TCP 的 6–7 倍：丢包那一段由 Link 的拥塞控制带（丢包闸门 + BBR），不是 cubic。成串丢包更悬殊
+  （`loss gemodel` 0.2 % 进、8 % 出的那种，普通 TCP 16 MiB 传了 19 分钟）。
+- 新连接首字节是一半：请求跟着第一个包走，不先握手。
+- 干净的路上打平；千兆上输一半——用户态的 QUIC 每个包都要过加密和系统调用，内核的 TCP 不用（没再往下查）。
+- 表里每一格是一次 4–256 MiB 的传输，不是多次的中位数。
 
 ## 统计与日志
 
@@ -1185,8 +1224,8 @@ Rust 的运行时上跑，里面的 panic 变成 `LinkError.Internal`（发布�
 - 出口只有协议和服务端：客户端那一半（把系统的 VPN 接口给的 IP 包变回流的那层网络栈，iOS 的 Packet Tunnel 扩展有 50 MB 的
   内存上限）和 Swift / Kotlin 的绑定还没做，现在能用它的只有 Rust 的 API 和 probe 的 SOCKS5；Mac 服务端（`YoyoServer`）也还没
   开关。ICMP 不带。IPv6 的目的地要出口自己有 IPv6。
-- noq 的流重组器（上面「出口」）：整包的块不合并，块数一多就关连接，流的接收窗口因此停在 1.875 MB（37 ms 的路上一条流
-  ≈ 300 Mbps，100 ms 上 ≈ 130 Mbps）；要更高得改 noq（合并相邻的块，或只数缺口）。
+- noq 的四处补丁（「拥塞控制」）还没报给上游，`link/vendor/noq-proto` 是整份源码：升 noq 要重新对一遍。
+- 千兆的干净链路上出口只有普通 TCP 的一半（430–480 对 900 Mbps），没查瓶颈在哪一头。
 - 很差的链路（`bad`：单向 10 % 的成串丢包）上批量传输只有链路的 5–7 %：丢包率在闸门的 20 % 上下，BBR 时垮时起。
 - 时钟：往另一个方向偏时（单程延迟越走越小）排队被少算，那时只剩丢包和趋势在管；`rtc` 传输没有往返下限（上面「媒体」）。
   Linux 的媒体时钟还是 CLOCK_MONOTONIC（跟着对时走），帧和声音的时间戳也是它的。

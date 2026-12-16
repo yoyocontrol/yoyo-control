@@ -46,11 +46,11 @@ pub const MAX_UDP_FLOWS: usize = 1024;
 /// A UDP flow nobody used for this long is forgotten (its socket closed).
 pub const UDP_IDLE: Duration = Duration::from_secs(120);
 /// What one flow's stream may hold unread (QUIC's stream receive window; both sides of an exit session). A stream
-/// moves at most this much a round trip, so the default 1.25 MB is 200 Mbps at 40 ms. No larger than this: noq
-/// 1.4 closes the connection ("too many gaps in stream buffer") once a stream holds more than 2048 chunks, and it
-/// never merges full packets' chunks, in order or not — 4 MiB did that within 2 s at 300 Mbps. 1 875 000 bytes is
-/// under 2048 chunks even at the smallest packets (1200-byte MTU, a frame 5/6 of one).
-pub(crate) const FLOW_WINDOW: u32 = 1_875_000;
+/// moves at most this much a round trip, so the default 1.25 MB is 250 Mbps at 40 ms; this is 800 Mbps at 40 ms and
+/// 210 at 150 ms. Its bound is noq's stream buffer, which closes the connection ("too many gaps in stream buffer")
+/// past 2048 chunks: the patched one (`vendor/noq-proto`) joins chunks that touch, so only real holes count, and
+/// 4 000 000 bytes cannot hold 2048 of them even at the smallest packets (1200-byte MTU, a frame 5/6 of one).
+pub(crate) const FLOW_WINDOW: u32 = 4_000_000;
 /// What an exit session's streams may hold unread together on the server.
 pub(crate) const SERVER_RECEIVE_WINDOW: u32 = 32 << 20;
 

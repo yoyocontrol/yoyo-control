@@ -3,7 +3,7 @@
 [workspace]
 resolver = "3"
 members = ["core", "media", "ffi", "node", "wasm", "tools/netem", "tools/probe"]
-exclude = ["vendor/sctp-proto"]
+exclude = ["vendor/sctp-proto", "vendor/noq-proto"]
 
 [workspace.package]
 version = "0.1.0"
@@ -54,8 +54,19 @@ panic = "unwind"
 # sctp-proto (str0m's SCTP) with uu's patches (each marked "uu patch" in the source), among them: empty data channel
 # messages (the rtc streams' FIN) go out as one byte (RFC 8831 §6.6) instead of not at all; DATA for a stream this
 # side stopped reading (a local close) is acknowledged and dropped instead of held until the association aborts.
+#
+# noq-proto (the QUIC iroh runs on; crates.io 1.4.0) with uu's patches (each marked "uu patch" in the source; docs/LINK.md
+# 「拥塞控制」「出口」):
+# - BBRv3's max-bandwidth filter advances once a probe cycle, not once a round trip (it forgot the path's bandwidth two
+#   round trips after any dip, so one loss episode left a transfer at a third of the link);
+# - BBRv3 ends a bandwidth probe on what the window was before this ack raised it (every probe ended after three rounds);
+# - the pacer keeps what a waiting sender earned while its timer was late (a rate-paced sender ran at three quarters of
+#   the controller's rate);
+# - the stream assembler joins chunks that touch before it calls a buffer "too many gaps" (it closed the connection
+#   once a stream held more than 2048 full packets unread, which capped the stream receive window near 2 MB).
 [patch.crates-io]
 sctp-proto = { path = "vendor/sctp-proto" }
+noq-proto = { path = "vendor/noq-proto" }
 
 # The browser's media layer (packages/link-web): wasm-bindgen reads the `target_features` section, which `strip`
 # would remove (it drops the names and debug info itself).

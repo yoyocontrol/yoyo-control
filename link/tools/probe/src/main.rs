@@ -62,6 +62,7 @@ use uu_link::{
 };
 
 mod exit;
+mod tun;
 
 const PING: u8 = 14;
 const LOAD: u8 = 15;
@@ -79,7 +80,8 @@ fn usage() -> ! {
          \x20      uu-link-probe serve … --exit [lan,local]        (an exit: docs/LINK.md「出口」)\n\
          \x20      uu-link-probe target [--port 47990] [--bind <ip>]\n\
          \x20      uu-link-probe socks <id> <ip:port>[,…] [--listen 127.0.0.1:1080] [--token <t>] [--relay <url>] [--bind <ip>]\n\
-         \x20      uu-link-probe exit-bench <id> <ip:port>[,…] --target <ip:port> [--mib 64] [--connects 40] [--parallel 8] [--direct]"
+         \x20      uu-link-probe exit-bench <id> <ip:port>[,…] --target <ip:port> [--mib 64] [--connects 40] [--parallel 8] [--direct]\n\
+         \x20      uu-link-probe tun <id> <ip:port>[,…] [--dev uutun0] [--mtu 1500] [--dns <ip>] [--compact] [--token <t>] [--relay <url>]   (Linux)"
     );
     exit(2)
 }
@@ -134,6 +136,7 @@ async fn main() {
         Some("watch") => watch(&args[1..]).await,
         Some("target") => exit::target(&args[1..]).await,
         Some("socks") => exit::socks(&args[1..]).await,
+        Some("tun") => tun::tun(&args[1..]).await,
         Some("exit-bench") => exit::bench(&args[1..]).await,
         _ => usage(),
     }

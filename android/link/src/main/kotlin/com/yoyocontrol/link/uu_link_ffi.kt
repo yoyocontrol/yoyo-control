@@ -850,6 +850,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_uu_link_ffi_checksum_method_linkendpoint_dial(
     ): Int
+    external fun uniffi_uu_link_ffi_checksum_method_linkendpoint_dial_exit(
+    ): Int
     external fun uniffi_uu_link_ffi_checksum_method_linkendpoint_dial_rtc(
     ): Int
     external fun uniffi_uu_link_ffi_checksum_method_linkendpoint_id(
@@ -872,6 +874,14 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_uu_link_ffi_checksum_method_linklistener_accept_rtc_offer(
     ): Int
+    external fun uniffi_uu_link_ffi_checksum_method_linkpackettunnel_recv(
+    ): Int
+    external fun uniffi_uu_link_ffi_checksum_method_linkpackettunnel_send(
+    ): Int
+    external fun uniffi_uu_link_ffi_checksum_method_linkpackettunnel_stats(
+    ): Int
+    external fun uniffi_uu_link_ffi_checksum_method_linkpackettunnel_stop(
+    ): Int
     external fun uniffi_uu_link_ffi_checksum_method_linksession_can_send_frame(
     ): Int
     external fun uniffi_uu_link_ffi_checksum_method_linksession_close(
@@ -881,6 +891,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_uu_link_ffi_checksum_method_linksession_close_video(
     ): Int
     external fun uniffi_uu_link_ffi_checksum_method_linksession_closed(
+    ): Int
+    external fun uniffi_uu_link_ffi_checksum_method_linksession_exit_available(
     ): Int
     external fun uniffi_uu_link_ffi_checksum_method_linksession_frame_decoded(
     ): Int
@@ -941,6 +953,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_uu_link_ffi_checksum_method_linksession_set_media_stats(
     ): Int
     external fun uniffi_uu_link_ffi_checksum_method_linksession_set_target_bitrate(
+    ): Int
+    external fun uniffi_uu_link_ffi_checksum_method_linksession_start_tunnel(
     ): Int
     external fun uniffi_uu_link_ffi_checksum_method_linksession_stats(
     ): Int
@@ -1075,6 +1089,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_uu_link_ffi_fn_method_linkendpoint_dial(`ptr`: Long,`target`: RustBuffer.ByValue,`hello`: RustBuffer.ByValue,`connectTimeoutMs`: RustBuffer.ByValue,
     ): Long
+    external fun uniffi_uu_link_ffi_fn_method_linkendpoint_dial_exit(`ptr`: Long,`target`: RustBuffer.ByValue,`hello`: RustBuffer.ByValue,`connectTimeoutMs`: RustBuffer.ByValue,`compact`: Byte,
+    ): Long
     external fun uniffi_uu_link_ffi_fn_method_linkendpoint_dial_rtc(`ptr`: Long,`signaler`: Long,`fingerprint`: RustBuffer.ByValue,`hello`: RustBuffer.ByValue,`connectTimeoutMs`: RustBuffer.ByValue,
     ): Long
     external fun uniffi_uu_link_ffi_fn_method_linkendpoint_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1101,6 +1117,18 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_uu_link_ffi_fn_method_linklistener_accept_rtc_offer(`ptr`: Long,`offerJson`: RustBuffer.ByValue,`sourceIp`: RustBuffer.ByValue,
     ): Long
+    external fun uniffi_uu_link_ffi_fn_clone_linkpackettunnel(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_uu_link_ffi_fn_free_linkpackettunnel(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_uu_link_ffi_fn_method_linkpackettunnel_recv(`ptr`: Long,`max`: Int,
+    ): Long
+    external fun uniffi_uu_link_ffi_fn_method_linkpackettunnel_send(`ptr`: Long,`packets`: RustBuffer.ByValue,
+    ): Long
+    external fun uniffi_uu_link_ffi_fn_method_linkpackettunnel_stats(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_uu_link_ffi_fn_method_linkpackettunnel_stop(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_uu_link_ffi_fn_clone_linksession(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_uu_link_ffi_fn_free_linksession(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1115,6 +1143,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_uu_link_ffi_fn_method_linksession_closed(`ptr`: Long,
     ): Long
+    external fun uniffi_uu_link_ffi_fn_method_linksession_exit_available(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     external fun uniffi_uu_link_ffi_fn_method_linksession_frame_decoded(`ptr`: Long,`stream`: Byte,`frame`: Int,`ok`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_uu_link_ffi_fn_method_linksession_hello(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1175,6 +1205,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_uu_link_ffi_fn_method_linksession_set_target_bitrate(`ptr`: Long,`bps`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_uu_link_ffi_fn_method_linksession_start_tunnel(`ptr`: Long,`settings`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     external fun uniffi_uu_link_ffi_fn_method_linksession_stats(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_uu_link_ffi_fn_method_linksession_take_rx_traces(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1477,6 +1509,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_uu_link_ffi_checksum_method_linkendpoint_dial() and 0xFFFF) != 48095) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_uu_link_ffi_checksum_method_linkendpoint_dial_exit() and 0xFFFF) != 49052) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_uu_link_ffi_checksum_method_linkendpoint_dial_rtc() and 0xFFFF) != 42912) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1510,6 +1545,18 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_uu_link_ffi_checksum_method_linklistener_accept_rtc_offer() and 0xFFFF) != 51157) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_uu_link_ffi_checksum_method_linkpackettunnel_recv() and 0xFFFF) != 12983) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_uu_link_ffi_checksum_method_linkpackettunnel_send() and 0xFFFF) != 17626) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_uu_link_ffi_checksum_method_linkpackettunnel_stats() and 0xFFFF) != 38430) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_uu_link_ffi_checksum_method_linkpackettunnel_stop() and 0xFFFF) != 55744) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_uu_link_ffi_checksum_method_linksession_can_send_frame() and 0xFFFF) != 16483) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1523,6 +1570,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_uu_link_ffi_checksum_method_linksession_closed() and 0xFFFF) != 34008) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_uu_link_ffi_checksum_method_linksession_exit_available() and 0xFFFF) != 16669) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_uu_link_ffi_checksum_method_linksession_frame_decoded() and 0xFFFF) != 44060) {
@@ -1613,6 +1663,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_uu_link_ffi_checksum_method_linksession_set_target_bitrate() and 0xFFFF) != 41681) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_uu_link_ffi_checksum_method_linksession_start_tunnel() and 0xFFFF) != 513) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_uu_link_ffi_checksum_method_linksession_stats() and 0xFFFF) != 7628) {
@@ -3870,6 +3923,13 @@ public interface LinkEndpointInterface {
     suspend fun `dial`(`target`: DialTarget, `hello`: Hello, `connectTimeoutMs`: kotlin.ULong?): LinkSession
     
     /**
+     * Dials a server for an exit session (docs/LINK.md「出口」): this side's traffic out through the server, when
+     * the session's `exit_available()` says the server took it. `compact`: for a process with little memory (an
+     * iOS Packet Tunnel extension), with `PacketTunnelSettings::compact` too.
+     */
+    suspend fun `dialExit`(`target`: DialTarget, `hello`: Hello, `connectTimeoutMs`: kotlin.ULong?, `compact`: kotlin.Boolean): LinkSession
+    
+    /**
      * Dials a server over WebRTC the way a browser does (docs/LINK.md「WebRTC」): `signaler` carries the offer to the
      * server's `accept_rtc_offer`; the answer is checked against the pinned identity `fingerprint`. Needs `rtc_port`.
      */
@@ -4129,6 +4189,36 @@ open class LinkEndpoint: Disposable, AutoCloseable, LinkEndpointInterface
         FfiConverterTypeDialTarget.lower(`target`),
         FfiConverterTypeHello.lower(`hello`),
         FfiConverterOptionalULong.lower(`connectTimeoutMs`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_uu_link_ffi_rust_future_poll_u64(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_uu_link_ffi_rust_future_complete_u64(future, continuation) },
+        { future -> UniffiLib.ffi_uu_link_ffi_rust_future_free_u64(future) },
+        // lift function
+        { FfiConverterTypeLinkSession.lift(it) },
+        // Error FFI converter
+        LinkException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Dials a server for an exit session (docs/LINK.md「出口」): this side's traffic out through the server, when
+     * the session's `exit_available()` says the server took it. `compact`: for a process with little memory (an
+     * iOS Packet Tunnel extension), with `PacketTunnelSettings::compact` too.
+     */
+    @Throws(LinkException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `dialExit`(`target`: DialTarget, `hello`: Hello, `connectTimeoutMs`: kotlin.ULong?, `compact`: kotlin.Boolean) : LinkSession {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_uu_link_ffi_fn_method_linkendpoint_dial_exit(
+                uniffiHandle,
+                
+        FfiConverterTypeDialTarget.lower(`target`),
+        FfiConverterTypeHello.lower(`hello`),
+        FfiConverterOptionalULong.lower(`connectTimeoutMs`),
+        FfiConverterBoolean.lower(`compact`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_uu_link_ffi_rust_future_poll_u64(future, callback, continuation) },
@@ -4758,6 +4848,341 @@ public object FfiConverterTypeLinkListener: FfiConverter<LinkListener, Long> {
 //
 
 
+public interface LinkPacketTunnelInterface {
+    
+    /**
+     * The next packets for the device, at most `max` (waits for the first); nil once the tunnel has stopped (its
+     * session ended, or `stop`).
+     */
+    suspend fun `recv`(`max`: kotlin.UInt): List<kotlin.ByteArray>?
+    
+    /**
+     * IP packets the device sent, in order. False once the tunnel has stopped.
+     */
+    suspend fun `send`(`packets`: List<kotlin.ByteArray>): kotlin.Boolean
+    
+    fun `stats`(): PacketTunnelStats
+    
+    /**
+     * Resets every connection and ends `recv`. The session stays.
+     */
+    fun `stop`()
+    
+    companion object
+}
+
+open class LinkPacketTunnel: Disposable, AutoCloseable, LinkPacketTunnelInterface
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_uu_link_ffi_fn_free_linkpackettunnel(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_uu_link_ffi_fn_clone_linkpackettunnel(handle, status)
+        }
+    }
+
+    
+    /**
+     * The next packets for the device, at most `max` (waits for the first); nil once the tunnel has stopped (its
+     * session ended, or `stop`).
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `recv`(`max`: kotlin.UInt) : List<kotlin.ByteArray>? {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_uu_link_ffi_fn_method_linkpackettunnel_recv(
+                uniffiHandle,
+                
+        FfiConverterUInt.lower(`max`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_uu_link_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_uu_link_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_uu_link_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterOptionalSequenceByteArray.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
+     * IP packets the device sent, in order. False once the tunnel has stopped.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `send`(`packets`: List<kotlin.ByteArray>) : kotlin.Boolean {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_uu_link_ffi_fn_method_linkpackettunnel_send(
+                uniffiHandle,
+                
+        FfiConverterSequenceByteArray.lower(`packets`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_uu_link_ffi_rust_future_poll_i8(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_uu_link_ffi_rust_future_complete_i8(future, continuation) },
+        { future -> UniffiLib.ffi_uu_link_ffi_rust_future_free_i8(future) },
+        // lift function
+        { FfiConverterBoolean.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    override fun `stats`(): PacketTunnelStats {
+            return FfiConverterTypePacketTunnelStats.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_uu_link_ffi_fn_method_linkpackettunnel_stats(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Resets every connection and ends `recv`. The session stays.
+     */override fun `stop`()
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_uu_link_ffi_fn_method_linkpackettunnel_stop(
+        it,
+        _status)
+}
+    }
+    
+    
+
+    
+
+    
+
+
+    
+    
+    /**
+     * @suppress
+     */
+    companion object
+    
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLinkPacketTunnel: FfiConverter<LinkPacketTunnel, Long> {
+    override fun lower(value: LinkPacketTunnel): Long {
+        return value.uniffiCloneHandle()
+    }
+
+    override fun lift(value: Long): LinkPacketTunnel {
+        return LinkPacketTunnel(UniffiWithHandle, value)
+    }
+
+    override fun read(buf: ByteBuffer): LinkPacketTunnel {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: LinkPacketTunnel) = 8UL
+
+    override fun write(value: LinkPacketTunnel, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
 public interface LinkSessionInterface {
     
     /**
@@ -4778,6 +5203,11 @@ public interface LinkSessionInterface {
      * Waits for the end of the session.
      */
     suspend fun `closed`(): CloseInfo
+    
+    /**
+     * Whether the server takes this session's traffic out (a session dialed with `dial_exit`, and granted).
+     */
+    fun `exitAvailable`(): kotlin.Boolean
     
     /**
      * Client: the decoder took (`ok`) or failed on a frame.
@@ -4902,6 +5332,12 @@ public interface LinkSessionInterface {
     fun `setMediaStats`(`stats`: MediaStats)
     
     fun `setTargetBitrate`(`bps`: kotlin.ULong)
+    
+    /**
+     * The tunnel of an exit session (docs/LINK.md「隧道」): the IP packets of a VPN interface in, the packets for
+     * it out. One a session.
+     */
+    fun `startTunnel`(`settings`: PacketTunnelSettings): LinkPacketTunnel
     
     fun `stats`(): LinkStats
     
@@ -5123,6 +5559,22 @@ open class LinkSession: Disposable, AutoCloseable, LinkSessionInterface
         UniffiNullRustCallStatusErrorHandler,
     )
     }
+
+    
+    /**
+     * Whether the server takes this session's traffic out (a session dialed with `dial_exit`, and granted).
+     */override fun `exitAvailable`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_uu_link_ffi_fn_method_linksession_exit_available(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
 
     
     /**
@@ -5665,6 +6117,25 @@ open class LinkSession: Disposable, AutoCloseable, LinkSessionInterface
 }
     }
     
+    
+
+    
+    /**
+     * The tunnel of an exit session (docs/LINK.md「隧道」): the IP packets of a VPN interface in, the packets for
+     * it out. One a session.
+     */
+    @Throws(LinkException::class)override fun `startTunnel`(`settings`: PacketTunnelSettings): LinkPacketTunnel {
+            return FfiConverterTypeLinkPacketTunnel.lift(
+    callWithHandle {
+    uniffiRustCallWithError(LinkException) { _status ->
+    UniffiLib.uniffi_uu_link_ffi_fn_method_linksession_start_tunnel(
+        it,
+        
+        FfiConverterTypePacketTunnelSettings.lower(`settings`),_status)
+}
+    }
+    )
+    }
     
 
     override fun `stats`(): LinkStats {
@@ -8271,6 +8742,53 @@ public object FfiConverterTypeEndpointConfig: FfiConverterRustBuffer<EndpointCon
 
 
 /**
+ * What an exit lets its sessions reach beside the internet: `lan` its private networks, `local` the computer
+ * itself (loopback). `dns`: the resolvers for the sessions' name questions (empty: the system's).
+ */
+data class ExitSettings (
+    var `lan`: kotlin.Boolean
+    , 
+    var `local`: kotlin.Boolean
+    , 
+    var `dns`: List<kotlin.String>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeExitSettings: FfiConverterRustBuffer<ExitSettings> {
+    override fun read(buf: ByteBuffer): ExitSettings {
+        return ExitSettings(
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ExitSettings) = (
+            FfiConverterBoolean.allocationSize(value.`lan`) +
+            FfiConverterBoolean.allocationSize(value.`local`) +
+            FfiConverterSequenceString.allocationSize(value.`dns`)
+    )
+
+    override fun write(value: ExitSettings, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`lan`, buf)
+            FfiConverterBoolean.write(value.`local`, buf)
+            FfiConverterSequenceString.write(value.`dns`, buf)
+    }
+}
+
+
+
+/**
  * The frame meta in front of every access unit (`au_len` is filled in by `send_frame`).
  */
 data class FrameMeta (
@@ -8704,6 +9222,135 @@ public object FfiConverterTypeMediaStats: FfiConverterRustBuffer<MediaStats> {
             FfiConverterOptionalULong.write(value.`inputN`, buf)
             FfiConverterOptionalDouble.write(value.`audioLossPct`, buf)
             FfiConverterOptionalUInt.write(value.`audioRed`, buf)
+    }
+}
+
+
+
+/**
+ * `mtu`: the interface's, 1280…1500. `dns`: the resolver addresses the interface was given (routed into it): UDP
+ * port 53 to them goes to the exit's own resolver. `compact`: the buffers of a process with little memory.
+ */
+data class PacketTunnelSettings (
+    var `mtu`: kotlin.UShort
+    , 
+    var `dns`: List<kotlin.String>
+    , 
+    var `compact`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePacketTunnelSettings: FfiConverterRustBuffer<PacketTunnelSettings> {
+    override fun read(buf: ByteBuffer): PacketTunnelSettings {
+        return PacketTunnelSettings(
+            FfiConverterUShort.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PacketTunnelSettings) = (
+            FfiConverterUShort.allocationSize(value.`mtu`) +
+            FfiConverterSequenceString.allocationSize(value.`dns`) +
+            FfiConverterBoolean.allocationSize(value.`compact`)
+    )
+
+    override fun write(value: PacketTunnelSettings, buf: ByteBuffer) {
+            FfiConverterUShort.write(value.`mtu`, buf)
+            FfiConverterSequenceString.write(value.`dns`, buf)
+            FfiConverterBoolean.write(value.`compact`, buf)
+    }
+}
+
+
+
+/**
+ * What a tunnel has carried: packets and bytes from / to the device; TCP connections taken, open now, refused at
+ * the limit, reset as stalled; UDP sockets seen; packets not carried (another protocol, a fragment, no room).
+ */
+data class PacketTunnelStats (
+    var `packetsIn`: kotlin.ULong
+    , 
+    var `bytesIn`: kotlin.ULong
+    , 
+    var `packetsOut`: kotlin.ULong
+    , 
+    var `bytesOut`: kotlin.ULong
+    , 
+    var `tcpFlows`: kotlin.ULong
+    , 
+    var `tcpOpen`: kotlin.ULong
+    , 
+    var `tcpRefused`: kotlin.ULong
+    , 
+    var `tcpShed`: kotlin.ULong
+    , 
+    var `udpFlows`: kotlin.ULong
+    , 
+    var `notCarried`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePacketTunnelStats: FfiConverterRustBuffer<PacketTunnelStats> {
+    override fun read(buf: ByteBuffer): PacketTunnelStats {
+        return PacketTunnelStats(
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PacketTunnelStats) = (
+            FfiConverterULong.allocationSize(value.`packetsIn`) +
+            FfiConverterULong.allocationSize(value.`bytesIn`) +
+            FfiConverterULong.allocationSize(value.`packetsOut`) +
+            FfiConverterULong.allocationSize(value.`bytesOut`) +
+            FfiConverterULong.allocationSize(value.`tcpFlows`) +
+            FfiConverterULong.allocationSize(value.`tcpOpen`) +
+            FfiConverterULong.allocationSize(value.`tcpRefused`) +
+            FfiConverterULong.allocationSize(value.`tcpShed`) +
+            FfiConverterULong.allocationSize(value.`udpFlows`) +
+            FfiConverterULong.allocationSize(value.`notCarried`)
+    )
+
+    override fun write(value: PacketTunnelStats, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`packetsIn`, buf)
+            FfiConverterULong.write(value.`bytesIn`, buf)
+            FfiConverterULong.write(value.`packetsOut`, buf)
+            FfiConverterULong.write(value.`bytesOut`, buf)
+            FfiConverterULong.write(value.`tcpFlows`, buf)
+            FfiConverterULong.write(value.`tcpOpen`, buf)
+            FfiConverterULong.write(value.`tcpRefused`, buf)
+            FfiConverterULong.write(value.`tcpShed`, buf)
+            FfiConverterULong.write(value.`udpFlows`, buf)
+            FfiConverterULong.write(value.`notCarried`, buf)
     }
 }
 
@@ -9310,6 +9957,12 @@ data class ServerSettings (
      * handler answers them with `RpcResponder.accept_duplex` (or as any request). Default off: they get 400.
      */
     var `duplex`: kotlin.Boolean = false 
+    , 
+    /**
+     * An exit (docs/LINK.md「出口」): the sessions that ask for it reach the internet from this computer. nil (the
+     * default): not an exit.
+     */
+    var `exit`: ExitSettings? = null 
     
 ){
     
@@ -9333,6 +9986,7 @@ public object FfiConverterTypeServerSettings: FfiConverterRustBuffer<ServerSetti
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalByteArray.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterOptionalTypeExitSettings.read(buf),
         )
     }
 
@@ -9343,7 +9997,8 @@ public object FfiConverterTypeServerSettings: FfiConverterRustBuffer<ServerSetti
             FfiConverterOptionalULong.allocationSize(value.`maxRequestBody`) +
             FfiConverterBoolean.allocationSize(value.`recoveryOnNack`) +
             FfiConverterOptionalByteArray.allocationSize(value.`identityKey`) +
-            FfiConverterBoolean.allocationSize(value.`duplex`)
+            FfiConverterBoolean.allocationSize(value.`duplex`) +
+            FfiConverterOptionalTypeExitSettings.allocationSize(value.`exit`)
     )
 
     override fun write(value: ServerSettings, buf: ByteBuffer) {
@@ -9354,6 +10009,7 @@ public object FfiConverterTypeServerSettings: FfiConverterRustBuffer<ServerSetti
             FfiConverterBoolean.write(value.`recoveryOnNack`, buf)
             FfiConverterOptionalByteArray.write(value.`identityKey`, buf)
             FfiConverterBoolean.write(value.`duplex`, buf)
+            FfiConverterOptionalTypeExitSettings.write(value.`exit`, buf)
     }
 }
 
@@ -11136,6 +11792,38 @@ public object FfiConverterOptionalTypeRpcHandler: FfiConverterRustBuffer<RpcHand
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeExitSettings: FfiConverterRustBuffer<ExitSettings?> {
+    override fun read(buf: ByteBuffer): ExitSettings? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeExitSettings.read(buf)
+    }
+
+    override fun allocationSize(value: ExitSettings?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeExitSettings.allocationSize(value)
+        }
+    }
+
+    override fun write(value: ExitSettings?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeExitSettings.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeGuardSettings: FfiConverterRustBuffer<GuardSettings?> {
     override fun read(buf: ByteBuffer): GuardSettings? {
         if (buf.get().toInt() == 0) {
@@ -11424,6 +12112,38 @@ public object FfiConverterOptionalSequenceString: FfiConverterRustBuffer<List<ko
 /**
  * @suppress
  */
+public object FfiConverterOptionalSequenceByteArray: FfiConverterRustBuffer<List<kotlin.ByteArray>?> {
+    override fun read(buf: ByteBuffer): List<kotlin.ByteArray>? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterSequenceByteArray.read(buf)
+    }
+
+    override fun allocationSize(value: List<kotlin.ByteArray>?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterSequenceByteArray.allocationSize(value)
+        }
+    }
+
+    override fun write(value: List<kotlin.ByteArray>?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterSequenceByteArray.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.String>> {
     override fun read(buf: ByteBuffer): List<kotlin.String> {
         val len = buf.getInt()
@@ -11442,6 +12162,34 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterString.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceByteArray: FfiConverterRustBuffer<List<kotlin.ByteArray>> {
+    override fun read(buf: ByteBuffer): List<kotlin.ByteArray> {
+        val len = buf.getInt()
+        return List<kotlin.ByteArray>(len) {
+            FfiConverterByteArray.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<kotlin.ByteArray>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterByteArray.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.ByteArray>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterByteArray.write(it, buf)
         }
     }
 }

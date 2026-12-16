@@ -34,6 +34,7 @@ ios/App/testflight.sh                                              # Release 归
 | `YoyoPro` | **产品层**：Yoyo Control 的 StoreKit 付费墙（`ProStore`、`ProPaywall`） | Core |
 | `YoyoTerminal` | 终端页 `YoyoTerminal.makePage(backend:)`（`docs/PROTOCOL.md`「终端」）：SwiftTerm 画终端、键盘上方的键、编辑框、会话菜单、断线自己连回去；屏幕页用 `YoyoScreen.makePage(backend:host:pages:)` 把它放进按钮里。编它要 Xcode 的 Metal Toolchain（SwiftTerm 的着色器） | Core、SwiftTerm 1.18 |
 | `YoyoLinkClient` | uu Link 的手机端（`../docs/LINK.md`「客户端：iOS」）：每个进程一个端点、钥匙串里的钥匙、拨一台电脑的绑定（先核对钉住的指纹）、会话作为 `YoyoScreenLink` 和 RPC 通道（`YoyoLinkConnection`）。只有根 `Package.swift` 找到 YoyoLink（本地 `scripts/link-apple.sh build` 或发布仓库）时才有；YoyoDirect 离不开它 | Core、Connect、YoyoLink |
+| `YoyoExit` | 设备上网的流量经一台电脑的 uu Link 出口出去（`../docs/LINK.md`「客户端：iOS」里的「出口」）：App 的 Packet Tunnel 扩展继承的 `YoyoExitTunnelProvider`（拨出口、配网卡、搬包、断了重拨）和 App 这一侧的开关 `YoyoExitControl`。和 `YoyoLinkClient` 一样要有 YoyoLink 才有；只能真机上跑 | Core、Link、LinkClient |
 
 别的 App 嵌入屏幕页：依赖 `YoyoScreen`（剪贴板页加 `YoyoClipboard`），写自己的 `YoyoBackend`（自己的服务器、隧道、鉴权），
 `YoyoScreen.makePage(backend:host:)` 拿到导航控制器后自己 present。kit 不假设怎么连到电脑：

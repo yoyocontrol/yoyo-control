@@ -682,7 +682,6 @@ extension Router {
         }
     }
 }
-#endif
 
 /// A stream's encoder made and warmed (`VideoEncoder.warmUp`) on another thread while ScreenCaptureKit starts: the
 /// capture's start (~140 ms: the shareable content, then `startCapture`) and the encoder's (~50 ms: the session and its
@@ -717,3 +716,4 @@ final class WarmEncoder: @unchecked Sendable {
         return encoder
     }
 }
+#endif

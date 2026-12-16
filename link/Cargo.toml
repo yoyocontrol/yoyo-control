@@ -2,7 +2,7 @@
 # Node (node/, napi-rs), its client media layer to browsers (wasm/, wasm-bindgen); tools/ has the impairment proxy and the probe CLI.
 [workspace]
 resolver = "3"
-members = ["core", "media", "ffi", "node", "wasm", "tools/netem", "tools/probe"]
+members = ["core", "media", "tunnel", "ffi", "node", "wasm", "tools/netem", "tools/probe"]
 exclude = ["vendor/sctp-proto", "vendor/noq-proto"]
 
 [workspace.package]

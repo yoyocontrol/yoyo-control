@@ -54,6 +54,25 @@ pub(crate) const FLOW_WINDOW: u32 = 4_000_000;
 /// What an exit session's streams may hold unread together on the server.
 pub(crate) const SERVER_RECEIVE_WINDOW: u32 = 32 << 20;
 
+/// What an exit session's client holds: unread in one flow's stream, unread in all of them together, sent and not
+/// yet acknowledged (`None`: noq's bound), datagrams not yet taken.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ClientWindows {
+    pub stream: u32,
+    pub receive: u32,
+    pub send: Option<u64>,
+    pub datagrams: usize,
+}
+
+impl ClientWindows {
+    pub(crate) const FULL: ClientWindows =
+        ClientWindows { stream: FLOW_WINDOW, receive: SERVER_RECEIVE_WINDOW, send: None, datagrams: 4 << 20 };
+    /// `DialOptions::compact`: at most 10 MB in the transport whatever the device's apps do (a stream still moves
+    /// 1 MB a round trip: 200 Mbps at 40 ms, 80 at 100 ms).
+    pub(crate) const COMPACT: ClientWindows =
+        ClientWindows { stream: 1_000_000, receive: 6_000_000, send: Some(3_000_000), datagrams: 1 << 20 };
+}
+
 const KIND_TCP: u8 = 1;
 const ATYP_NAME: u8 = 3;
 const ATYP_V4: u8 = 4;
@@ -436,6 +455,31 @@ impl FlowReader {
             Ok(Some(b)) => {
                 self.counters.tcp_down.fetch_add(b.len() as u64, Ordering::Relaxed);
                 Ok(Some(b))
+            }
+            Ok(None) => {
+                self.recv = None;
+                Ok(None)
+            }
+            Err(e) => {
+                self.recv = None;
+                Err(e)
+            }
+        }
+    }
+
+    /// The far end's next bytes into `buf`: everything that has arrived, up to `buf.len()` (`read_chunk` gives one
+    /// packet's worth at a time; a reader that moves the bytes on in its own pieces reads this way); `None` at the
+    /// far end's FIN.
+    pub async fn read(&mut self, buf: &mut [u8]) -> Result<Option<usize>> {
+        match self.status().await? {
+            FlowStatus::Connected => {}
+            st => return Err(LinkError::Closed(format!("flow {st}"))),
+        }
+        let Some(r) = self.recv.as_mut() else { return Ok(None) };
+        match r.read(buf).await {
+            Ok(Some(n)) => {
+                self.counters.tcp_down.fetch_add(n as u64, Ordering::Relaxed);
+                Ok(Some(n))
             }
             Ok(None) => {
                 self.recv = None;

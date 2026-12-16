@@ -15,8 +15,8 @@ import PackageDescription
 let packageDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
 let linkLocal = FileManager.default.fileExists(atPath: packageDir + "/link/target/apple/YoyoLinkFFI.xcframework/Info.plist")
 let linkRelease: (url: String, checksum: String)? = (
-    url: "https://github.com/yoyocontrol/yoyo-control/releases/download/link-apple-v0.6.4/YoyoLinkFFI-0.6.4.xcframework.zip",
-    checksum: "ca108ba4e03ac42a8198a5413b608598b5d42eb618f1278b1a5193bd3cdec4c7")
+    url: "https://github.com/yoyocontrol/yoyo-control/releases/download/link-apple-v0.6.5/YoyoLinkFFI-0.6.5.xcframework.zip",
+    checksum: "381c1959b7a97764b811319ca0854bfcca7816eac1edcb50480843771f496eb2")
 // Yoyo Control Pro (StoreKit) is the product's, not the open-source kits': the public tree (scripts/public) has no
 // ios/YoyoKit/Sources/YoyoPro, and then this package has no `YoyoPro`.
 let hasPro = FileManager.default.fileExists(atPath: packageDir + "/ios/YoyoKit/Sources/YoyoPro")
@@ -63,6 +63,9 @@ let linkProducts: [Product] = (linkFFI == nil ? [] : [
         /// The phone's side of uu Link for the kits: one endpoint per app, dialing a computer's binding, the session as a
         /// `YoyoScreenLink` and an RPC transport (a link candidate of YoyoConnect for any backend).
         .library(name: "YoyoLinkClient", targets: ["YoyoLinkClient"]),
+        /// The device's traffic out through a computer's uu Link exit: the Packet Tunnel provider an app's extension
+        /// subclasses, and the app's own switch for it (docs/LINK.md「出口」).
+        .library(name: "YoyoExit", targets: ["YoyoExit"]),
     ])
 let baseTargets: [Target] = [
         .target(name: "YoyoCore", path: "ios/YoyoKit/Sources/YoyoCore", resources: [.process("Resources")]),
@@ -86,7 +89,7 @@ let baseTargets: [Target] = [
         .testTarget(
             name: "YoyoKitTests",
             dependencies: ["YoyoCore", "YoyoClipboard", "YoyoConnect", "YoyoScreen", "YoyoDirect", "YoyoAccount"]
-                + (hasPro ? ["YoyoPro"] : []) + linkClient + (linkFFI == nil ? [] : ["YoyoLink"]),
+                + (hasPro ? ["YoyoPro"] : []) + linkClient + (linkFFI == nil ? [] : ["YoyoLink", "YoyoExit"]),
             path: "ios/YoyoKit/Tests/YoyoKitTests"  // ProAccessTests.swift: not in the public tree either
         ),
     ]
@@ -110,6 +113,8 @@ let linkTargets: [Target] = (linkFFI.map { ffi in
             ),
             .target(name: "YoyoLinkClient", dependencies: ["YoyoLink", "YoyoCore", "YoyoConnect"],
                     path: "ios/YoyoKit/Sources/YoyoLinkClient"),
+            .target(name: "YoyoExit", dependencies: ["YoyoLink", "YoyoLinkClient", "YoyoCore"],
+                    path: "ios/YoyoKit/Sources/YoyoExit", linkerSettings: [.linkedFramework("NetworkExtension")]),
         ]
     } ?? [])
 

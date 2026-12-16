@@ -1598,6 +1598,13 @@ public protocol LinkEndpointProtocol: AnyObject, Sendable {
     func dial(target: DialTarget, hello: Hello, connectTimeoutMs: UInt64?) async throws  -> LinkSession
     
     /**
+     * Dials a server for an exit session (docs/LINK.md「出口」): this side's traffic out through the server, when
+     * the session's `exit_available()` says the server took it. `compact`: for a process with little memory (an
+     * iOS Packet Tunnel extension), with `PacketTunnelSettings::compact` too.
+     */
+    func dialExit(target: DialTarget, hello: Hello, connectTimeoutMs: UInt64?, compact: Bool) async throws  -> LinkSession
+    
+    /**
      * Dials a server over WebRTC the way a browser does (docs/LINK.md「WebRTC」): `signaler` carries the offer to the
      * server's `accept_rtc_offer`; the answer is checked against the pinned identity `fingerprint`. Needs `rtc_port`.
      */
@@ -1776,6 +1783,27 @@ open func dial(target: DialTarget, hello: Hello, connectTimeoutMs: UInt64?)async
             rustFutureFunc: {
                 uniffi_uu_link_ffi_fn_method_linkendpoint_dial(
                         self.uniffiCloneHandle(),FfiConverterTypeDialTarget_lower(target),FfiConverterTypeHello_lower(hello),FfiConverterOptionUInt64.lower(connectTimeoutMs)
+                )
+            },
+            pollFunc: ffi_uu_link_ffi_rust_future_poll_u64,
+            completeFunc: ffi_uu_link_ffi_rust_future_complete_u64,
+            freeFunc: ffi_uu_link_ffi_rust_future_free_u64,
+            liftFunc: FfiConverterTypeLinkSession_lift,
+            errorHandler: FfiConverterTypeLinkError_lift
+        )
+}
+    
+    /**
+     * Dials a server for an exit session (docs/LINK.md「出口」): this side's traffic out through the server, when
+     * the session's `exit_available()` says the server took it. `compact`: for a process with little memory (an
+     * iOS Packet Tunnel extension), with `PacketTunnelSettings::compact` too.
+     */
+open func dialExit(target: DialTarget, hello: Hello, connectTimeoutMs: UInt64?, compact: Bool)async throws  -> LinkSession  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_uu_link_ffi_fn_method_linkendpoint_dial_exit(
+                        self.uniffiCloneHandle(),FfiConverterTypeDialTarget_lower(target),FfiConverterTypeHello_lower(hello),FfiConverterOptionUInt64.lower(connectTimeoutMs),FfiConverterBool.lower(compact)
                 )
             },
             pollFunc: ffi_uu_link_ffi_rust_future_poll_u64,
@@ -2129,6 +2157,191 @@ public func FfiConverterTypeLinkListener_lower(_ value: LinkListener) -> UInt64 
 
 
 
+public protocol LinkPacketTunnelProtocol: AnyObject, Sendable {
+    
+    /**
+     * The next packets for the device, at most `max` (waits for the first); nil once the tunnel has stopped (its
+     * session ended, or `stop`).
+     */
+    func recv(max: UInt32) async  -> [Data]?
+    
+    /**
+     * IP packets the device sent, in order. False once the tunnel has stopped.
+     */
+    func send(packets: [Data]) async  -> Bool
+    
+    func stats()  -> PacketTunnelStats
+    
+    /**
+     * Resets every connection and ends `recv`. The session stays.
+     */
+    func stop() 
+    
+}
+open class LinkPacketTunnel: LinkPacketTunnelProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_uu_link_ffi_fn_clone_linkpackettunnel(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_uu_link_ffi_fn_free_linkpackettunnel(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * The next packets for the device, at most `max` (waits for the first); nil once the tunnel has stopped (its
+     * session ended, or `stop`).
+     */
+open func recv(max: UInt32)async  -> [Data]?  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_uu_link_ffi_fn_method_linkpackettunnel_recv(
+                        self.uniffiCloneHandle(),FfiConverterUInt32.lower(max)
+                )
+            },
+            pollFunc: ffi_uu_link_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_uu_link_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_uu_link_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionSequenceData.lift,
+            errorHandler: nil
+            
+        )
+}
+    
+    /**
+     * IP packets the device sent, in order. False once the tunnel has stopped.
+     */
+open func send(packets: [Data])async  -> Bool  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_uu_link_ffi_fn_method_linkpackettunnel_send(
+                        self.uniffiCloneHandle(),FfiConverterSequenceData.lower(packets)
+                )
+            },
+            pollFunc: ffi_uu_link_ffi_rust_future_poll_i8,
+            completeFunc: ffi_uu_link_ffi_rust_future_complete_i8,
+            freeFunc: ffi_uu_link_ffi_rust_future_free_i8,
+            liftFunc: FfiConverterBool.lift,
+            errorHandler: nil
+            
+        )
+}
+    
+open func stats() -> PacketTunnelStats  {
+    return try!  FfiConverterTypePacketTunnelStats_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_uu_link_ffi_fn_method_linkpackettunnel_stats(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Resets every connection and ends `recv`. The session stays.
+     */
+open func stop()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_uu_link_ffi_fn_method_linkpackettunnel_stop(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLinkPacketTunnel: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = LinkPacketTunnel
+
+    public static func lift(_ handle: UInt64) throws -> LinkPacketTunnel {
+        return LinkPacketTunnel(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: LinkPacketTunnel) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LinkPacketTunnel {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: LinkPacketTunnel, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLinkPacketTunnel_lift(_ handle: UInt64) throws -> LinkPacketTunnel {
+    return try FfiConverterTypeLinkPacketTunnel.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLinkPacketTunnel_lower(_ value: LinkPacketTunnel) -> UInt64 {
+    return FfiConverterTypeLinkPacketTunnel.lower(value)
+}
+
+
+
+
+
+
 public protocol LinkSessionProtocol: AnyObject, Sendable {
     
     /**
@@ -2149,6 +2362,11 @@ public protocol LinkSessionProtocol: AnyObject, Sendable {
      * Waits for the end of the session.
      */
     func closed() async  -> CloseInfo
+    
+    /**
+     * Whether the server takes this session's traffic out (a session dialed with `dial_exit`, and granted).
+     */
+    func exitAvailable()  -> Bool
     
     /**
      * Client: the decoder took (`ok`) or failed on a frame.
@@ -2273,6 +2491,12 @@ public protocol LinkSessionProtocol: AnyObject, Sendable {
     func setMediaStats(stats: MediaStats) 
     
     func setTargetBitrate(bps: UInt64) 
+    
+    /**
+     * The tunnel of an exit session (docs/LINK.md「隧道」): the IP packets of a VPN interface in, the packets for
+     * it out. One a session.
+     */
+    func startTunnel(settings: PacketTunnelSettings) throws  -> LinkPacketTunnel
     
     func stats()  -> LinkStats
     
@@ -2421,6 +2645,18 @@ open func closed()async  -> CloseInfo  {
             errorHandler: nil
             
         )
+}
+    
+    /**
+     * Whether the server takes this session's traffic out (a session dialed with `dial_exit`, and granted).
+     */
+open func exitAvailable() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_uu_link_ffi_fn_method_linksession_exit_available(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -2827,6 +3063,20 @@ open func setTargetBitrate(bps: UInt64)  {try! rustCall() {
         FfiConverterUInt64.lower(bps),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * The tunnel of an exit session (docs/LINK.md「隧道」): the IP packets of a VPN interface in, the packets for
+     * it out. One a session.
+     */
+open func startTunnel(settings: PacketTunnelSettings)throws  -> LinkPacketTunnel  {
+    return try  FfiConverterTypeLinkPacketTunnel_lift(try rustCallWithError(FfiConverterTypeLinkError_lift) {
+        uniffiCallStatus in
+    uniffi_uu_link_ffi_fn_method_linksession_start_tunnel(
+            self.uniffiCloneHandle(),
+        FfiConverterTypePacketTunnelSettings_lower(settings),uniffiCallStatus
+    )
+})
 }
     
 open func stats() -> LinkStats  {
@@ -4763,6 +5013,68 @@ public func FfiConverterTypeEndpointConfig_lower(_ value: EndpointConfig) -> Rus
 
 
 /**
+ * What an exit lets its sessions reach beside the internet: `lan` its private networks, `local` the computer
+ * itself (loopback). `dns`: the resolvers for the sessions' name questions (empty: the system's).
+ */
+public struct ExitSettings: Equatable, Hashable {
+    public var lan: Bool
+    public var local: Bool
+    public var dns: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(lan: Bool, local: Bool, dns: [String]) {
+        self.lan = lan
+        self.local = local
+        self.dns = dns
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ExitSettings: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeExitSettings: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ExitSettings {
+        return
+            try ExitSettings(
+                lan: FfiConverterBool.read(from: &buf), 
+                local: FfiConverterBool.read(from: &buf), 
+                dns: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ExitSettings, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.lan, into: &buf)
+        FfiConverterBool.write(value.local, into: &buf)
+        FfiConverterSequenceString.write(value.dns, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeExitSettings_lift(_ buf: RustBuffer) throws -> ExitSettings {
+    return try FfiConverterTypeExitSettings.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeExitSettings_lower(_ value: ExitSettings) -> RustBuffer {
+    return FfiConverterTypeExitSettings.lower(value)
+}
+
+
+/**
  * The frame meta in front of every access unit (`au_len` is filled in by `send_frame`).
  */
 public struct FrameMeta: Equatable, Hashable {
@@ -5271,6 +5583,158 @@ public func FfiConverterTypeMediaStats_lift(_ buf: RustBuffer) throws -> MediaSt
 #endif
 public func FfiConverterTypeMediaStats_lower(_ value: MediaStats) -> RustBuffer {
     return FfiConverterTypeMediaStats.lower(value)
+}
+
+
+/**
+ * `mtu`: the interface's, 1280…1500. `dns`: the resolver addresses the interface was given (routed into it): UDP
+ * port 53 to them goes to the exit's own resolver. `compact`: the buffers of a process with little memory.
+ */
+public struct PacketTunnelSettings: Equatable, Hashable {
+    public var mtu: UInt16
+    public var dns: [String]
+    public var compact: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(mtu: UInt16, dns: [String], compact: Bool) {
+        self.mtu = mtu
+        self.dns = dns
+        self.compact = compact
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PacketTunnelSettings: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePacketTunnelSettings: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PacketTunnelSettings {
+        return
+            try PacketTunnelSettings(
+                mtu: FfiConverterUInt16.read(from: &buf), 
+                dns: FfiConverterSequenceString.read(from: &buf), 
+                compact: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PacketTunnelSettings, into buf: inout [UInt8]) {
+        FfiConverterUInt16.write(value.mtu, into: &buf)
+        FfiConverterSequenceString.write(value.dns, into: &buf)
+        FfiConverterBool.write(value.compact, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePacketTunnelSettings_lift(_ buf: RustBuffer) throws -> PacketTunnelSettings {
+    return try FfiConverterTypePacketTunnelSettings.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePacketTunnelSettings_lower(_ value: PacketTunnelSettings) -> RustBuffer {
+    return FfiConverterTypePacketTunnelSettings.lower(value)
+}
+
+
+/**
+ * What a tunnel has carried: packets and bytes from / to the device; TCP connections taken, open now, refused at
+ * the limit, reset as stalled; UDP sockets seen; packets not carried (another protocol, a fragment, no room).
+ */
+public struct PacketTunnelStats: Equatable, Hashable {
+    public var packetsIn: UInt64
+    public var bytesIn: UInt64
+    public var packetsOut: UInt64
+    public var bytesOut: UInt64
+    public var tcpFlows: UInt64
+    public var tcpOpen: UInt64
+    public var tcpRefused: UInt64
+    public var tcpShed: UInt64
+    public var udpFlows: UInt64
+    public var notCarried: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(packetsIn: UInt64, bytesIn: UInt64, packetsOut: UInt64, bytesOut: UInt64, tcpFlows: UInt64, tcpOpen: UInt64, tcpRefused: UInt64, tcpShed: UInt64, udpFlows: UInt64, notCarried: UInt64) {
+        self.packetsIn = packetsIn
+        self.bytesIn = bytesIn
+        self.packetsOut = packetsOut
+        self.bytesOut = bytesOut
+        self.tcpFlows = tcpFlows
+        self.tcpOpen = tcpOpen
+        self.tcpRefused = tcpRefused
+        self.tcpShed = tcpShed
+        self.udpFlows = udpFlows
+        self.notCarried = notCarried
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PacketTunnelStats: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePacketTunnelStats: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PacketTunnelStats {
+        return
+            try PacketTunnelStats(
+                packetsIn: FfiConverterUInt64.read(from: &buf), 
+                bytesIn: FfiConverterUInt64.read(from: &buf), 
+                packetsOut: FfiConverterUInt64.read(from: &buf), 
+                bytesOut: FfiConverterUInt64.read(from: &buf), 
+                tcpFlows: FfiConverterUInt64.read(from: &buf), 
+                tcpOpen: FfiConverterUInt64.read(from: &buf), 
+                tcpRefused: FfiConverterUInt64.read(from: &buf), 
+                tcpShed: FfiConverterUInt64.read(from: &buf), 
+                udpFlows: FfiConverterUInt64.read(from: &buf), 
+                notCarried: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PacketTunnelStats, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.packetsIn, into: &buf)
+        FfiConverterUInt64.write(value.bytesIn, into: &buf)
+        FfiConverterUInt64.write(value.packetsOut, into: &buf)
+        FfiConverterUInt64.write(value.bytesOut, into: &buf)
+        FfiConverterUInt64.write(value.tcpFlows, into: &buf)
+        FfiConverterUInt64.write(value.tcpOpen, into: &buf)
+        FfiConverterUInt64.write(value.tcpRefused, into: &buf)
+        FfiConverterUInt64.write(value.tcpShed, into: &buf)
+        FfiConverterUInt64.write(value.udpFlows, into: &buf)
+        FfiConverterUInt64.write(value.notCarried, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePacketTunnelStats_lift(_ buf: RustBuffer) throws -> PacketTunnelStats {
+    return try FfiConverterTypePacketTunnelStats.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePacketTunnelStats_lower(_ value: PacketTunnelStats) -> RustBuffer {
+    return FfiConverterTypePacketTunnelStats.lower(value)
 }
 
 
@@ -5953,6 +6417,11 @@ public struct ServerSettings: Equatable, Hashable {
      * handler answers them with `RpcResponder.accept_duplex` (or as any request). Default off: they get 400.
      */
     public var duplex: Bool
+    /**
+     * An exit (docs/LINK.md「出口」): the sessions that ask for it reach the internet from this computer. nil (the
+     * default): not an exit.
+     */
+    public var exit: ExitSettings?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -5971,7 +6440,11 @@ public struct ServerSettings: Equatable, Hashable {
         /**
          * Takes duplex requests (a WebSocket's upgrade over the link): the sessions' `welcome` says `duplex` and the
          * handler answers them with `RpcResponder.accept_duplex` (or as any request). Default off: they get 400.
-         */duplex: Bool = false) {
+         */duplex: Bool = false, 
+        /**
+         * An exit (docs/LINK.md「出口」): the sessions that ask for it reach the internet from this computer. nil (the
+         * default): not an exit.
+         */exit: ExitSettings? = nil) {
         self.server = server
         self.features = features
         self.rpcBlockedPaths = rpcBlockedPaths
@@ -5979,6 +6452,7 @@ public struct ServerSettings: Equatable, Hashable {
         self.recoveryOnNack = recoveryOnNack
         self.identityKey = identityKey
         self.duplex = duplex
+        self.exit = exit
     }
 
     
@@ -6003,7 +6477,8 @@ public struct FfiConverterTypeServerSettings: FfiConverterRustBuffer {
                 maxRequestBody: FfiConverterOptionUInt64.read(from: &buf), 
                 recoveryOnNack: FfiConverterBool.read(from: &buf), 
                 identityKey: FfiConverterOptionData.read(from: &buf), 
-                duplex: FfiConverterBool.read(from: &buf)
+                duplex: FfiConverterBool.read(from: &buf), 
+                exit: FfiConverterOptionTypeExitSettings.read(from: &buf)
         )
     }
 
@@ -6015,6 +6490,7 @@ public struct FfiConverterTypeServerSettings: FfiConverterRustBuffer {
         FfiConverterBool.write(value.recoveryOnNack, into: &buf)
         FfiConverterOptionData.write(value.identityKey, into: &buf)
         FfiConverterBool.write(value.duplex, into: &buf)
+        FfiConverterOptionTypeExitSettings.write(value.exit, into: &buf)
     }
 }
 
@@ -7885,6 +8361,30 @@ fileprivate struct FfiConverterOptionTypeRpcHandler: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeExitSettings: FfiConverterRustBuffer {
+    typealias SwiftType = ExitSettings?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeExitSettings.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeExitSettings.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeGuardSettings: FfiConverterRustBuffer {
     typealias SwiftType = GuardSettings?
 
@@ -8101,6 +8601,30 @@ fileprivate struct FfiConverterOptionSequenceString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionSequenceData: FfiConverterRustBuffer {
+    typealias SwiftType = [Data]?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterSequenceData.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterSequenceData.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
     typealias SwiftType = [String]
 
@@ -8118,6 +8642,31 @@ fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterString.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceData: FfiConverterRustBuffer {
+    typealias SwiftType = [Data]
+
+    public static func write(_ value: [Data], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterData.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Data] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Data]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterData.read(from: &buf))
         }
         return seq
     }
@@ -8465,6 +9014,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_uu_link_ffi_checksum_method_linkendpoint_dial() != 48095) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_uu_link_ffi_checksum_method_linkendpoint_dial_exit() != 49052) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_uu_link_ffi_checksum_method_linkendpoint_dial_rtc() != 42912) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -8498,6 +9050,18 @@ private let initializationResult: InitializationResult = {
     if (uniffi_uu_link_ffi_checksum_method_linklistener_accept_rtc_offer() != 51157) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_uu_link_ffi_checksum_method_linkpackettunnel_recv() != 12983) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_uu_link_ffi_checksum_method_linkpackettunnel_send() != 17626) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_uu_link_ffi_checksum_method_linkpackettunnel_stats() != 38430) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_uu_link_ffi_checksum_method_linkpackettunnel_stop() != 55744) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_uu_link_ffi_checksum_method_linksession_can_send_frame() != 16483) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -8511,6 +9075,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_uu_link_ffi_checksum_method_linksession_closed() != 34008) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_uu_link_ffi_checksum_method_linksession_exit_available() != 16669) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_uu_link_ffi_checksum_method_linksession_frame_decoded() != 44060) {
@@ -8601,6 +9168,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_uu_link_ffi_checksum_method_linksession_set_target_bitrate() != 41681) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_uu_link_ffi_checksum_method_linksession_start_tunnel() != 513) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_uu_link_ffi_checksum_method_linksession_stats() != 7628) {

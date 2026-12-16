@@ -15,3 +15,8 @@ serde_json.workspace = true
 async-trait.workspace = true
 ring.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uu-link-tunnel = { path = "../../tunnel" }
+
+# `tun`: a Linux TUN device for the tunnel
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true

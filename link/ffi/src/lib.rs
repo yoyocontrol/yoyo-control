@@ -21,6 +21,7 @@ use n0_future::StreamExt;
 use tokio::sync::oneshot;
 use uu_link as core;
 use uu_link::media;
+use uu_link_tunnel as tunnel;
 
 uniffi::setup_scaffolding!("uu_link_ffi");
 
@@ -428,6 +429,19 @@ pub struct ServerSettings {
     /// handler answers them with `RpcResponder.accept_duplex` (or as any request). Default off: they get 400.
     #[uniffi(default)]
     pub duplex: bool,
+    /// An exit (docs/LINK.md「出口」): the sessions that ask for it reach the internet from this computer. nil (the
+    /// default): not an exit.
+    #[uniffi(default)]
+    pub exit: Option<ExitSettings>,
+}
+
+/// What an exit lets its sessions reach beside the internet: `lan` its private networks, `local` the computer
+/// itself (loopback). `dns`: the resolvers for the sessions' name questions (empty: the system's).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ExitSettings {
+    pub lan: bool,
+    pub local: bool,
+    pub dns: Vec<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1034,6 +1048,29 @@ impl LinkEndpoint {
         .await
     }
 
+    /// Dials a server for an exit session (docs/LINK.md「出口」): this side's traffic out through the server, when
+    /// the session's `exit_available()` says the server took it. `compact`: for a process with little memory (an
+    /// iOS Packet Tunnel extension), with `PacketTunnelSettings::compact` too.
+    pub async fn dial_exit(
+        &self,
+        target: DialTarget,
+        hello: Hello,
+        connect_timeout_ms: Option<u64>,
+        compact: bool,
+    ) -> Result<Arc<LinkSession>> {
+        let ep = self.inner.clone();
+        on_runtime(async move {
+            let mut opts = core::DialOptions { exit: true, compact, ..core::DialOptions::default() };
+            if let Some(ms) = connect_timeout_ms {
+                opts.connect_timeout = Duration::from_millis(ms);
+            }
+            let t = core::DialTarget { id: target.id, relays: target.relays, direct: target.direct };
+            let s = ep.dial(&t, &hello.into(), &opts).await?;
+            Ok(Arc::new(LinkSession { inner: s }))
+        })
+        .await
+    }
+
     /// Dials a server over WebRTC the way a browser does (docs/LINK.md「WebRTC」): `signaler` carries the offer to the
     /// server's `accept_rtc_offer`; the answer is checked against the pinned identity `fingerprint`. Needs `rtc_port`.
     pub async fn dial_rtc(
@@ -1088,6 +1125,9 @@ impl LinkEndpoint {
         }
         opts.media.video.recovery_on_nack = settings.recovery_on_nack;
         opts.duplex = settings.duplex;
+        if let Some(e) = settings.exit {
+            opts.exit = Some(core::ExitConfig::reaching(e.lan, e.local, &e.dns).map_err(invalid)?);
+        }
         if let Some(k) = settings.identity_key {
             opts.rtc_identity = Some(Arc::new(guarded(|| Ok(core::IdentityKey::new(&k)?))?));
         }
@@ -1315,6 +1355,107 @@ impl LinkSession {
             remote: false,
             description: "internal".into(),
         })
+    }
+
+    /// Whether the server takes this session's traffic out (a session dialed with `dial_exit`, and granted).
+    pub fn exit_available(&self) -> bool {
+        self.inner.exit_available()
+    }
+
+    /// The tunnel of an exit session (docs/LINK.md「隧道」): the IP packets of a VPN interface in, the packets for
+    /// it out. One a session.
+    pub fn start_tunnel(&self, settings: PacketTunnelSettings) -> Result<Arc<LinkPacketTunnel>> {
+        let mut dns = Vec::with_capacity(settings.dns.len());
+        for a in &settings.dns {
+            dns.push(a.parse().map_err(|_| invalid(format!("dns address {a}")))?);
+        }
+        let base = if settings.compact { tunnel::TunnelConfig::compact() } else { tunnel::TunnelConfig::default() };
+        let cfg = tunnel::TunnelConfig { mtu: settings.mtu as usize, dns, ..base };
+        // (the tunnel's tasks are the runtime's)
+        let _in = core::runtime::runtime().enter();
+        Ok(Arc::new(LinkPacketTunnel { inner: Arc::new(tunnel::Tunnel::start(self.inner.clone(), cfg)?) }))
+    }
+}
+
+// MARK: tunnel (an exit session's packets)
+
+/// `mtu`: the interface's, 1280…1500. `dns`: the resolver addresses the interface was given (routed into it): UDP
+/// port 53 to them goes to the exit's own resolver. `compact`: the buffers of a process with little memory.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PacketTunnelSettings {
+    pub mtu: u16,
+    pub dns: Vec<String>,
+    pub compact: bool,
+}
+
+/// What a tunnel has carried: packets and bytes from / to the device; TCP connections taken, open now, refused at
+/// the limit, reset as stalled; UDP sockets seen; packets not carried (another protocol, a fragment, no room).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PacketTunnelStats {
+    pub packets_in: u64,
+    pub bytes_in: u64,
+    pub packets_out: u64,
+    pub bytes_out: u64,
+    pub tcp_flows: u64,
+    pub tcp_open: u64,
+    pub tcp_refused: u64,
+    pub tcp_shed: u64,
+    pub udp_flows: u64,
+    pub not_carried: u64,
+}
+
+#[derive(uniffi::Object)]
+pub struct LinkPacketTunnel {
+    inner: Arc<tunnel::Tunnel>,
+}
+
+#[uniffi::export]
+impl LinkPacketTunnel {
+    /// IP packets the device sent, in order. False once the tunnel has stopped.
+    pub async fn send(&self, packets: Vec<Vec<u8>>) -> bool {
+        let t = self.inner.clone();
+        on_runtime(async move {
+            for p in packets {
+                if !t.send(p.into()).await {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// The next packets for the device, at most `max` (waits for the first); nil once the tunnel has stopped (its
+    /// session ended, or `stop`).
+    pub async fn recv(&self, max: u32) -> Option<Vec<Vec<u8>>> {
+        let t = self.inner.clone();
+        on_runtime(
+            async move { Ok(t.recv(max.max(1) as usize).await.map(|v| v.into_iter().map(|b| b.to_vec()).collect())) },
+        )
+        .await
+        .unwrap_or(None)
+    }
+
+    pub fn stats(&self) -> PacketTunnelStats {
+        let s = self.inner.stats();
+        PacketTunnelStats {
+            packets_in: s.packets_in,
+            bytes_in: s.bytes_in,
+            packets_out: s.packets_out,
+            bytes_out: s.bytes_out,
+            tcp_flows: s.tcp_flows,
+            tcp_open: s.tcp_open,
+            tcp_refused: s.tcp_refused,
+            tcp_shed: s.tcp_shed,
+            udp_flows: s.udp_flows,
+            not_carried: s.not_carried,
+        }
+    }
+
+    /// Resets every connection and ends `recv`. The session stays.
+    pub fn stop(&self) {
+        self.inner.stop();
     }
 }
 
@@ -2113,6 +2254,7 @@ mod tests {
                         recovery_on_nack: false,
                         identity_key: None,
                         duplex: true,
+                        exit: None,
                     },
                     Arc::new(Allow),
                     Some(Arc::new(Echo)),

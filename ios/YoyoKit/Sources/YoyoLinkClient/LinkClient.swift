@@ -212,7 +212,8 @@ public final class YoyoLinkClient: Sendable {
 
     static func ms(since start: TimeInterval) -> Int { KitClock.ms(since: start) }
 
-    static func describe(_ error: Error) -> String {
+    /// A link error in a few words (the core's own message).
+    public static func describe(_ error: Error) -> String {
         guard let e = error as? LinkError else { return (error as? LocalizedError)?.errorDescription ?? "\(error)" }
         switch e {
         case .InvalidArgument(let m), .Bind(let m), .Connect(let m), .Timeout(let m), .Protocol(let m), .Closed(let m),

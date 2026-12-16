@@ -112,7 +112,7 @@ async fn target_conn(c: TcpStream) {
 
 // MARK: dialing an exit
 
-async fn dial_exit(args: &[String]) -> (Endpoint, Session) {
+pub(crate) async fn dial_exit(args: &[String]) -> (Endpoint, Session) {
     if args.len() < 2 {
         usage();
     }
@@ -125,7 +125,7 @@ async fn dial_exit(args: &[String]) -> (Endpoint, Session) {
     cfg.bind_ips = bind_ips(args);
     let ep = Endpoint::bind(cfg).await.unwrap();
     let t0 = Instant::now();
-    let opts = DialOptions { exit: true, ..DialOptions::default() };
+    let opts = DialOptions { exit: true, compact: args.iter().any(|a| a == "--compact"), ..DialOptions::default() };
     let s = match ep.dial(&DialTarget { id, relays, direct }, &probe_hello(&token), &opts).await {
         Ok(s) => s,
         Err(e) => {

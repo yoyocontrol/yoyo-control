@@ -29,6 +29,7 @@ bindgen = ["uniffi/cli"]
 
 [dependencies]
 uu-link.workspace = true
+uu-link-tunnel = { path = "../tunnel" }
 uniffi = "0.32"
 tokio.workspace = true
 bytes.workspace = true

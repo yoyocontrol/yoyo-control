@@ -152,6 +152,10 @@ pub struct DialOptions {
     /// Asks for an exit session (`hello`'s `exit`, docs/LINK.md「出口」): a session for flows out through the
     /// server. Granted when the `welcome` says `exit` too (`Session::exit_available`).
     pub exit: bool,
+    /// An exit session in a process with little memory (an iOS Packet Tunnel extension gets 50 MB): its flows hold
+    /// at most 1 MB unread each, 6 MB together, 3 MB sent and not yet acknowledged — instead of 4 MB, 32 MiB and
+    /// noq's own bound. Only with `exit`.
+    pub compact: bool,
 }
 
 impl Default for DialOptions {
@@ -161,6 +165,7 @@ impl Default for DialOptions {
             welcome_timeout: Duration::from_secs(15),
             credit: true,
             exit: false,
+            compact: false,
         }
     }
 }
@@ -267,15 +272,29 @@ struct EndpointInner {
     rtc: Option<Arc<Hub>>,
 }
 
-fn transport_config(role: Role, target: TargetBitrate, exit: bool) -> QuicTransportConfig {
+/// `exit`: an exit session's flows. A server gives each stream its window here (what they hold together is set on
+/// the session, session.rs); a client is given all of its bounds.
+fn transport_config(
+    role: Role,
+    target: TargetBitrate,
+    exit: Option<crate::exit::ClientWindows>,
+) -> QuicTransportConfig {
     let bidi = match role {
         Role::Server => MAX_RPC_STREAMS + 1,
         Role::Client => 0,
     };
     let mut builder = QuicTransportConfig::builder();
-    if exit {
+    let mut datagrams = 4 << 20;
+    if let Some(w) = exit {
         // a flow is one stream, and a stream moves at most its window a round trip
-        builder = builder.stream_receive_window(VarInt::from_u32(crate::exit::FLOW_WINDOW));
+        builder = builder.stream_receive_window(VarInt::from_u32(w.stream));
+        if role == Role::Client {
+            builder = builder.receive_window(VarInt::from_u32(w.receive));
+            if let Some(send) = w.send {
+                builder = builder.send_window(send);
+            }
+            datagrams = w.datagrams;
+        }
     }
     builder
         .keep_alive_interval(KEEP_ALIVE)
@@ -283,7 +302,7 @@ fn transport_config(role: Role, target: TargetBitrate, exit: bool) -> QuicTransp
         .max_idle_timeout(Some(IdleTimeout::try_from(IDLE_TIMEOUT).expect("idle timeout")))
         .max_concurrent_bidi_streams(VarInt::from_u32(bidi))
         .max_concurrent_uni_streams(VarInt::from_u32(0))
-        .datagram_receive_buffer_size(Some(4 << 20))
+        .datagram_receive_buffer_size(Some(datagrams))
         .datagram_send_buffer_size(media::SEND_BUFFER)
         // before the first sample: 100 ms, not QUIC's 333. A handshake packet lost then waits one probe timeout
         // (3 x this) for its retransmit: 1 s was the whole of a slow dial (about one in eight on a lossy path)
@@ -381,7 +400,7 @@ impl Endpoint {
             .alpns(alpns)
             .relay_mode(relay_mode)
             .clear_address_lookup()
-            .transport_config(transport_config(config.role, TargetBitrate::new(config.initial_target_bps), false))
+            .transport_config(transport_config(config.role, TargetBitrate::new(config.initial_target_bps), None))
             .portmapper_config(if portmap { PortmapperConfig::default() } else { PortmapperConfig::Disabled })
             .clear_ip_transports();
         if config.bind_ips.is_empty() {
@@ -565,8 +584,12 @@ impl Endpoint {
         );
         let target_bps = TargetBitrate::new(self.inner.initial_target_bps);
         target_bps.set_bulk_only(opts.exit);
+        let windows = opts.exit.then_some(match opts.compact {
+            true => crate::exit::ClientWindows::COMPACT,
+            false => crate::exit::ClientWindows::FULL,
+        });
         let options =
-            ConnectOptions::new().with_transport_config(transport_config(Role::Client, target_bps.clone(), opts.exit));
+            ConnectOptions::new().with_transport_config(transport_config(Role::Client, target_bps.clone(), windows));
         let started = Instant::now();
         let conn = tokio::time::timeout(opts.connect_timeout, async {
             let connecting = self
@@ -994,7 +1017,11 @@ async fn handle_incoming(
         a.ep.inner
             .ep
             .create_server_config_builder(vec![ALPN.to_vec()])
-            .set_transport_config(transport_config(Role::Server, target.clone(), a.exit.is_some()))
+            .set_transport_config(transport_config(
+                Role::Server,
+                target.clone(),
+                a.exit.is_some().then_some(crate::exit::ClientWindows::FULL),
+            ))
             .build();
     let accepting = match incoming.accept_with(Arc::new(server_config)) {
         Ok(a) => a,

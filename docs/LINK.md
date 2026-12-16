@@ -11,6 +11,7 @@ Link 是远程访问唯一的门（`REMOTE.md`）：手机 App 走 QUIC，浏览
 link/                     Rust workspace（Cargo.lock 提交；rust-toolchain.toml 固定 1.96）
   core/   uu-link           端点、身份绑定、会话（控制、RPC、数据报通道）、MediaCc、守卫、路径、统计
   media/  uu-link-media     画面 / 声音 / 输入的无 I/O 状态机（FEC、NACK、组帧、码率），会话里的通道 1–5
+  tunnel/ uu-link-tunnel    出口的客户端那一半：系统的 VPN 接口给的 IP 包 ⇄ 出口的流（「出口」里的「隧道」）
   ffi/    uu-link-ffi       UniFFI → Swift（静态库）、Kotlin（Android 的 .so）
   node/   uu-link-node      napi-rs → Node（.node）
   wasm/   uu-link-wasm      wasm-bindgen → 浏览器（客户端媒体层 ClientMedia）
@@ -494,7 +495,7 @@ IPv4，逼它走代理；只换 `cc.rs`；下载是服务端 64 KiB 一块 `awai
 - 有丢包的那一段（手机的）由 Link 自己的传输带：每条连接一条流（互不队头阻塞），用上面的拥塞控制，没有 TCP 套 TCP；出口到
   网站那一段是出口自己的 TCP，在好的网络上。
 - 新连接快一个来回：请求和头几个字节一起发，出口连上就转（隧道里的 TCP 要先握手一个来回）。实测首字节 ≈ 1 个 RTT。
-- 代价：客户端要把系统给的 IP 包变回流（手机的 VPN 接口给的是包），那一层还没做（下面「还没做」）；ICMP 不带。
+- 代价：客户端要把系统给的 IP 包变回流（手机的 VPN 接口给的是包），那一层是 `uu-link-tunnel`（下面「隧道」）；ICMP 不带。
 
 ### TCP：一条连接一条流
 
@@ -545,6 +546,72 @@ u8 hdr (通道 6), u8 0x61, u8 atyp | 0x10（分片）, u16 flow, [地址, u16 �
 域名按解析出的地址判（映射成 IPv6 的 IPv4 按 IPv4），不允许的回状态 4。会话结束时一行日志：
 `link exit <对端>: tcp N flows (F failed) up … down …, udp up … down … dropped …`（`Session::exit_stats()`）。
 
+### 隧道：IP 包变回流（`uu-link-tunnel`）
+
+系统的 VPN 接口（iOS 的 Packet Tunnel、Android 的 VpnService、Linux 的 TUN）给的是 IP 包，出口带的是流。`uu-link-tunnel` 是中间
+那一层，不碰任何网卡：包进（`Tunnel::send`）、包出（`Tunnel::recv`），哪个系统的接口都是外面几行胶水。
+
+```
+设备的 App ── 内核的 TCP ──▶ VPN 接口 ──IP 包──▶ Tunnel ──流 / 数据报──▶ Link 会话 ──▶ 出口 ──▶ 网站
+                                                  │
+                             这一头自己的 TCP（smoltcp）把设备的每条连接在本地接住
+```
+
+- **TCP**：设备每发一个新的 SYN，这里就在那个目的地址和端口上「应答」——设备以为连上了网站，其实连的是隧道自己的 TCP
+  （smoltcp，一个不做 I/O 的协议栈）；连接的字节接到一条出口的流上。所以设备的 TCP 只跑「App ⇄ 隧道」这一段内存里的路
+  （不丢包、没有延迟），有丢包的那一段还是 Link 自己带，上面「传的是流」的好处原样留着；设备的第一个数据包一到，请求就
+  跟着流的头一起发出去（首字节仍然 ≈ 1 个 RTT）。
+  - 半关、重置两个方向都对应：设备的 FIN ⇄ 流的 FIN，设备的 RST ⇄ 流的 reset；出口连不上（状态非 0）时设备收到 RST。
+  - 背压是连着的：流写不动时不再从设备的连接里读（它的接收窗口关上，设备的 TCP 自己停），设备读得慢时不再从流里读
+    （流的窗口关上，出口停读网站）。中间只有几块 32 KiB 的缓冲。
+  - 每条连接两块缓冲（`tcp_receive_buffer` 64 KiB、`tcp_send_buffer` 128 KiB）；最多 `max_tcp_flows`（512）条，满了收掉闲了
+    30 s 以上里最久的那条，没有就回 RST。握手 10 s 没完成的收掉；发出去的数据 120 s 没人确认的收掉；闲着的连接不动。
+  - **停读的下载**：设备上的 App 不读了（暂停的视频、挂起的下载），那条流没读的数据就停在会话里，占一条流的窗口——而所有
+    流合用一个接收窗口（下面「紧凑档」），停读的多到占满它，别的连接也都不动了。所以 10 s 一个字节都没被设备收走的下载算
+    「停住」，同时停住的超过 `max_stalled`（4；紧凑档 3）就把停得最久的重置（`tcp_shed`）。设备的 TCP 当时窗口是 0，这个
+    RST 它不一定认（正好有一个探测字节在路上时序号对不上）；那它一开口（App 接着读、窗口打开）就得到一个对得上的 RST。
+- **UDP**：不经协议栈，直接拆包 / 装包。设备的一个（源地址，源端口）一个流号，发往哪都用它（对面的 NAT 行为见上面
+  「UDP」）；回来的数据报按流号装回一个发给那个套接字的包（源地址是真正的对端）。`udp_idle`（120 s）没用就忘掉，最多
+  `max_udp_flows`（512）个，满了忘最久没用的。带校验和，IPv4 / IPv6 都行；分片的包、ICMP、别的协议不带（计在 `not_carried`）。
+- **DNS**：`TunnelConfig::dns` 是告诉设备的解析器地址（隧道自己的、路由进隧道的随便哪个地址）；发往它 53 端口的 UDP 走出口
+  自己的解析器（`UdpPeer::Resolver`），回答装成从那个地址回来的包。设备不用知道出口那边的解析器是谁，DNS 也不会漏到设备所在
+  的网络。发往别的地址 53 端口的照普通 UDP 带。
+- **MTU** 1280…1500（`TunnelConfig::mtu`，缺省 1500）：TCP 是字节，和到服务端那条路的 MTU 无关（不像 IP 包隧道要给封装让出
+  几十字节）；UDP 的包原样从出口发出去，所以不超过公网的 1500。试过 9000：TCP 不更快（瓶颈不在包数），大的 UDP 包带不了。
+- 隧道跟着会话：会话结束 `recv` 返回 `None`；`stop()`（或丢掉 `Tunnel`）把所有连接重置。`stats()`：包和字节的进出、TCP 流数
+  （开过的 / 开着的 / 拒掉的 / 因停读收掉的）、UDP 流数、没带的包。
+- **紧凑档**（内存小的进程：iOS 的 Packet Tunnel 扩展只有 50 MB）。两处一起用：
+  - 会话 `DialOptions::compact`：客户端这头每条流最多留 1 MB 没读的（平时 4 MB）、所有流合计 6 MB（平时 32 MiB）、发出去
+    还没确认的 3 MB（平时 noq 的上限）、没取走的数据报 1 MB（平时 4 MB）——传输里最多十来 MB，不管设备上的 App 怎么读。
+    代价：一条连接一个来回最多走 1 MB，往返 100 ms 时是 80 Mbps、200 ms 时 40 Mbps（多条连接各算各的）。
+  - 隧道 `TunnelConfig::compact()`：384 条连接，每条 16 + 32 KiB 的缓冲（全满也就 18 MB），UDP 256 个，停读的下载 3 条。
+- 接口的地址、路由是外面的事。**到服务端自己的那条路不能进隧道**（Link 的包要走真的网卡）：iOS / Android 的扩展自己发的包
+  系统本来就不绕回去，Linux 上别把服务端的地址路由进 TUN。
+
+**实测**（2026-12-16，两个 Linux 容器，同上面那张对比表的做法；客户端容器里 `uu-link-probe tun` 开一个 TUN，内核的 TCP 把
+`target` 的地址路由进去，`exit-bench --direct` 连它——所以走的是「内核 TCP → TUN → 隧道 → 流 → 出口 → target」）：
+
+| 路（往返） | 新连接首字节 p50：TCP / 流 / 隧道 | 下载 / 上传：普通 TCP | 直接用流 | 经隧道 |
+| --- | --- | --- | --- | --- |
+| 不限速，不加延迟 | 0.6 / 1.2 / 1.3 ms | 29 / 39 Gbps | 2306 / 2464 Mbps | 2733 / 2337 Mbps |
+| 100 Mbps，40 ms，不丢 | 103 / 51 / 51 ms | 69 / 74 Mbps | 73 / 77 Mbps | 79 / 78 Mbps |
+| 30 Mbps，42 ms，丢 1 % | 107 / 53 / 52 ms | 5.5 / 3.3 Mbps | 24.6 / 25.0 Mbps | 25.4 / 22.6 Mbps |
+| 10 Mbps，120 ms，丢 3 % | 264 / 131 / 129 ms | 0.9 / 0.8 Mbps | 6.2 / 6.3 Mbps | 7.8–8.2 / 7.6–8.1 Mbps（3 次；另有一次下载 1.2） |
+| 1 Gbps，10 ms，不丢 | 27 / 15 / 14 ms | 901 / 899 Mbps | 271 / 310 Mbps | 768–773 / 486–847 Mbps |
+
+- 隧道这一层不拖慢：每种路上「经隧道」和「直接用流」一样（不限速时一个核的 60–70 % 带 2.3–2.7 Gbps；手机的网到不了这）。
+  有丢包的路上内核的 TCP 经隧道走是它自己直连的 5–9 倍，新连接首字节一半——上面「和普通 TCP 比」的结论对系统里所有的
+  App 都成立了，不只是直接用流的那个。
+- 千兆那一行「直接用流」只有隧道的一半、每次差得多：`exit-bench` 一口气读写，BBR 起步时冲过头（上传丢了 671 个包）；隧道
+  有背压，发得平。是 Link 起步阶段的事，不是出口的上限（还没修，「还没做」）。
+- 收尾干净：2000 条短连接后 0 条开着，进程常驻内存 14.6 MB（8 条并行下载 + iperf3 时 21–28 MB）。UDP：iperf3 50 Mbps 双向、
+  1448 和 1472 字节的包（两片）都是 0 丢；200 Mbps 丢 1.3 %。
+- 整机的流量都进隧道（默认路由指进 TUN，`resolv.conf` 指隧道的解析器地址），真的公网：HTTPS 页面 0.14–1.1 s 打开；100 MB
+  下载 161 Mbps（出口那台直接下 166），20 MB 上传 102 Mbps（直接 108）——到顶的是那条宽带。
+- 紧凑档（`tun --compact`）：不限速 2099 / 1874 Mbps，100 Mbps / 40 ms 71 / 76，1 Gbps / 10 ms 474 / 394（8 条并行 722），
+  30 Mbps 丢 1 % 27.3 / 27.4——和平时那档一样；进程常驻内存 17–21 MB。只有又快又远的路上一条连接碰到 1 MB 的流窗口：
+  300 Mbps、往返 100 ms 时下载 63–66 Mbps（平时那档 197–208）。
+
 ### 实测
 
 2026-12-15 / 16，M 系列 Mac，release。`uu-link-probe target`（一个收发字节的 TCP 服务 + UDP 回声）当网站，`serve --exit local`
@@ -579,7 +646,7 @@ u8 hdr (通道 6), u8 0x61, u8 atyp | 0x10（分片）, u16 flow, [地址, u16 �
 - 有丢包的路上经出口是普通 TCP 的 6–7 倍：丢包那一段由 Link 的拥塞控制带（丢包闸门 + BBR），不是 cubic。成串丢包更悬殊
   （`loss gemodel` 0.2 % 进、8 % 出的那种，普通 TCP 16 MiB 传了 19 分钟）。
 - 新连接首字节是一半：请求跟着第一个包走，不先握手。
-- 干净的路上打平；千兆上输一半——用户态的 QUIC 每个包都要过加密和系统调用，内核的 TCP 不用（没再往下查）。
+- 干净的路上打平；千兆上这一次输一半——一口气读写的流在 BBR 起步时冲过头丢包，有背压的隧道在同一条路上是 770–850 Mbps（「隧道」的实测）。
 - 表里每一格是一次 4–256 MiB 的传输，不是多次的中位数。
 
 ## 统计与日志
@@ -865,6 +932,28 @@ UDP `--link-port`（缺省 47820），钥匙 `<home>/link-key`，认证、绑定
 
 ## 客户端：iOS（YoyoKit）
 
+**出口**（`YoyoExit`，一个 product；「出口」里的「隧道」）：App 的 Packet Tunnel 扩展继承 `YoyoExitTunnelProvider`，只回答
+「拨谁、以谁的身份」（`exitDial() -> Dial(target:hello:)`，每次拨之前问一遍），别的都在基类里——
+
+- 拨出口会话（紧凑档）、开隧道、`packetFlow` 的包两个方向地搬；`welcome` 里没有 `exit`、被拒（`denied`）、`exitDial` 说没人
+  （`Failure.nobody`）时隧道结束并带着原因，别的失败重试。
+- 网卡：198.18.0.2/30 和一个 ULA 地址，IPv4 / IPv6 的默认路由都进隧道，MTU 1500，解析器是隧道自己的地址 198.18.0.1（出口
+  用它那边的解析器回答，`matchDomains = [""]`：隧道开着时设备不问别的解析器）。扩展自己的套接字（Link 会话）系统不绕回隧道。
+  那台电脑的**公网**地址（拨号的 `direct` 里的、会话实际连着的那个）不进隧道（`excludedRoutes`，重拨后变了就重设）：App
+  自己和这台电脑的 Link 会话直接走，不从出口绕一圈回到它自己。它在私有网段的地址照常进隧道——人在外面时，那是经出口才到
+  得了的家里的网络。
+- 会话丢了：网卡不撤（`reasserting`），0.5 s 起翻倍到 15 s 地重拨，拨上了换一条新的隧道——设备原来的连接都断了（各 App 自己
+  重连），期间设备发的包丢掉。
+- `handleAppMessage` 的任何消息都回 `YoyoExitStatus` 的 JSON（`up`、`path`、`since`、`redials`、字节数、开着的连接数）。
+
+App 这一侧是 `YoyoExitControl(providerBundleIdentifier:)`（主线程）：`refresh()` 读现有的 VPN 配置，`start(name:server:
+configuration:)` 存配置并打开（第一次系统会问用户允不允许加 VPN 配置；`configuration` 原样到扩展的 `providerConfiguration`），
+`stop()`，`state`（`off` / `connecting` / `on` / `reconnecting` / `stopping`，跟着系统的 VPN 状态，系统设置里关掉它也会变）、
+`isInstalled`、`onChange`，`status()` 问扩展要 `YoyoExitStatus`，`lastFailure()` 是隧道上次自己结束的原因（扩展的
+`Failure`：没人、被拒、不是出口、连不上；iOS 16 起系统才留着，手动关的没有）。宿主要做的：一个 `com.apple.networkextension.packet-tunnel`
+扩展、App 和扩展都有 `com.apple.developer.networking.networkextension = [packet-tunnel-provider]`、两边读得到同一把 Link
+钥匙和凭证（同一个钥匙串组）。模拟器里跑不了 Packet Tunnel，只能真机。
+
 `YoyoLinkClient`（根 `Package.swift` 有 YoyoLink 时才有的 product）是手机这一端，kit 其余部分不依赖 Rust：
 
 - `YoyoLinkClient.shared`：每个进程一个客户端端点（随机端口、不映射；中继 `YoyoLinkClient.relays`，默认没有（kit 不带任何中继），宿主在第一次
@@ -999,7 +1088,7 @@ TEST_RUNNER_YOYO_LINK_SMOKE=$TMPDIR/serve.json TEST_RUNNER_YOYO_LINK_SMOKE_SECON
   `ServerSettings.recoveryOnNack`、Node `recoveryOnNack`）；`Authenticator::authenticate(AuthRequest { hello, client_key, source })
   -> AuthDecision::{Accept { principal, features }, Deny { code, message }}`；`Listener::accept() -> Option<Session>`；
   `ServerOptions::rtc_identity: Option<Arc<dyn rtc::IdentitySigner>>`（`rtc::IdentityKey`）+ `Listener::accept_rtc_offer(json, source)`。
-  `ServerOptions::exit: Option<ExitConfig>`（「出口」；`DialOptions::exit` 是客户端那一半）。
+  `ServerOptions::exit: Option<ExitConfig>`（「出口」；`DialOptions::exit` 是客户端那一半，`DialOptions::compact` 是它的紧凑档）。
 - `Session`：`id`、`side`、`transport()`（`Transport::Quic` / `Rtc`）、`remote_id`、`hello`、`welcome`、`principal`；`send_control(&Value)` / `recv_control()`；
   `request(&RpcRequest, body) -> RpcResponse { status, headers, body: RpcBody }`（`chunk()`、`read_all(limit)`、`cancel()`）；
   `request_duplex(&RpcRequest) -> DuplexResponse { status, headers, duplex: Option<Duplex>, body }`（`Duplex { sender, receiver }`：
@@ -1009,9 +1098,13 @@ TEST_RUNNER_YOYO_LINK_SMOKE=$TMPDIR/serve.json TEST_RUNNER_YOYO_LINK_SMOKE_SECON
   `close(CloseCode, reason)`、`closed()`、`close_info()`；`connection()`（QUIC 的连接，rtc 上 `None`）；`probe(Duration) -> ProbeReport`
   （客户端：「测速」；丢掉 future = 停止）。会话的最后一个句柄丢掉时自动关闭（代码 0）。
   出口：`exit_available()`、`open_flow(&FlowDest::{Addr, Name}) -> Flow { writer, reader }`（`FlowWriter::write_all` / `finish` /
-  `reset` / `stopped`，`FlowReader::status() -> FlowStatus` / `read_chunk(max)` / `cancel`）、`send_udp_flow(&UdpDatagram { flow,
+  `reset` / `stopped`，`FlowReader::status() -> FlowStatus` / `read_chunk(max)` / `read(&mut buf)` / `cancel`）、`send_udp_flow(&UdpDatagram { flow,
   peer: UdpPeer::{Addr, Resolver}, payload })`、`recv_udp_flow()`、`exit_stats()`。
   媒体：见「媒体」（`media::{FrameMeta, Codec, FrameKind, InputKind, ServerEvent, ClientEvent, …}`）。
+- 隧道（另一个 crate `uu-link-tunnel`，「出口」里的「隧道」）：`Tunnel::start(session, TunnelConfig { mtu, dns, max_tcp_flows,
+  tcp_receive_buffer, tcp_send_buffer, max_stalled, max_udp_flows, udp_idle })`（`TunnelConfig::compact()` 是紧凑档；会话要有
+  出口；要在 tokio 运行时里）、`send(Bytes) -> bool`（设备发出的一个 IP 包；隧道停了返回 `false`）、`recv(max) ->
+  Option<Vec<Bytes>>`（给设备的包，等到有为止）、`stats() -> TunnelStats`、`is_stopped()`、`stop()`。
 - `RpcHandler::handle(session, request, body, RpcResponder)`；`RpcResponder`：`head`、`write`、`finish`、`respond`、`stopped()`、
   双工请求的 `is_duplex()` / `accept_duplex(headers) -> Duplex`。
 - `binding::{sign_binding, verify_binding, fingerprint, identity_fingerprint, generate_link_key, link_public_key,
@@ -1041,7 +1134,10 @@ TEST_RUNNER_YOYO_LINK_SMOKE=$TMPDIR/serve.json TEST_RUNNER_YOYO_LINK_SMOKE_SECON
 `AudioPacket`、`InputEvent`），回调协议 `Authenticator`、`RpcHandler`、`AddrObserver`、
 `LogSink`，函数 `generateLinkKey()`、`linkPublicKey(secretKey:)`、`loadOrCreateLinkKey(path:)`、`identityFingerprint(identityKey:)`、
 `signBinding(identityKey:linkPublicKey:)`、`verifyBinding(binding:fingerprint:)`、`setLogSink(sink:)`、`defaultGuardSettings()`，
-错误 `LinkError`（`.Denied(code:message:)` 等）。
+错误 `LinkError`（`.Denied(code:message:)` 等）。出口（「出口」）：服务端 `ServerSettings.exit: ExitSettings?`（`lan`、`local`、
+`dns`；缺省 nil = 不是出口）；客户端 `endpoint.dialExit(target:hello:connectTimeoutMs:compact:)` → `LinkSession`，
+`session.exitAvailable()`，`session.startTunnel(settings: PacketTunnelSettings(mtu:dns:compact:))` → `LinkPacketTunnel`
+（`send(packets: [Data]) -> Bool`、`recv(max:) -> [Data]?`、`stats()` → `PacketTunnelStats`、`stop()`）。Kotlin 同名。
 
 `LinkSupport.swift` 加的：`LinkChannel`、`LinkCloseCode`、`LinkControlMessage`（`type`、`json`、`decode(_:)`）、
 `session.send(control:)`（Encodable）/ `send(controlObject:)`、`session.controlMessages`、
@@ -1062,8 +1158,13 @@ Rust 的运行时上跑，里面的 panic 变成 `LinkError.Internal`（发布�
 `identityFingerprint(identityKey)`、`signBinding(…)`、`verifyBinding(…)`、`setLogSink(sink)`、`defaultGuardSettings()`、`linkVersion()`；
 异步的调用都是 `suspend fun`，数字是无符号类型（`UShort`、`UInt`、`ULong`），字节是 `ByteArray`。和 Swift 不同的两处（Kotlin 里
 重名，`link/ffi/uniffi.toml` 的 `[bindings.kotlin.rename]`）：错误 `LinkException`（`.Denied(code, detail)` 等）的字段叫 `detail`
-（`message` 是 Throwable 自己的）；端点的关闭叫 `shutdown()`（`close()` 是 AutoCloseable 的：只放掉句柄）。没有 `LinkSupport.swift`
-那样的包装（Flow、闭包版的 `listen`）：要的时候照它加在 `android/link` 里。
+（`message` 是 Throwable 自己的）；端点的关闭叫 `shutdown()`（`close()` 是 AutoCloseable 的：只放掉句柄）。
+`LinkSupport.kt` 是 `LinkSupport.swift` 的 Kotlin 版：`LinkChannel`、`LinkCloseCode`、`LinkControlMessage`（kotlinx-serialization 的 `JsonObject`）、
+`sendControl(JsonObject)`、Flow 版的 `controlMessages()` / `clientEvents()` / `serverEvents()` / `datagrams(channel)` / `sessions()` /
+`addressUpdates()`、挂起 lambda 版的 `listen(settings, scope, authenticate, rpc)`（回调立刻返回，活在 `scope` 的协程里做）、`LinkLog.setHandler`。
+`LinkClientStreams(session, scope)` 是客户端的分流（iOS `YoyoLinkConnection` 的读取那一半）：它自己读控制流和媒体事件，按流 id 分给每一路视频 / 声音
+各自的 Flow（这一路的控制消息、帧、包、指针位置，最后 `Ended`），`openVideo(query)` / `openAudio(query)` 先 `open_video` 再发 `video.open`，
+不属于任何流的控制消息进 `messages`，输入确认进 `inputEvents`。屏幕库 `android/screen` 用它（`android/README.md`）。
 
 - **先 `YoyoLink.init(context)`**（`Application.onCreate` 里，一次）：iroh 的 DNS（系统的 DNS 服务器）和网卡信息经 JNI 问 Android，
   要 App 的 `Context`（`ndk-context`；`link/ffi/src/android.rs`）。不调的话第一个端点就让进程 abort（`android context was not initialized`）。
@@ -1124,7 +1225,9 @@ Rust 的运行时上跑，里面的 panic 变成 `LinkError.Internal`（发布�
   上五个都过了，probe 在这台 Mac 上（`serve --bind 127.0.0.1`，经模拟器的 NAT，RTT 10–100 ms）；同一天在一部真机上（Android 11，arm64，
   家里的 Wi-Fi，probe `serve --bind <Mac 的局域网地址>`）五个也都过了，probe 记的是 `session opened Phone lan`。没验证的：x86_64 和
   armeabi-v7a 的 `.so`（编了没在设备上跑过）、中继和打洞、换网络（App 要自己在网络变化时调 `networkChanged`）、App 开着 R8 时的规则、
-  WebRTC、媒体。
+  WebRTC。媒体（2026-12-14，`LinkMediaTest`）：同一进程里的服务端把本机 MediaCodec 编的 H.264（768×432，30 fps）经媒体层发给客户端，
+  `LinkClientStreams` 开流、MediaCodec 解码每一帧并回 `frame_decoded`、要关键帧、`report`、关流；模拟器上 90 帧全部解出，第一帧 164 ms
+  （共用的服务端在 `src/androidTestShared`，`:screen` 的设备测试也用它）。
 - Node：`npm -w packages/link run native` 编本机的 `.node`（`release-node` profile：`panic = unwind`）放进
   `packages/link/native/uu-link.<platform>-<arch>[-gnu].node`；加载顺序 `$YOYO_LINK_NATIVE` → `native/` → JS 旁边（`dist/` 的拷贝，Linux 的 `vendor/link`）→ 仓库里的
   `link/target/{release-node,debug}`。`npm -w packages/link test`。
@@ -1169,6 +1272,10 @@ Rust 的运行时上跑，里面的 panic 变成 `LinkError.Internal`（发布�
   量新连接的首字节、下载、上传（带进程的 CPU）、并行下载、UDP 回声（50 Hz 和 1400 字节的）、经出口的 DNS；
   `uu-link-probe socks <id> <ip:port> [--listen 127.0.0.1:1080]` 是一个经出口的 SOCKS5 代理（`curl --socks5-hostname`），拿真的
   网站试。只经中继拨时地址写 `,`。
+- 隧道（「出口」里的「隧道」），只在 Linux：`uu-link-probe tun <id> <ip:port> [--dev uutun0] [--mtu 1500] [--dns <ip>] [--compact]` 开一个
+  TUN 设备（要 `CAP_NET_ADMIN` 和 `/dev/net/tun`），内核路由进去的包经出口出去；打印 `tun <dev> …` 之后给它地址和路由
+  （`ip addr add 10.111.0.2/24 dev uutun0 && ip link set uutun0 mtu 1500 up && ip route add <目的> dev uutun0`；别把服务端的
+  地址路由进去），每 10 s 一行 `tunnel:` 统计。容器里 `docker run --cap-add NET_ADMIN --device /dev/net/tun`。
 - `uu-link-probe watch <id> <ip:port> [--credential <text>] [--query <流的查询>] [--seconds 30] [--open-after <ms>] [--csv <file>] [--h264 <file>] [--bind <ip>]`：
   一台没有屏幕的手机，接真的屏幕服务端（Mac 的、yoyo-linux）：按 `--credential` 开会话、`video.open`，每帧回「解码了」，每 5 s 一行 `link:`，最后汇总——各类帧数、
   fps、`first picture … ms after video.open`（`--open-after`：`welcome` 之后过这么久才要流，像手机的屏幕页那样）、变了的画面从截屏到到达的时间（服务端的墙钟对本机的，同一台机器上才准；`over best` 以最快的一帧当两边时钟的差）、最长的几段空白、丢了 / 跳过多少。
@@ -1221,11 +1328,14 @@ Rust 的运行时上跑，里面的 panic 变成 `LinkError.Internal`（发布�
 
 ## 还没做
 
-- 出口只有协议和服务端：客户端那一半（把系统的 VPN 接口给的 IP 包变回流的那层网络栈，iOS 的 Packet Tunnel 扩展有 50 MB 的
-  内存上限）和 Swift / Kotlin 的绑定还没做，现在能用它的只有 Rust 的 API 和 probe 的 SOCKS5；Mac 服务端（`YoyoServer`）也还没
-  开关。ICMP 不带。IPv6 的目的地要出口自己有 IPv6。
+- 出口：iOS 这一侧（`YoyoExit`）编得过、绑定在 Mac 上端到端测过，**还没在真机的 Packet Tunnel 里跑过**（模拟器跑不了；
+  50 MB 的上限下实际占多少、睡眠 / 换网络后重拨得怎样，都要真机上看）。Android 只有绑定（`dialExit` / `startTunnel`），
+  VpnService 那层没做；Mac 服务端（`YoyoServer`）的绑定能当出口了（`ServerSettings.exit`），App 里还没开关。ICMP 不带
+  （`ping` 不通）。IPv6 的目的地要出口自己有 IPv6。紧凑档一条连接一个来回最多 1 MB（又快又远的路上是它在限速）：流窗口
+  是连接建立时定死的，按读的快慢伸缩要改 noq。
+- 千兆的干净链路上一口气读写的一条流只有 270–480 Mbps、每次差得多（普通 TCP 900；有背压的隧道 770–850）：BBR 起步时冲过
+  头丢包，没修。
 - noq 的四处补丁（「拥塞控制」）还没报给上游，`link/vendor/noq-proto` 是整份源码：升 noq 要重新对一遍。
-- 千兆的干净链路上出口只有普通 TCP 的一半（430–480 对 900 Mbps），没查瓶颈在哪一头。
 - 很差的链路（`bad`：单向 10 % 的成串丢包）上批量传输只有链路的 5–7 %：丢包率在闸门的 20 % 上下，BBR 时垮时起。
 - 时钟：往另一个方向偏时（单程延迟越走越小）排队被少算，那时只剩丢包和趋势在管；`rtc` 传输没有往返下限（上面「媒体」）。
   Linux 的媒体时钟还是 CLOCK_MONOTONIC（跟着对时走），帧和声音的时间戳也是它的。

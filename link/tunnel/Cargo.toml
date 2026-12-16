@@ -1,0 +1,20 @@
+[package]
+name = "uu-link-tunnel"
+description = "uu Link tunnel: a device's IP packets as the flows of an exit session (docs/LINK.md「出口」)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+uu-link.workspace = true
+tokio.workspace = true
+bytes.workspace = true
+tracing.workspace = true
+# the TCP of the packets' side (the device's own stack is its peer); UDP is parsed and built with its wire module
+smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp"] }
+
+[dev-dependencies]
+async-trait.workspace = true
+serde_json.workspace = true

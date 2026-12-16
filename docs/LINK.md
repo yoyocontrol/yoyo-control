@@ -906,6 +906,10 @@ target/release/uu-link-probe dial-rtc http://127.0.0.1:47830/rtc <fingerprint> -
   实测（同上，`--open-after 250`）：`video.open` 到第一帧 293 ms（起采集约 140 ms：可共享内容 50–80 + `startCapture` 约 80；
   编码器 45 ms；76 KB 关键帧按 5.5 Mbps 放 128 ms）→ 只提前开采集 147 ms → 再加局域网的关键帧突发 37 ms。负载高的 Mac 上起采集
   要一秒多（一份手机的跟踪：负载 54 时第一帧 2.2 s），提前开就藏在手机连上到要流之间。
+  **流结束后采集再留 10 s**（`CapturePrestart.park`，`linger`）：同一台设备 10 s 内再开（关掉画面又打开、会话重连）直接接着用，
+  `startCapture`（M1 Pro 上 35–100 ms）整段省掉；编码器在留着时重新热一个；过了 10 s 或换了参数就停。
+  **一启动先热一次 ScreenCaptureKit**（`warmUpCapture`：Link 服务一开就截一张 64×40 的图，有屏幕录制权限、有图形会话时）：进程里第一次
+  `startCapture` 要 571 ms（之后 35–100 ms，空闲 10–60 s 再开也是），2026-12-16 nest 每次重启后的第一次打开第一帧 751 ms 就是它。
   热编码器时的码率若低（3.5 Mbps，外网的起步），VideoToolbox 的低延迟码控会把第一张真画面当超预算跳过（HEVC、H.264 都是，
   每次都跳；8 Mbps 以上热的不跳），局域网每次开流都白等一帧（约 17–25 ms，跟踪里第一条 `drop`）。视频循环里**要的关键帧被跳过就用同一
   张立刻再编一次**（跟踪里 `drop` 带 `retry: true`），第二次总能出来、大小也是按码率的（`FirstKeyRetryTests`）。

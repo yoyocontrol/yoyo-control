@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import ScreenCaptureKit
 
 /// A device's screen capture started when its link session opens, before it asks for video (docs/LINK.md「服务端：Mac」).
 ///
@@ -14,6 +15,9 @@ final class CapturePrestart: @unchecked Sendable {
 
     /// How long a started capture waits for its `video.open`.
     static let keep: TimeInterval = 5
+    /// How long a stream's capture stays running after the stream ended, for the same device's next open (the screen
+    /// closed and opened again: `startCapture` is 35–100 ms on an M1 Pro, the whole wait for a warm open).
+    static let linger: TimeInterval = 10
 
     struct Started {
         let key: String
@@ -28,6 +32,64 @@ final class CapturePrestart: @unchecked Sendable {
     /// Per device: a capture starting or started; `ready` is signalled once `start` returned (`failed`: it threw).
     private var pending: [String: (id: Int, key: String, ready: DispatchSemaphore, started: Started?)] = [:]
     private var nextID = 0
+    /// Per device: the capture of its last stream, still running until `linger` is over (`park`).
+    private var parked: [String: (id: Int, started: Started)] = [:]
+
+    /// ScreenCaptureKit's first capture in a process is slow (`startCapture` 571 ms vs 35–100 ms after, an M1 Pro,
+    /// 2026-12-16: the first open after every restart showed its picture 751 ms after asking); a tiny screenshot at
+    /// launch does that once, off the way. Only with the permission (no prompt) and a GUI session.
+    static func warmUpCapture() {
+        guard !warmedUp.value, CGPreflightScreenCaptureAccess(), SessionInfo.current().loggedIn else { return }
+        warmedUp.set()
+        Thread.detachNewThread {
+            let t0 = Date()
+            do {
+                _ = try blocking(timeout: 10) {
+                    let display = try await scDisplay(CGMainDisplayID())
+                    let config = SCStreamConfiguration()
+                    config.width = 64
+                    config.height = 40
+                    return try await SCScreenshotManager.captureImage(
+                        contentFilter: SCContentFilter(display: display, excludingWindows: []), configuration: config)
+                }
+                log("capture: warmed up in \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+            } catch {
+                log("capture: warm-up failed: \(error)")
+            }
+        }
+    }
+    private static let warmedUp = LockedFlag()
+
+    /// A stream ended: its capture stays running `linger` seconds for this device's next open (`sessionOpened`,
+    /// `take`), with an encoder warmed again; then it stops. A newer one replaces it.
+    func park(device: String, frames: FrameStream, setup: Router.CaptureSetup) {
+        guard frames.isRunning else { frames.stop(); return }
+        frames.onTrace = nil
+        frames.pointer = nil
+        let started = Started(key: Self.key(setup), frames: frames, warm: setup.warmEncoder(ltr: true), setup: setup)
+        lock.lock()
+        nextID += 1
+        let id = nextID
+        let old = parked.updateValue((id, started), forKey: device)
+        lock.unlock()
+        old?.started.frames.stop()
+        DispatchQueue.global().asyncAfter(deadline: .now() + Self.linger) { [self] in
+            lock.lock()
+            let gone = parked[device]?.id == id ? parked.removeValue(forKey: device) : nil
+            lock.unlock()
+            gone?.started.frames.stop()
+        }
+    }
+
+    /// The device's parked capture, if it is still running (removed either way).
+    private func unpark(device: String) -> Started? {
+        lock.lock()
+        let p = parked.removeValue(forKey: device)
+        lock.unlock()
+        guard let p else { return nil }
+        guard p.started.frames.isRunning else { p.started.frames.stop(); return nil }
+        return p.started
+    }
 
     /// The settings a capture is made with (a request with the same key can take a capture started for another).
     static func key(_ s: Router.CaptureSetup) -> String {
@@ -42,6 +104,21 @@ final class CapturePrestart: @unchecked Sendable {
     /// The device's session opened: start what it asked for last time (nothing when it never asked, or when the
     /// query no longer makes a capture: a display gone).
     func sessionOpened(device: String) {
+        // the capture of this device's last stream is still running: it is the one started ahead
+        if let started = unpark(device: device) {
+            lock.lock()
+            guard pending[device] == nil else { lock.unlock(); started.frames.stop(); return }
+            nextID += 1
+            let id = nextID
+            // ready already (signalled twice like a start's: a semaphore made with a value traps when disposed below it)
+            let ready = DispatchSemaphore(value: 0)
+            ready.signal()
+            ready.signal()
+            pending[device] = (id, started.key, ready, started)
+            lock.unlock()
+            expire(device: device, id: id, display: started.setup.params.display)
+            return
+        }
         lock.lock()
         guard let query = lastQuery[device], pending[device] == nil else { lock.unlock(); return }
         nextID += 1
@@ -67,25 +144,35 @@ final class CapturePrestart: @unchecked Sendable {
             lock.unlock()
             ready.signal()
             ready.signal()  // `take` and `sessionClosed` each wait at most once
-            DispatchQueue.global().asyncAfter(deadline: .now() + Self.keep) { [self] in
-                lock.lock()
-                let unused = pending[device]?.id == id ? pending.removeValue(forKey: device)?.started : nil
-                lock.unlock()
-                if let unused {
-                    unused.frames.stop()
-                    log("display \(setup.params.display): capture started ahead, not asked for in \(Int(Self.keep)) s; stopped")
-                }
-            }
+            expire(device: device, id: id, display: setup.params.display)
         }
         t.qualityOfService = .userInteractive
         t.start()
     }
 
-    /// The device's capture started ahead when it matches `setup` (waits for its start); nil: none (the caller starts
-    /// its own). One that doesn't match is stopped.
+    /// A capture started ahead and not asked for in `keep` seconds stops.
+    private func expire(device: String, id: Int, display: CGDirectDisplayID) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + Self.keep) { [self] in
+            lock.lock()
+            let unused = pending[device]?.id == id ? pending.removeValue(forKey: device)?.started : nil
+            lock.unlock()
+            if let unused {
+                unused.frames.stop()
+                log("display \(display): capture started ahead, not asked for in \(Int(Self.keep)) s; stopped")
+            }
+        }
+    }
+
+    /// The device's capture started ahead (or parked: a stream reopened in the same session) when it matches `setup`
+    /// (waits for its start); nil: none (the caller starts its own). One that doesn't match is stopped.
     func take(device: String, setup: Router.CaptureSetup) -> Started? {
         lock.lock()
-        guard let p = pending[device] else { lock.unlock(); return nil }
+        guard let p = pending[device] else {
+            lock.unlock()
+            guard let parked = unpark(device: device) else { return nil }
+            guard parked.key == Self.key(setup) else { parked.frames.stop(); return nil }
+            return parked
+        }
         lock.unlock()
         p.ready.wait()
         lock.lock()

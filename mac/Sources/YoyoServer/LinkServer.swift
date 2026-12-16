@@ -98,6 +98,7 @@ final class LinkServer: @unchecked Sendable {
         Self.routeLogs()
         Self.current = self
         LinkStatus.current = { [weak self] in self?.statusJSON }
+        CapturePrestart.warmUpCapture()
         Task { await self.run() }
     }
 

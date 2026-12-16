@@ -334,6 +334,12 @@ final class FrameStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         self.showsCursor = showsCursor
     }
 
+    /// Started and not stopped (ScreenCaptureKit may also have stopped it: `stopped`).
+    var isRunning: Bool {
+        cond.lock(); defer { cond.unlock() }
+        return stream != nil && !stopped
+    }
+
     func start(fps: Int) throws {
         try requireScreenRecording()
         Displays.wake(params.display)

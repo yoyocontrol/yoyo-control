@@ -240,7 +240,10 @@ extension Router {
                                         "latMs": latencyMs.map { LinkTrace.round3($0) as Any } ?? NSNull()])
                 }
             }
-            cleanup.append { frames.stop() }
+            // ended: the capture lingers for this device's next open (CapturePrestart.park)
+            cleanup.append {
+                if let device { CapturePrestart.shared.park(device: device, frames: frames, setup: setup) } else { frames.stop() }
+            }
             let warm = ahead?.warm ?? setup.warmEncoder(ltr: true)
             if ahead == nil { try frames.start(fps: setup.fps) }
             let why = "no ScreenCaptureKit frame in \(Int((firstFrameWait * 1000).rounded())) ms"

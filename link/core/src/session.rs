@@ -18,6 +18,7 @@ use crate::{
     cc::TargetBitrate,
     datagram::{self, Mux},
     error::{CloseCode, LinkError, Result},
+    exit::{self, ExitConfig, ExitCounters, ExitServer, ExitStats, Flow, FlowDest, UdpDatagram},
     framing::{self, MAX_CONTROL_FRAME},
     guard::Permit,
     log::{debug, info},
@@ -208,6 +209,11 @@ pub(crate) struct Inner {
     permit: Mutex<Option<Permit>>,
     /// The client's running speed test hears its `link.probe.*` replies here.
     pub(crate) probe_waiter: Mutex<Option<mpsc::UnboundedSender<Map<String, Value>>>>,
+    /// The session's flows (exit.rs), counted on both sides.
+    pub(crate) exit_counters: Arc<ExitCounters>,
+    /// The client's side of the UDP flows: the pieces' counter and what is being put back together.
+    udp_frag: Mutex<u8>,
+    udp_reassembly: Mutex<exit::Reassembly>,
     /// Keeps the sockets alive as long as the session.
     _endpoint: iroh::Endpoint,
 }
@@ -225,6 +231,8 @@ pub(crate) struct Parts {
     pub iface: Arc<Mutex<Iface>>,
     pub permit: Option<Permit>,
     pub rpc: Option<(Arc<dyn RpcHandler>, Arc<ServeConfig>)>,
+    /// Server: this session may send flows out through it (its `welcome` says `exit`).
+    pub exit: Option<Arc<ExitConfig>>,
     pub media: Engine,
     pub endpoint: iroh::Endpoint,
 }
@@ -258,6 +266,9 @@ impl Session {
             started: Instant::now(),
             permit: Mutex::new(p.permit),
             probe_waiter: Mutex::new(None),
+            exit_counters: Arc::new(ExitCounters::default()),
+            udp_frag: Mutex::new(0),
+            udp_reassembly: Mutex::new(exit::Reassembly::default()),
             _endpoint: p.endpoint,
         });
         let handle = Arc::new(Handle { conn: p.conn });
@@ -272,8 +283,17 @@ impl Session {
         }
         tokio::spawn(control_reader(inner.clone(), p.control_recv, ctl_tx));
         tokio::spawn(datagram_reader(inner.clone()));
-        if let Some((handler, config)) = p.rpc {
-            tokio::spawn(rpc_acceptor(inner.clone(), Arc::downgrade(&handle), handler, config));
+        let exit = p.exit.map(|c| Arc::new(ExitServer::new(c)));
+        if let Some(e) = &exit {
+            // a flow is a stream: room for them beside the RPC streams, and a bound on what they hold unread
+            if let Some(c) = inner.conn.quic() {
+                c.set_max_concurrent_bi_streams((1 + crate::endpoint::MAX_RPC_STREAMS + e.max_tcp_flows()).into());
+                c.set_receive_window(exit::SERVER_RECEIVE_WINDOW.into());
+            }
+            tokio::spawn(exit::serve_udp(inner.clone(), e.clone()));
+        }
+        if p.rpc.is_some() || exit.is_some() {
+            tokio::spawn(stream_acceptor(inner.clone(), Arc::downgrade(&handle), p.rpc, exit));
         }
         tokio::spawn(monitor(inner.clone()));
         let m = inner.clone();
@@ -362,6 +382,51 @@ impl Session {
         rpc::request_duplex(&self.inner.conn, req).await
     }
 
+    // MARK: exit (flows out through the server, exit.rs)
+
+    /// Whether the server takes this session's flows (its `welcome` says `exit`).
+    pub fn exit_available(&self) -> bool {
+        self.inner.welcome.features.iter().any(|f| f == exit::EXIT_FEATURE)
+    }
+
+    /// Client: a TCP connection from the server to `dest`. Returns once the stream is open — write at once, the
+    /// first bytes travel with the request; the server's answer (`FlowReader::status`) comes before any data back.
+    pub async fn open_flow(&self, dest: &FlowDest) -> Result<Flow> {
+        if self.inner.side != Side::Client {
+            return Err(LinkError::InvalidArgument("only the client opens flows".into()));
+        }
+        if !self.exit_available() {
+            return Err(LinkError::InvalidArgument("the server is no exit".into()));
+        }
+        exit::open(&self.inner, dest).await
+    }
+
+    /// One UDP datagram of a flow (client: to `peer`; in two pieces when the path's datagrams are too small for
+    /// it). Not carried when there is no room: UDP.
+    pub fn send_udp_flow(&self, datagram: &UdpDatagram) -> Result<()> {
+        let mut id = self.inner.udp_frag.lock().unwrap();
+        self.inner.send_udp_flow(datagram, &mut id)
+    }
+
+    /// Client: the next UDP datagram the server heard for one of this session's flows; `None` once the session
+    /// ended.
+    pub async fn recv_udp_flow(&self) -> Option<UdpDatagram> {
+        loop {
+            let d = self.inner.mux.recv(exit::FLOW_CHANNEL).await.ok()??;
+            if let Some(dg) = self.inner.udp_reassembly.lock().unwrap().push(&d) {
+                let c = &self.inner.exit_counters;
+                c.udp_down.fetch_add(1, Ordering::Relaxed);
+                c.udp_down_bytes.fetch_add(dg.payload.len() as u64, Ordering::Relaxed);
+                return Some(dg);
+            }
+        }
+    }
+
+    /// This side's count of the session's flows.
+    pub fn exit_stats(&self) -> ExitStats {
+        self.inner.exit_counters.snapshot()
+    }
+
     // MARK: datagrams
 
     /// Sends `header(channel) ‖ payload`. Older unsent datagrams may be dropped to make room (newest wins).
@@ -375,21 +440,7 @@ impl Session {
         if datagram::parse_header(&datagram).is_none() {
             return Err(LinkError::InvalidArgument("datagram header is not channel << 4 | 1".into()));
         }
-        let c = &self.inner.mux.counters;
-        let conn = &self.inner.conn;
-        if conn.datagram_send_buffer_space() < datagram.len() {
-            c.drop_one(); // an older one gives way
-        }
-        match conn.send_datagram(datagram) {
-            Ok(()) => {
-                c.sent.fetch_add(1, Ordering::Relaxed);
-                Ok(())
-            }
-            Err(e) => {
-                c.drop_one();
-                Err(LinkError::Datagram(e))
-            }
-        }
+        self.inner.send_raw(datagram)
     }
 
     /// The next datagram of `channel`, whole (byte 0 is the header; the payload is `[1..]`). `None` once the
@@ -642,6 +693,45 @@ impl Session {
 }
 
 impl Inner {
+    pub(crate) fn send_raw(&self, datagram: Bytes) -> Result<()> {
+        let c = &self.mux.counters;
+        if self.conn.datagram_send_buffer_space() < datagram.len() {
+            c.drop_one(); // an older one gives way
+        }
+        match self.conn.send_datagram(datagram) {
+            Ok(()) => {
+                c.sent.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(e) => {
+                c.drop_one();
+                Err(LinkError::Datagram(e))
+            }
+        }
+    }
+
+    /// The next datagram of an app channel; `None` once the session ended.
+    pub(crate) async fn mux_recv(&self, channel: u8) -> Option<Bytes> {
+        self.mux.recv(channel).await.ok()?
+    }
+
+    pub(crate) fn send_udp_flow(&self, d: &UdpDatagram, frag_id: &mut u8) -> Result<()> {
+        let max = self.conn.max_datagram_size();
+        let Some((a, b)) = exit::encode_udp(d, max, frag_id) else {
+            self.exit_counters.udp_dropped.fetch_add(1, Ordering::Relaxed);
+            return Err(LinkError::Datagram(format!("{} bytes do not fit two datagrams of {max}", d.payload.len())));
+        };
+        self.send_raw(a)?;
+        if let Some(b) = b {
+            self.send_raw(b)?;
+        }
+        if self.side == Side::Client {
+            self.exit_counters.udp_up.fetch_add(1, Ordering::Relaxed);
+            self.exit_counters.udp_up_bytes.fetch_add(d.payload.len() as u64, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
     /// The session's RTT window (last 10 s): (min, p50, p90) ms, None without samples.
     pub(crate) fn rtt_summary(&self) -> Option<(f64, f64, f64)> {
         self.rtt.lock().unwrap().summary_opt()
@@ -817,11 +907,37 @@ async fn datagram_reader(s: Arc<Inner>) {
     s.mux.close();
 }
 
-async fn rpc_acceptor(s: Arc<Inner>, handle: Weak<Handle>, handler: Arc<dyn RpcHandler>, config: Arc<ServeConfig>) {
-    while let Some((send, recv)) = s.conn.accept_bi().await {
+/// The streams a client opens after the control stream: by their first byte an RPC (its head's length: 0) or, on
+/// an exit session, a flow (`exit::FLOW_STREAM`). Anything else is reset.
+async fn stream_acceptor(
+    s: Arc<Inner>,
+    handle: Weak<Handle>,
+    rpc: Option<(Arc<dyn RpcHandler>, Arc<ServeConfig>)>,
+    exit: Option<Arc<ExitServer>>,
+) {
+    // (an exit session's stream limit has room for its flows: the RPC streams keep their own)
+    let rpc_slots = Arc::new(tokio::sync::Semaphore::new(crate::endpoint::MAX_RPC_STREAMS as usize));
+    while let Some((mut send, mut recv)) = s.conn.accept_bi().await {
         let Some(h) = handle.upgrade() else { break };
-        let session = Session { inner: s.clone(), _handle: h };
-        tokio::spawn(rpc::serve_one(session, handler.clone(), config.clone(), send, recv));
+        let (s, rpc, exit, rpc_slots) = (s.clone(), rpc.clone(), exit.clone(), rpc_slots.clone());
+        tokio::spawn(async move {
+            let mut first = [0u8; 1];
+            if !matches!(recv.read(&mut first).await, Ok(Some(1))) {
+                return;
+            }
+            match (first[0], rpc, exit) {
+                (exit::FLOW_STREAM, _, Some(e)) => exit::serve_tcp(s, e, send, recv).await,
+                (0, Some((handler, config)), _) => {
+                    let Ok(_slot) = rpc_slots.acquire().await else { return };
+                    let session = Session { inner: s, _handle: h };
+                    rpc::serve_one(session, handler, config, 0, send, recv).await
+                }
+                _ => {
+                    recv.stop();
+                    send.reset();
+                }
+            }
+        });
     }
 }
 
@@ -878,6 +994,20 @@ async fn monitor(s: Arc<Inner>) {
     let info = end.info(s.local_close.get());
     s.log_stats();
     info!("link session closed {} after {} s: {}", s.peer_name(), s.started.elapsed().as_secs(), info.describe());
+    let x = s.exit_counters.snapshot();
+    if x.tcp_opened + x.udp_up + x.udp_down > 0 {
+        info!(
+            "link exit {}: tcp {} flows ({} failed) up {:.1} MB down {:.1} MB, udp up {} down {} dropped {}",
+            s.peer_name(),
+            x.tcp_opened,
+            x.tcp_failed,
+            x.tcp_up as f64 / 1e6,
+            x.tcp_down as f64 / 1e6,
+            x.udp_up,
+            x.udp_down,
+            x.udp_dropped
+        );
+    }
     let local = !info.remote;
     s.close_info.send_replace(Some(info));
     s.mux.close();

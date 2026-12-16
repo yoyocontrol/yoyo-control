@@ -54,6 +54,8 @@ struct TargetInner {
     rtt_floor_us: AtomicU64,
     /// The session's open video streams (a bit per stream number).
     video: [AtomicU64; 4],
+    /// A session of bulk data alone (an exit's): no media window beside the bulk controller's.
+    bulk_only: std::sync::atomic::AtomicBool,
 }
 
 impl Default for TargetBitrate {
@@ -71,6 +73,7 @@ impl TargetBitrate {
             persistent_congestion: AtomicU64::new(0),
             rtt_floor_us: AtomicU64::new(u64::MAX),
             video: Default::default(),
+            bulk_only: Default::default(),
         }))
     }
 
@@ -83,7 +86,19 @@ impl TargetBitrate {
             persistent_congestion: AtomicU64::new(0),
             rtt_floor_us: AtomicU64::new(u64::MAX),
             video: Default::default(),
+            bulk_only: Default::default(),
         }))
+    }
+
+    /// The session carries bulk data alone (an exit session's flows): the bulk controller decides everything. The
+    /// media window follows a target nobody steers there (the start rate, 2 x 3.5 Mbps a round trip, whatever the
+    /// path carries): on a slow path that is no congestion control at all.
+    pub fn set_bulk_only(&self, on: bool) {
+        self.0.bulk_only.store(on, Ordering::Relaxed);
+    }
+
+    pub fn bulk_only(&self) -> bool {
+        self.0.bulk_only.load(Ordering::Relaxed)
     }
 
     /// Bits per second.
@@ -191,18 +206,54 @@ pub struct MediaCc {
     target: TargetBitrate,
     mtu: u16,
     srtt: Duration,
-    /// Sees every event; its window, and then its pacing, take over while its window is the larger one.
+    /// Sees every event but the losses `loss` holds back; its window, and then its pacing, take over while its
+    /// window is the larger one.
     bulk: Box<dyn Controller>,
+    loss: LossGate,
 }
 
 impl Clone for MediaCc {
     fn clone(&self) -> Self {
-        MediaCc { target: self.target.clone(), mtu: self.mtu, srtt: self.srtt, bulk: self.bulk.clone_box() }
+        MediaCc {
+            target: self.target.clone(),
+            mtu: self.mtu,
+            srtt: self.srtt,
+            bulk: self.bulk.clone_box(),
+            loss: self.loss,
+        }
     }
 }
 
-/// Before the first RTT sample (QUIC's initial RTT).
-const INITIAL_RTT: Duration = Duration::from_millis(333);
+/// Before the first RTT sample: the initial RTT every connection is configured with (`endpoint::transport_config`).
+pub const INITIAL_RTT: Duration = Duration::from_millis(100);
+
+/// The loss rate up to which losses are the path's own (radio, a lossy line) and kept from the bulk controller.
+pub const LOSS_TOLERANCE: f64 = 0.20;
+/// The loss rate is an average over about this many packets: long enough that a burst (a fade of 20–30 packets)
+/// is not a rate.
+const LOSS_PACKETS: f64 = 512.0;
+
+/// Which losses the bulk controller hears of. BBRv3 takes a round with more than 2 % loss as "too much in flight"
+/// and cuts; on a path that loses that much whatever is sent (cellular, a long lossy line: 3–5 % is ordinary there)
+/// it cuts round after round down to nothing, though the path would carry the rate. So the losses stay with QUIC's
+/// loss recovery, and the controller keeps its model (bandwidth x round trip) — until the loss rate says the path
+/// is being overrun (a shallow queue overflowing under its probing, a policer): from `LOSS_TOLERANCE` on it hears
+/// every loss, as designed.
+#[derive(Debug, Clone, Copy, Default)]
+struct LossGate {
+    /// Share of the last ~`LOSS_PACKETS` packets that were lost.
+    rate: f64,
+}
+
+impl LossGate {
+    fn on_packet(&mut self, lost: bool) {
+        self.rate += ((lost as u8 as f64) - self.rate) / LOSS_PACKETS;
+    }
+
+    fn congested(&self) -> bool {
+        self.rate >= LOSS_TOLERANCE
+    }
+}
 
 impl MediaCc {
     /// With BBRv3 as the bulk controller.
@@ -212,7 +263,7 @@ impl MediaCc {
     }
 
     pub fn with_bulk(target: TargetBitrate, mtu: u16, bulk: Box<dyn Controller>) -> Self {
-        MediaCc { target, mtu, srtt: INITIAL_RTT, bulk }
+        MediaCc { target, mtu, srtt: INITIAL_RTT, bulk, loss: LossGate::default() }
     }
 
     /// `max(2 × target × srtt, 16 × MTU)` in bytes: the media window.
@@ -221,8 +272,11 @@ impl MediaCc {
         bdp2.max(MIN_WINDOW_PACKETS * mtu as u64)
     }
 
-    /// The window that follows the rate controller's target.
+    /// The window that follows the rate controller's target (a session of bulk data alone: its floor).
     pub fn media_window(&self) -> u64 {
+        if self.target.bulk_only() {
+            return MIN_WINDOW_PACKETS * self.mtu as u64;
+        }
         MediaCc::window_for(self.target.get(), self.srtt, self.mtu)
     }
 
@@ -253,6 +307,7 @@ impl Controller for MediaCc {
     }
 
     fn on_ack(&mut self, now: Instant, sent: Instant, bytes: u64, pn: u64, app_limited: bool, rtt: &RttEstimator) {
+        self.loss.on_packet(false);
         self.srtt = rtt.get();
         self.target.on_round_trip(now.saturating_duration_since(sent));
         self.bulk.on_ack(now, sent, bytes, pn, app_limited, rtt);
@@ -274,11 +329,17 @@ impl Controller for MediaCc {
         if is_persistent_congestion {
             self.target.on_persistent_congestion();
         }
-        self.bulk.on_congestion_event(now, sent, is_persistent_congestion, is_ecn, lost_bytes, largest_lost_pn);
+        // (an ECN mark and persistent congestion are congestion whatever the loss rate)
+        if is_persistent_congestion || is_ecn || self.loss.congested() {
+            self.bulk.on_congestion_event(now, sent, is_persistent_congestion, is_ecn, lost_bytes, largest_lost_pn);
+        }
     }
 
     fn on_packet_lost(&mut self, lost_bytes: u16, pn: u64, now: Instant) {
-        self.bulk.on_packet_lost(lost_bytes, pn, now);
+        self.loss.on_packet(true);
+        if self.loss.congested() {
+            self.bulk.on_packet_lost(lost_bytes, pn, now);
+        }
     }
 
     fn on_spurious_congestion_event(&mut self) {
@@ -322,7 +383,12 @@ impl Controller for MediaCc {
     }
 
     fn initial_window(&self) -> u64 {
-        let (media, bulk) = (MediaCc::window_for(self.target.get(), INITIAL_RTT, self.mtu), self.bulk.initial_window());
+        let media = if self.target.bulk_only() {
+            MIN_WINDOW_PACKETS * self.mtu as u64
+        } else {
+            MediaCc::window_for(self.target.get(), INITIAL_RTT, self.mtu)
+        };
+        let (media, bulk) = (media, self.bulk.initial_window());
         if self.bulk_leads(media, bulk) { bulk } else { media }
     }
 
@@ -472,7 +538,7 @@ mod tests {
     }
 
     #[test]
-    fn every_event_reaches_the_bulk_controller() {
+    fn every_event_but_a_stray_loss_reaches_the_bulk_controller() {
         let stub = Stub { window: 1, ..Stub::default() };
         let calls = stub.calls.clone();
         let mut cc = MediaCc::with_bulk(TargetBitrate::new(DEFAULT_TARGET_BPS), 1200, Box::new(stub));
@@ -486,20 +552,10 @@ mod tests {
         cc.on_mtu_update(1400);
         cc.on_ack_frequency_update(2, Duration::from_millis(25));
         cc.on_congestion_event(now(), now(), true, false, 1200, 2);
+        // (the one loss in between is the path's own: held back, see `LossGate`)
         assert_eq!(
             *calls.lock().unwrap(),
-            [
-                "sent",
-                "packet_sent",
-                "cwnd_limited",
-                "end_acks",
-                "congestion",
-                "packet_lost",
-                "spurious",
-                "mtu",
-                "ack_frequency",
-                "persistent"
-            ]
+            ["sent", "packet_sent", "cwnd_limited", "end_acks", "spurious", "mtu", "ack_frequency", "persistent"]
         );
         // a clone carries its own copy of the bulk controller (noq clones the controller with the path)
         let copy = cc.clone_box();
@@ -564,6 +620,77 @@ mod tests {
         assert!(!target.video_open());
         assert_eq!(cc.window(), 4_000_000);
         assert_eq!(cc.metrics().pacing_rate, Some(40_000_000));
+    }
+
+    #[test]
+    fn a_bulk_only_session_has_no_media_window() {
+        let target = TargetBitrate::new(DEFAULT_TARGET_BPS);
+        let big = Stub { window: 4_000_000, pacing: Some(40_000_000), bw: Some(300_000_000), ..Stub::default() };
+        let small = Stub { window: 5_000, pacing: Some(100_000), bw: Some(800_000), ..Stub::default() };
+        let (a, b) = (
+            MediaCc::with_bulk(target.clone(), 1200, Box::new(big)),
+            MediaCc::with_bulk(target.clone(), 1200, Box::new(small)),
+        );
+        assert_eq!(b.window(), MediaCc::window_for(DEFAULT_TARGET_BPS, INITIAL_RTT, 1200), "the start rate's window");
+        target.set_bulk_only(true);
+        assert_eq!(a.window(), 4_000_000);
+        // a slow path: the controller's own small window, down to the floor — not 2 x 3.5 Mbps a round trip
+        assert_eq!(b.window(), 16 * 1200);
+        assert_eq!(b.initial_window(), 16 * 1200);
+        // video opened on it anyway: the floor still
+        target.set_video_open(1, true);
+        assert_eq!(a.window(), 16 * 1200);
+    }
+
+    #[test]
+    fn the_bulk_controller_hears_of_loss_only_when_it_is_congestion() {
+        let stub = Stub { window: 1, ..Stub::default() };
+        let calls = stub.calls.clone();
+        let mut cc = MediaCc::with_bulk(TargetBitrate::new(DEFAULT_TARGET_BPS), 1200, Box::new(stub));
+        let heard = |calls: &Arc<std::sync::Mutex<Vec<&'static str>>>| {
+            let mut c = calls.lock().unwrap();
+            let n = c.iter().filter(|c| matches!(**c, "packet_lost" | "congestion" | "persistent")).count();
+            c.clear();
+            n
+        };
+        // 4 % loss with bursts of 20 in a row (a cellular path): none of it
+        let mut pn = 0;
+        for round in 0..200 {
+            for i in 0..500u64 {
+                pn += 1;
+                if (round % 2 == 0 && i < 20) || i % 50 == 7 {
+                    cc.on_packet_lost(1200, pn, now());
+                    cc.on_congestion_event(now(), now(), false, false, 1200, pn);
+                } else {
+                    cc.on_sent(now(), 1200, pn);
+                }
+                cc.loss.on_packet(false);
+            }
+        }
+        assert_eq!(heard(&calls), 0, "the path's own loss stays with loss recovery");
+        // an ECN mark, persistent congestion: always
+        cc.on_congestion_event(now(), now(), false, true, 0, pn);
+        cc.on_congestion_event(now(), now(), true, false, 1200, pn);
+        assert_eq!(heard(&calls), 2);
+        // the path overrun: a third of everything lost
+        let mut told = 0;
+        for i in 0..3000u64 {
+            pn += 1;
+            if i % 3 == 0 {
+                cc.on_packet_lost(1200, pn, now());
+                cc.on_congestion_event(now(), now(), false, false, 1200, pn);
+            } else {
+                cc.loss.on_packet(false);
+            }
+            told += heard(&calls);
+        }
+        assert!(told > 500, "from {LOSS_TOLERANCE} on every loss is told: {told}");
+        // and back under it: quiet again
+        for _ in 0..5000 {
+            cc.loss.on_packet(false);
+        }
+        cc.on_packet_lost(1200, pn + 1, now());
+        assert_eq!(heard(&calls), 0);
     }
 
     #[test]

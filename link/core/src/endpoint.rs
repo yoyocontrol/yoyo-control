@@ -149,11 +149,19 @@ pub struct DialOptions {
     /// WebRTC: offer the credit window (`hello`'s `credit`, docs/LINK.md「信用窗口」). Off: as before it, every stream
     /// held to the receive bounds and reset past them (a peer that doesn't take it gets that anyway).
     pub credit: bool,
+    /// Asks for an exit session (`hello`'s `exit`, docs/LINK.md「出口」): a session for flows out through the
+    /// server. Granted when the `welcome` says `exit` too (`Session::exit_available`).
+    pub exit: bool,
 }
 
 impl Default for DialOptions {
     fn default() -> Self {
-        DialOptions { connect_timeout: Duration::from_secs(10), welcome_timeout: Duration::from_secs(15), credit: true }
+        DialOptions {
+            connect_timeout: Duration::from_secs(10),
+            welcome_timeout: Duration::from_secs(15),
+            credit: true,
+            exit: false,
+        }
     }
 }
 
@@ -217,6 +225,10 @@ pub struct ServerOptions {
     /// `duplex`. Off: a duplex request is refused (400) before the handler. Over WebRTC too: a data channel has no
     /// receive window, so each duplex stream holds at most `rpc::RTC_DUPLEX_RECV_MAX` unread bytes (past it, reset).
     pub duplex: bool,
+    /// An exit (exit.rs, docs/LINK.md「出口」): QUIC sessions may send their internet traffic out through this
+    /// server, within this policy; their `welcome` says `exit`. An authenticator that answers with its own feature
+    /// list grants it by naming `exit` there. Default: none.
+    pub exit: Option<crate::exit::ExitConfig>,
 }
 
 impl ServerOptions {
@@ -232,6 +244,7 @@ impl ServerOptions {
             media: media::ServerConfig::default(),
             rtc_identity: None,
             duplex: false,
+            exit: None,
         }
     }
 }
@@ -254,12 +267,17 @@ struct EndpointInner {
     rtc: Option<Arc<Hub>>,
 }
 
-fn transport_config(role: Role, target: TargetBitrate) -> QuicTransportConfig {
+fn transport_config(role: Role, target: TargetBitrate, exit: bool) -> QuicTransportConfig {
     let bidi = match role {
         Role::Server => MAX_RPC_STREAMS + 1,
         Role::Client => 0,
     };
-    QuicTransportConfig::builder()
+    let mut builder = QuicTransportConfig::builder();
+    if exit {
+        // a flow is one stream, and a stream moves at most its window a round trip
+        builder = builder.stream_receive_window(VarInt::from_u32(crate::exit::FLOW_WINDOW));
+    }
+    builder
         .keep_alive_interval(KEEP_ALIVE)
         .default_path_keep_alive_interval(KEEP_ALIVE)
         .max_idle_timeout(Some(IdleTimeout::try_from(IDLE_TIMEOUT).expect("idle timeout")))
@@ -267,6 +285,9 @@ fn transport_config(role: Role, target: TargetBitrate) -> QuicTransportConfig {
         .max_concurrent_uni_streams(VarInt::from_u32(0))
         .datagram_receive_buffer_size(Some(4 << 20))
         .datagram_send_buffer_size(media::SEND_BUFFER)
+        // before the first sample: 100 ms, not QUIC's 333. A handshake packet lost then waits one probe timeout
+        // (3 x this) for its retransmit: 1 s was the whole of a slow dial (about one in eight on a lossy path)
+        .initial_rtt(crate::cc::INITIAL_RTT)
         .congestion_controller_factory(Arc::new(MediaCcFactory::new(target)))
         // one UDP datagram a send: the media layer paces what it sends, so batching several into one segmented
         // send (GSO) saves nothing here — and a virtual network card that can't segment (a container's bridge,
@@ -275,28 +296,43 @@ fn transport_config(role: Role, target: TargetBitrate) -> QuicTransportConfig {
         .build()
 }
 
-/// Relay URLs as hosts give them; a `?token=<t>` on one is the relay's access token (iroh-relay's
-/// `access.shared_token`, sent as `Authorization: Bearer`), not part of its address: the address is the URL without
-/// the query, the same on every side (a binding's relays, the endpoint's own).
-fn parse_relay_configs(relays: &[String]) -> Result<Vec<(RelayUrl, Option<String>)>> {
+/// Relay URLs as hosts give them. Two things may ride in the query, neither part of the relay's address (the address
+/// is the URL without the query, the same on every side: a binding's relays, the endpoint's own):
+/// `token=<t>`, the relay's access token (iroh-relay's `access.shared_token`, sent as `Authorization: Bearer`), and
+/// `quic=<port>`, the UDP port of its address discovery when that is not iroh's 7842 (a relay sharing its machine
+/// with another one); `quic=0`: it has none.
+struct RelayGiven {
+    url: RelayUrl,
+    token: Option<String>,
+    /// None = the default port.
+    quic: Option<u16>,
+}
+
+fn parse_relay_configs(relays: &[String]) -> Result<Vec<RelayGiven>> {
     relays
         .iter()
         .map(|r| {
             let given = RelayUrl::from_str(r).map_err(|e| LinkError::InvalidArgument(format!("relay {r}: {e}")))?;
-            let token =
-                given.query_pairs().find(|(k, _)| k == "token").map(|(_, v)| v.into_owned()).filter(|t| !t.is_empty());
+            let pair = |name: &str| given.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned());
+            let token = pair("token").filter(|t| !t.is_empty());
+            let quic = match pair("quic") {
+                Some(p) => {
+                    Some(p.parse::<u16>().map_err(|_| LinkError::InvalidArgument(format!("relay {r}: quic={p}")))?)
+                }
+                None => None,
+            };
             let mut bare = (*given).clone();
             bare.set_query(None);
-            Ok((RelayUrl::from(bare), token))
+            Ok(RelayGiven { url: RelayUrl::from(bare), token, quic })
         })
         .collect()
 }
 
 fn parse_relays(relays: &[String]) -> Result<Vec<RelayUrl>> {
-    Ok(parse_relay_configs(relays)?.into_iter().map(|(u, _)| u).collect())
+    Ok(parse_relay_configs(relays)?.into_iter().map(|g| g.url).collect())
 }
 
-/// The endpoint's relay map: each relay with its access token, if its URL had one.
+/// The endpoint's relay map: each relay with its access token and its address discovery port, if its URL had them.
 fn relay_map(relays: &[String]) -> Result<Option<iroh::RelayMap>> {
     let configs = parse_relay_configs(relays)?;
     if configs.is_empty() {
@@ -305,9 +341,14 @@ fn relay_map(relays: &[String]) -> Result<Option<iroh::RelayMap>> {
     Ok(Some(
         configs
             .into_iter()
-            .map(|(url, token)| {
-                let c = iroh::RelayConfig::from(url);
-                match token {
+            .map(|g| {
+                let mut c = iroh::RelayConfig::from(g.url);
+                match (g.quic, c.quic.as_mut()) {
+                    (Some(0), _) => c.quic = None,
+                    (Some(port), Some(q)) => q.port = port,
+                    _ => {}
+                }
+                match g.token {
                     Some(t) => c.with_auth_token(t),
                     None => c,
                 }
@@ -340,7 +381,7 @@ impl Endpoint {
             .alpns(alpns)
             .relay_mode(relay_mode)
             .clear_address_lookup()
-            .transport_config(transport_config(config.role, TargetBitrate::new(config.initial_target_bps)))
+            .transport_config(transport_config(config.role, TargetBitrate::new(config.initial_target_bps), false))
             .portmapper_config(if portmap { PortmapperConfig::default() } else { PortmapperConfig::Disabled })
             .clear_ip_transports();
         if config.bind_ips.is_empty() {
@@ -523,7 +564,9 @@ impl Endpoint {
             relays.into_iter().map(TransportAddr::Relay).chain(direct.iter().copied().map(TransportAddr::Ip)),
         );
         let target_bps = TargetBitrate::new(self.inner.initial_target_bps);
-        let options = ConnectOptions::new().with_transport_config(transport_config(Role::Client, target_bps.clone()));
+        target_bps.set_bulk_only(opts.exit);
+        let options =
+            ConnectOptions::new().with_transport_config(transport_config(Role::Client, target_bps.clone(), opts.exit));
         let started = Instant::now();
         let conn = tokio::time::timeout(opts.connect_timeout, async {
             let connecting = self
@@ -630,7 +673,10 @@ impl Endpoint {
         let media = media::Engine::Client(Box::new(media::ClientMedia::new(media::ClientConfig::default())));
         // over WebRTC: the credit window, if `opts` wants it (the app's own list loses a `credit` it should not have)
         let mut hello = hello.clone();
-        hello.features.retain(|f| f != crate::rpc::CREDIT_FEATURE);
+        hello.features.retain(|f| f != crate::rpc::CREDIT_FEATURE && f != crate::exit::EXIT_FEATURE);
+        if opts.exit && conn.transport() == crate::transport::Transport::Quic {
+            hello.features.push(crate::exit::EXIT_FEATURE.into());
+        }
         let offer_credit = opts.credit && conn.transport() == crate::transport::Transport::Rtc;
         if offer_credit {
             hello.features.push(crate::rpc::CREDIT_FEATURE.into());
@@ -669,6 +715,7 @@ impl Endpoint {
                     iface: self.inner.iface.clone(),
                     permit: None,
                     rpc: None,
+                    exit: None,
                     endpoint: self.inner.ep.clone(),
                     media,
                 }))
@@ -706,8 +753,15 @@ impl Endpoint {
             };
             (h, Arc::new(cfg))
         });
-        let shared =
-            Arc::new(Accepting { ep: self.clone(), options: Arc::new(options), rpc, tx, restarts: Default::default() });
+        let exit = options.exit.clone().map(Arc::new);
+        let shared = Arc::new(Accepting {
+            ep: self.clone(),
+            options: Arc::new(options),
+            rpc,
+            tx,
+            exit,
+            restarts: Default::default(),
+        });
         let weak = Arc::downgrade(&shared);
         // the accept loop holds the options (and the app's callbacks) until the endpoint closes
         let task = tokio::spawn(accept_loop(shared));
@@ -722,6 +776,7 @@ struct Accepting {
     options: Arc<ServerOptions>,
     rpc: Option<(Arc<dyn RpcHandler>, Arc<ServeConfig>)>,
     tx: mpsc::Sender<Session>,
+    exit: Option<Arc<crate::exit::ExitConfig>>,
     /// rtc connections by the key of their next ICE restart (`RtcOffer::rk`).
     restarts: std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<rtc::Peer>>>,
 }
@@ -939,7 +994,7 @@ async fn handle_incoming(
         a.ep.inner
             .ep
             .create_server_config_builder(vec![ALPN.to_vec()])
-            .set_transport_config(transport_config(Role::Server, target.clone()))
+            .set_transport_config(transport_config(Role::Server, target.clone(), a.exit.is_some()))
             .build();
     let accepting = match incoming.accept_with(Arc::new(server_config)) {
         Ok(a) => a,
@@ -1156,16 +1211,28 @@ async fn serve(a: Arc<Accepting>, p: Pending, control: impl Future<Output = Resu
             // the credit window over WebRTC when the client asked for it
             let credit = conn.transport() == crate::transport::Transport::Rtc
                 && hello.features.iter().any(|f| f == crate::rpc::CREDIT_FEATURE);
+            // an exit session: the client asked for one, the server is an exit, over QUIC, and the authenticator's
+            // own list (if it gave one) names it
+            let exit = a.exit.clone().filter(|_| {
+                conn.transport() == crate::transport::Transport::Quic
+                    && hello.features.iter().any(|f| f == crate::exit::EXIT_FEATURE)
+                    && features.as_ref().is_none_or(|f| f.iter().any(|f| f == crate::exit::EXIT_FEATURE))
+            });
+            target.set_bulk_only(exit.is_some());
             let welcome = Welcome {
                 server: a.options.server.clone(),
                 principal,
                 features: with_feature(
-                    with_duplex(
-                        features.unwrap_or_else(|| a.options.features.clone()),
-                        a.options.duplex && a.options.rpc.is_some(),
+                    with_feature(
+                        with_duplex(
+                            features.unwrap_or_else(|| a.options.features.clone()),
+                            a.options.duplex && a.options.rpc.is_some(),
+                        ),
+                        crate::rpc::CREDIT_FEATURE,
+                        credit,
                     ),
-                    crate::rpc::CREDIT_FEATURE,
-                    credit,
+                    crate::exit::EXIT_FEATURE,
+                    exit.is_some(),
                 ),
                 max_datagram: conn.max_datagram_size() as u32,
             };
@@ -1199,6 +1266,7 @@ async fn serve(a: Arc<Accepting>, p: Pending, control: impl Future<Output = Resu
                 iface: a.ep.inner.iface.clone(),
                 permit: Some(permit),
                 rpc: a.rpc.clone(),
+                exit,
                 endpoint: a.ep.inner.ep.clone(),
                 media: media::Engine::Server(Box::new(server_media)),
             });
@@ -1228,15 +1296,36 @@ mod relay_url_tests {
     fn a_relay_token_is_not_part_of_its_address() {
         let c = parse_relay_configs(&["https://relay1.example.com/?token=abc".into(), "https://r2.example.com".into()])
             .unwrap();
-        assert_eq!(c[0].0.as_str(), "https://relay1.example.com/");
-        assert_eq!(c[0].1.as_deref(), Some("abc"));
-        assert_eq!(c[1].1, None);
+        assert_eq!(c[0].url.as_str(), "https://relay1.example.com/");
+        assert_eq!(c[0].token.as_deref(), Some("abc"));
+        assert_eq!(c[1].token, None);
         assert_eq!(
             parse_relays(&["https://relay1.example.com/?token=abc".into()]).unwrap()[0].as_str(),
             "https://relay1.example.com/"
         );
         assert!(relay_map(&[]).unwrap().is_none());
         assert!(parse_relays(&["not a url".into()]).is_err());
+    }
+
+    #[test]
+    fn a_relay_says_where_its_address_discovery_is() {
+        let relays: Vec<String> = [
+            "https://r1.example.com/",
+            "https://r2.example.com/?token=abc&quic=7843",
+            "https://r3.example.com/?quic=0",
+        ]
+        .map(String::from)
+        .into();
+        assert_eq!(parse_relays(&relays).unwrap()[1].as_str(), "https://r2.example.com/");
+        let map = relay_map(&relays).unwrap().unwrap();
+        let port = |host: &str| {
+            let url: RelayUrl = format!("https://{host}/").parse().unwrap();
+            map.get(&url).unwrap().quic.as_ref().map(|q| q.port)
+        };
+        assert_eq!(port("r1.example.com"), Some(7842));
+        assert_eq!(port("r2.example.com"), Some(7843));
+        assert_eq!(port("r3.example.com"), None);
+        assert!(relay_map(&["https://r.example.com/?quic=udp".into()]).is_err());
     }
 }
 

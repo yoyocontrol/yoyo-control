@@ -500,12 +500,13 @@ pub(crate) async fn serve_one(
     session: Session,
     handler: std::sync::Arc<dyn RpcHandler>,
     config: std::sync::Arc<ServeConfig>,
+    first: u8,
     send: SendHalf,
     mut recv: RecvHalf,
 ) {
     let mut responder = RpcResponder::new(send);
-    let head = match framing::read_frame(&mut recv, MAX_RPC_HEAD).await {
-        Ok(Some(h)) => h,
+    let head = match framing::read_frame_after(first, &mut recv, MAX_RPC_HEAD).await {
+        Ok(h) => h,
         _ => return,
     };
     let req = match RpcRequest::from_json(&head) {

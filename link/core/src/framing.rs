@@ -33,12 +33,18 @@ pub(crate) async fn write_frame(send: &mut SendHalf, msg: &Value, max: usize) ->
 
 /// The next frame; `None` when the stream ended cleanly between frames.
 pub(crate) async fn read_frame(recv: &mut RecvHalf, max: usize) -> Result<Option<Map<String, Value>>> {
-    let mut len = [0u8; 4];
-    match recv.read(&mut len[..1]).await? {
+    let mut first = [0u8; 1];
+    match recv.read(&mut first).await? {
         None => return Ok(None),
         Some(0) => return Err(LinkError::protocol("empty read")),
         Some(_) => {}
     }
+    read_frame_after(first[0], recv, max).await.map(Some)
+}
+
+/// A frame whose first byte was read already (the byte that tells a stream's kind).
+pub(crate) async fn read_frame_after(first: u8, recv: &mut RecvHalf, max: usize) -> Result<Map<String, Value>> {
+    let mut len = [first, 0, 0, 0];
     recv.read_exact(&mut len[1..]).await?;
     let n = u32::from_be_bytes(len) as usize;
     if n > max {
@@ -46,7 +52,7 @@ pub(crate) async fn read_frame(recv: &mut RecvHalf, max: usize) -> Result<Option
     }
     let mut body = vec![0u8; n];
     recv.read_exact(&mut body).await?;
-    decode(&body).map(Some)
+    decode(&body)
 }
 
 pub(crate) fn decode(body: &[u8]) -> Result<Map<String, Value>> {

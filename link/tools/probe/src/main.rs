@@ -61,6 +61,8 @@ use uu_link::{
     log::{LogLevel, set_log_sink},
 };
 
+mod exit;
+
 const PING: u8 = 14;
 const LOAD: u8 = 15;
 const LOAD_SIZE: usize = 1150;
@@ -73,7 +75,11 @@ fn usage() -> ! {
          \x20      uu-link-probe serve-rtc [serve options]\n\
          \x20      uu-link-probe dial <id> <ip:port>[,…] [--token <t>] [--seconds 10] [--load-mbps 8] [--video] [--download <MiB>] [--speed-test [ms]] [--relay <url>] [--bind <ip>]\n\
          \x20      uu-link-probe dial-rtc <signal url> <fingerprint> [--token <t>] [--seconds 10] [--load-mbps 8] [--video] [--download <MiB>] [--bind <ip>]\n\
-         \x20      uu-link-probe watch <id> <ip:port>[,…] [--credential <text>] [--query <stream query>] [--seconds 30] [--open-after <ms>] [--csv <file>] [--h264 <file>] [--relay <url>] [--bind <ip>]"
+         \x20      uu-link-probe watch <id> <ip:port>[,…] [--credential <text>] [--query <stream query>] [--seconds 30] [--open-after <ms>] [--csv <file>] [--h264 <file>] [--relay <url>] [--bind <ip>]\n\
+         \x20      uu-link-probe serve … --exit [lan,local]        (an exit: docs/LINK.md「出口」)\n\
+         \x20      uu-link-probe target [--port 47990] [--bind <ip>]\n\
+         \x20      uu-link-probe socks <id> <ip:port>[,…] [--listen 127.0.0.1:1080] [--token <t>] [--relay <url>] [--bind <ip>]\n\
+         \x20      uu-link-probe exit-bench <id> <ip:port>[,…] --target <ip:port> [--mib 64] [--connects 40] [--parallel 8] [--direct]"
     );
     exit(2)
 }
@@ -126,6 +132,9 @@ async fn main() {
         Some("dial") => dial(&args[1..]).await,
         Some("dial-rtc") => dial_rtc(&args[1..]).await,
         Some("watch") => watch(&args[1..]).await,
+        Some("target") => exit::target(&args[1..]).await,
+        Some("socks") => exit::socks(&args[1..]).await,
+        Some("exit-bench") => exit::bench(&args[1..]).await,
         _ => usage(),
     }
 }
@@ -270,6 +279,16 @@ async fn serve(args: &[String]) {
         eprintln!("probe: {e}");
         exit(1)
     })));
+    // `--exit [lan,local]`: sessions may send flows out through this server (the internet; with `lan` / `local` its
+    // own network / this machine too)
+    if let Some(i) = args.iter().position(|a| a == "--exit") {
+        let what = args.get(i + 1).filter(|a| !a.starts_with("--")).cloned().unwrap_or_default();
+        opts.exit = Some(uu_link::ExitConfig {
+            lan: what.split(',').any(|w| w == "lan"),
+            local: what.split(',').any(|w| w == "local"),
+            ..uu_link::ExitConfig::default()
+        });
+    }
     let listener = Arc::new(ep.listen(opts).unwrap());
     tokio::time::sleep(Duration::from_millis(300)).await;
     let info = ep.addr_info();

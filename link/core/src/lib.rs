@@ -11,6 +11,7 @@ mod clock;
 pub mod datagram;
 pub mod endpoint;
 pub mod error;
+pub mod exit;
 mod framing;
 pub mod guard;
 pub mod log;
@@ -36,6 +37,9 @@ pub use endpoint::{
     Role, ServerOptions, Source,
 };
 pub use error::{CloseCode, DenyCode, LinkError, Result};
+pub use exit::{
+    EXIT_FEATURE, ExitConfig, ExitStats, Flow, FlowDest, FlowReader, FlowStatus, FlowWriter, UdpDatagram, UdpPeer,
+};
 pub use framing::{MAX_CONTROL_FRAME, MAX_RPC_HEAD};
 pub use guard::GuardConfig;
 pub use path::{Iface, PathInfo, PathKind};

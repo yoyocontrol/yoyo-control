@@ -55,6 +55,12 @@ packages/link-web         @yoyocontrol/link-web（浏览器：WebRTC 上的会�
   `https://relay1.yoyocontrol.com/`（`relay/iroh/`，iroh 官方的 `iroh-relay`，版本同 `link/Cargo.lock` 的 iroh；OVH 美西的一台 VPS，
   不限流量）：Mac / Linux 服务端的默认 `relays`、手机端点的默认中继都是它；中继只见密文，QUIC 握手仍是端到端。
   实测（2026-11-04，Mac 在温尼伯）：经它的会话 RTT ≈ 80 ms，8 Mbps 数据报 0 丢，8 MiB 下载 49 Mbps。
+  中继的 URL 可以带两个查询参数，都不算它地址的一部分（地址是去掉查询的 URL，绑定里、两端都一样）：`token=<令牌>`（中继的
+  访问令牌）和 `quic=<端口>`（它的地址探测在哪个 UDP 端口；不写是 iroh 的 7842，`quic=0` = 这个中继没有探测）。**一台机器上的
+  第二个中继只能把探测放在别的端口，那就必须写 `quic=`**：不写时端点去问 7842，那是另一个中继，证书名对不上，探测失败——
+  端点不知道自己的公网地址，没有端口映射的两端之间就打不了洞，会话一直走中继。2026-12-15 实测就是这样（探测在 7843 的
+  中继，URL 没写端口）：`udp_v4: false`，会话停在 `relay`；写上 `quic=7843` 后 2 s 内 `relay → punched`，同一条路上 32 MiB
+  下载 109 → 127 Mbps，4 条并行 206 → 417 Mbps（中继那段是 TCP）。
 - `addr_info()` = `{id, relays, direct}`：本机网卡地址、路由器映射、对端观察到的地址；`watch_addr` 在变化时通知。
 - 客户端拨 `{id, relays, direct}`：`direct` 是服务端发布的地址 + 配对链接里的。iroh 同时试、打洞、保留多条路径，
   选 RTT 最好的。
@@ -352,13 +358,29 @@ Lan、`cellular` → Cellular，其余 Default）；QUIC 判定持续拥塞时�
   `TargetRate`，客户端是固定的 3.5 Mbps；所有路径读）。随机丢包不缩窗（FEC 管）；QUIC 判定持续拥塞时把目标降到下限（300 kbps，
   窗口随之到最小）并计数（`persistent_congestion_events`），码率控制据此从下限重来。pacing 用 QUIC 默认的（窗口 / srtt × 1.25）。
   这样 QUIC 不会成为卡住画面的那一环，排队由码率控制按延迟来防。
-- **批量窗口**：内嵌一个 noq 自带的 BBRv3（`noq_proto::congestion::Bbr3`，默认配置），Controller 的每个回调都转给它。只有画面、
+- **批量窗口**：内嵌一个 noq 自带的 BBRv3（`noq_proto::congestion::Bbr3`，默认配置），Controller 的回调转给它（丢包先过
+  下面的「丢包闸门」）。只有画面、
   输入这些少量数据时它是 app-limited 的，窗口长不大；有大块数据（RPC 下载 / 上传）时它自己探出链路的带宽 × 最小 RTT。
 
 **没有开着的视频流**时窗口取两者的大者；批量窗口占上风时 pacing 也用 BBR 的（`pacing_rate` / `send_quantum`，BBR 靠 pacing
 控排队）。`bandwidth_estimate` 取两者的大者。**开着视频流时只用媒体窗口**（和以前一样；BBR 照样收到每个回调，模型一直是新的）：
 BBR 探带宽时会在瓶颈留一点队列，码率控制按延迟把它当拥塞、把码率让出来，空出来的又被下载占满——实测（20 Mbps 瓶颈）画面
 从 60 fps 掉到 10 fps，下载完了十几秒还没回来。开着视频时下载照旧拿媒体窗口（≈ 画面码率），画面不受影响。
+
+**丢包闸门**（`LossGate`）：批量窗口的 BBRv3 把一轮里丢包超过 2 % 当成拥塞（noq 的 `LOSS_THRESH`，不开放），而无线链路上
+随机丢 1–5 %、还成串地丢是常态——它就一直把带宽估计往下砍。所以 `MediaCc` 自己数丢包：最近约 512 个包的丢包率（逐包的
+指数平均），**低于 20 % 时丢包不告诉 BBR**（照样重传；BBR 靠送达速率和最小 RTT 的模型，本来就不靠丢包），到了 20 % 才把
+`on_packet_lost` / `on_congestion_event` 转给它（那是真的把路径冲垮了：浅队列、限速器）。持续拥塞和 ECN 一直照转。
+实测（2026-12-15，`5g` 档，32 MiB）：上传 6–18 Mbps（每次不一样）→ 23–25 Mbps（瓶颈 30 Mbps），RTT p90 96–104 ms；单程
+20 ms、100 Mbps：下载 / 上传 49.5 / 72.7 → 80.9 / 80.7 Mbps；窄的链路上不靠丢包也守得住：单程 40 ms、2 Mbps，1.8 Mbps、
+全程只丢 40 个包、同时的 50 Hz 数据报往返 p50 86.5 ms 0 丢。`bad` 档（单向约 10 % 丢包，成串）丢包率在闸门上下，BBR
+时垮时起：0.5–0.7 Mbps（10 Mbps 的链路），会话不断。
+
+**只有批量的会话**（`TargetBitrate::set_bulk_only`；出口会话两端都是）：媒体窗口退到最小（16 × MTU），窗口和 pacing 全归
+BBR。否则服务端在局域网 / 回环上起步的媒体目标（12 Mbps）就成了下载的地板，BBR 说了不算。
+
+**初始 RTT 100 ms**（QUIC 的缺省是 333）：握手时还没有 RTT 样本，丢一个握手包要等一个 PTO（3 × 初始 RTT）才重发。`5g` 档
+连拨 24 次：p50 208 ms，丢了握手包的那一次 507 ms（以前约 1.2 s）。
 
 以前只有媒体窗口：没开视频时目标停在起步的 3.5 Mbps，RPC 下载 / 上传就被卡在 ≈ 2 × 3.5 = 7 Mbps，跟链路多宽无关（把 target
 调到 200 Mbps 能跑快，但等于没有拥塞控制：20 Mbps 的瓶颈上 RTT 37 → 75 ms，队列塞满）。
@@ -437,6 +459,89 @@ IPv4，逼它走代理；只换 `cc.rs`；下载是服务端 64 KiB 一块 `awai
   的端口转发），所有客户端都成了同一个来源，每来源 2 个的份额和 10 次失败的封禁会一起落到所有人头上。那样部署时把那个 NAT 的
   地址配进豁免（`GuardConfig::exempt`）。
 - **端点 id 不要钱**：经中继来的按端点 id 计份额和失败，挡不住肯换 id 的人；挡他们的是中继的令牌。
+
+## 出口
+
+一个会话的客户端把自己上网的流量从服务端那台电脑出去（像 VPN 的出口节点）：对面看到的是服务端的地址，客户端所在的网络只
+看到 Link 的密文。服务端的选项里开了才有（`ServerOptions::exit`），只在 QUIC 会话上；客户端在 `hello.features` 里写 `exit`
+（`DialOptions::exit`）、认证没把它排除（`AuthDecision` 的 `features` 为空或含 `exit`）时，`welcome.features` 里有 `exit`。
+
+**传的是流，不是 IP 包。** WireGuard 那类出口把 IP 包装进隧道，出口那头要有虚拟网卡、路由和 NAT（要管理员权限，每个系统
+一套），而且里面的 TCP 自己在有丢包的那一段上做拥塞控制。这里一条 TCP 连接是一条 QUIC 流，服务端把它接到自己开的一个
+普通套接字上；UDP 是数据报，各带流号和对端地址。于是：
+
+- 出口那头不要虚拟网卡、不要权限、不分系统：就是开套接字。
+- 有丢包的那一段（手机的）由 Link 自己的传输带：每条连接一条流（互不队头阻塞），用上面的拥塞控制，没有 TCP 套 TCP；出口到
+  网站那一段是出口自己的 TCP，在好的网络上。
+- 新连接快一个来回：请求和头几个字节一起发，出口连上就转（隧道里的 TCP 要先握手一个来回）。实测首字节 ≈ 1 个 RTT。
+- 代价：客户端要把系统给的 IP 包变回流（手机的 VPN 接口给的是包），那一层还没做（下面「还没做」）；ICMP 不带。
+
+### TCP：一条连接一条流
+
+客户端开一条双向流，第一个字节 `0xF1`（RPC 流的第一个字节是帧长的高位，总是 0；服务端按它分）：
+
+```
+c→s  u8 0xF1, u8 kind (1 = tcp), u8 atyp, 地址, u16 端口        然后就是连接的字节
+       atyp 4：4 字节 IPv4；6：16 字节 IPv6；3：u8 长度 + 域名（出口自己解析）
+s→c  u8 状态                                                     0 之后就是连接的字节
+       0 连上了  1 被拒  2 到不了  3 超时  4 不允许  5 没有这个名字  6 流太多  7 别的错
+```
+
+- 流的 FIN = TCP 的半关（另一个方向照常），流的 reset / stop = 连接被重置。连接超时 10 s；域名解析出的地址先按策略过滤，
+  再逐个试（隔 250 ms 起下一个，先连上的赢）。套接字开 `TCP_NODELAY`。
+- 客户端不等状态就可以写（TLS 的 ClientHello 跟着请求走）；连不上时那些字节丢掉，客户端读到非 0 的状态。
+- 一个会话最多 1024 条（`ExitConfig::max_tcp_flows`），再多的回 6；出口会话的并发流上限相应放大。
+- 流的接收窗口 1 875 000 字节（QUIC 缺省 1.25 MB）：一条流一个来回最多走一个窗口，实测 37 ms 的路上 96 MiB 下载
+  208 → 301 Mbps。不能再大：noq 1.4 的流重组器里块数超过 2048 就关连接（`too many gaps in stream buffer`），而整包的块它
+  从不合并，不管有没有缺口——4 MiB 的窗口在 300 Mbps 下 2 s 内就断。服务端一个出口会话所有流合计最多留 32 MiB 没读的。
+
+### UDP：通道 6 的数据报
+
+```
+u8 hdr (通道 6), u8 0x61, u8 atyp | 0x10（分片）, u16 flow, [地址, u16 端口], [u8 片号, u8 第几片 0/1], 载荷
+  atyp 4 / 6：对端地址（c→s 发往，s→c 来自）；1：出口自己的 DNS 解析器，没有地址
+```
+
+- `flow` 由客户端定（它的一个本地套接字一个号）。服务端每个（flow，IPv4 / IPv6 / 解析器）一个自己的套接字，只把这条流
+  发过去过的地址回来的包转回去（和家用路由器的 NAT 一样严）。120 s 没用就收掉；一个会话最多 1024 条，满了收最久没用的。
+- 比 `max_datagram_size` 大的包分成两片（同一个片号），2 s 内到齐才交出去；再大的不带（一个 1400 字节的包在 1414 的路径上
+  是一片，会话刚开始的 1288 上是两片）。
+- **DNS**：`atyp 1` 的数据报原样转给出口的解析器（`ExitConfig::dns`；空 = 系统的：macOS 读 `scutil --dns` 里不带域名限定的
+  那几个，别的读 `/etc/resolv.conf`，都没有就 1.1.1.1；连着 4 个问题没回答就换下一个），回答按原样回来。客户端不用知道出口
+  那边的解析器是谁；名字也可以直接放在 TCP 的请求里（`atyp 3`）。
+
+### 能到哪
+
+`ExitConfig { lan, local, dns, … }`（Node：`listen({ exit: { lan?, local?, dns? } })`）。默认只到公网：
+
+| 目的地 | 默认 |
+| --- | --- |
+| 公网地址 | 可以 |
+| 私有网段（RFC 1918、100.64/10、链路本地、fc00::/7）：出口的局域网 | 不行，`lan` 才行 |
+| 回环：出口这台电脑自己 | 不行，`local` 才行 |
+| 0.0.0.0/8、组播、广播、240/4 | 永远不行 |
+
+域名按解析出的地址判（映射成 IPv6 的 IPv4 按 IPv4），不允许的回状态 4。会话结束时一行日志：
+`link exit <对端>: tcp N flows (F failed) up … down …, udp up … down … dropped …`（`Session::exit_stats()`）。
+
+### 实测
+
+2026-12-15，M 系列 Mac，release。`uu-link-probe target`（一个收发字节的 TCP 服务 + UDP 回声）当网站，`serve --exit local`
+当出口，`exit-bench` 当客户端（「测试工具」）；本机的几行经 `uu-link-netem`。
+
+| 路径 | 新连接首字节 p50 | 下载 / 上传（一条连接） | 4 条并行 | UDP 往返 p50 |
+| --- | --- | --- | --- | --- |
+| 本机回环（不经出口的直连 TCP：0.6 ms） | 1.4 ms | 760–885 / 890–927 Mbps | 1037 Mbps（8 条） | 0.7–0.9 ms |
+| 单程 20 ms，100 Mbps | 46 ms | 80.9 / 80.7 Mbps | 90.1 Mbps | 44 ms |
+| `5g`（30 Mbps，RTT ≈ 95 ms，丢 1 % + 成串） | 96 ms | 23–25 / 23–25 Mbps | 14–24 Mbps | 94 ms |
+| `bad` | 185 ms（p90 599） | 0.7 / 0.5 Mbps | | 173 ms，19 % 丢 |
+| **公网**：家里的 Mac 当出口，美西的 VPS 当客户端，打洞的直连，RTT 37 ms | 40 ms | 301 / 279 Mbps（96 MiB） | 444 Mbps | 38 ms，0 丢 |
+
+- 公网那一行：同一条路上 `ssh` 管道（普通 TCP）传同样 96 MiB 是 150–400 Mbps，出口不比它慢。那台 VPS（2 核）上客户端进程
+  占 35 %（下载）/ 76 %（上传）的一个核。经出口开一个真的 HTTPS 页面：TLS 握完 203 ms、首字节 307 ms；从 CDN 拉 50 MB
+  102 Mbps；对面看到的是家里的地址；默认策略下出口的局域网和回环都连不上（SOCKS 报 2）。
+- 首字节 ≈ 1 个 RTT + 出口连网站的时间，UDP 往返 ≈ RTT：出口这层几乎不加延迟。
+- `5g` 的 4 条并行每次差得多（14–24 Mbps），没查。
 
 ## 统计与日志
 
@@ -855,6 +960,7 @@ TEST_RUNNER_YOYO_LINK_SMOKE=$TMPDIR/serve.json TEST_RUNNER_YOYO_LINK_SMOKE_SECON
   `ServerSettings.recoveryOnNack`、Node `recoveryOnNack`）；`Authenticator::authenticate(AuthRequest { hello, client_key, source })
   -> AuthDecision::{Accept { principal, features }, Deny { code, message }}`；`Listener::accept() -> Option<Session>`；
   `ServerOptions::rtc_identity: Option<Arc<dyn rtc::IdentitySigner>>`（`rtc::IdentityKey`）+ `Listener::accept_rtc_offer(json, source)`。
+  `ServerOptions::exit: Option<ExitConfig>`（「出口」；`DialOptions::exit` 是客户端那一半）。
 - `Session`：`id`、`side`、`transport()`（`Transport::Quic` / `Rtc`）、`remote_id`、`hello`、`welcome`、`principal`；`send_control(&Value)` / `recv_control()`；
   `request(&RpcRequest, body) -> RpcResponse { status, headers, body: RpcBody }`（`chunk()`、`read_all(limit)`、`cancel()`）；
   `request_duplex(&RpcRequest) -> DuplexResponse { status, headers, duplex: Option<Duplex>, body }`（`Duplex { sender, receiver }`：
@@ -863,6 +969,9 @@ TEST_RUNNER_YOYO_LINK_SMOKE=$TMPDIR/serve.json TEST_RUNNER_YOYO_LINK_SMOKE_SECON
   `datagram_send_buffer_space`；`target_bitrate()`；`path()` / `watch_path()`；`stats()`、`peer_stats()`、`set_media_stats`；
   `close(CloseCode, reason)`、`closed()`、`close_info()`；`connection()`（QUIC 的连接，rtc 上 `None`）；`probe(Duration) -> ProbeReport`
   （客户端：「测速」；丢掉 future = 停止）。会话的最后一个句柄丢掉时自动关闭（代码 0）。
+  出口：`exit_available()`、`open_flow(&FlowDest::{Addr, Name}) -> Flow { writer, reader }`（`FlowWriter::write_all` / `finish` /
+  `reset` / `stopped`，`FlowReader::status() -> FlowStatus` / `read_chunk(max)` / `cancel`）、`send_udp_flow(&UdpDatagram { flow,
+  peer: UdpPeer::{Addr, Resolver}, payload })`、`recv_udp_flow()`、`exit_stats()`。
   媒体：见「媒体」（`media::{FrameMeta, Codec, FrameKind, InputKind, ServerEvent, ClientEvent, …}`）。
 - `RpcHandler::handle(session, request, body, RpcResponder)`；`RpcResponder`：`head`、`write`、`finish`、`respond`、`stopped()`、
   双工请求的 `is_duplex()` / `accept_duplex(headers) -> Duplex`。
@@ -932,7 +1041,8 @@ Rust 的运行时上跑，里面的 panic 变成 `LinkError.Internal`（发布�
 `bindEndpoint({ role, secretKey, port?, relays?, portmapper?, guard?, rtcPort?, rtcStunServers?, rtcExternalOnly?, bindIps? })` → `Endpoint`
 （`id`、`port`、`rtcPort`、`addRtcExternalAddr` / `removeRtcExternalAddr`、`dialRtc(signal, fingerprint, hello)`、`addrInfo()`、`watchAddr(cb)`、
 `binding(identityKey)`、`networkChanged(iface?)`、`dial(target, hello, { connectTimeoutMs })`、
-`listen({ server, features, authenticate, rpc, rpcBlockedPaths, maxRequestBody, identityKey })`、`close()`）；`Listener`（`accept()`，可
+`listen({ server, features, authenticate, rpc, rpcBlockedPaths, maxRequestBody, identityKey, exit })`（`exit: { lan?, local?, dns? }`：
+「出口」）、`close()`）；`Listener`（`accept()`，可
 `for await`；`acceptRtcOffer(json, ip?)`）；`Session.transport`（`"quic"` / `"rtc"`）；
 `Session`（`sendControl` / `recvControl` / `controlMessages()`、`request(req, body?)`、`sendDatagram` / `sendDatagramRaw` /
 `recvDatagram` / `datagrams(channel)`、`targetBitrate`、`path()`、`stats()`、`peerStats()`、`setMediaStats`、`close(code, reason)`、
@@ -1008,11 +1118,18 @@ Rust 的运行时上跑，里面的 panic 变成 `LinkError.Internal`（发布�
   | `handover` | 35 ms + 0–5 ms，从第 10 s 起每 10 s 断 300 ms，之后 3 s 多 20 ms |
 
   单项可以在 `--profile` 后覆盖（`--delay`、`--jitter`、`--loss`、`--burst`、`--reorder`、`--rate`、`--queue`、`--handover-every`…）。
+  一串连续丢包最多持续 300 ms（按个数算的一串，在很慢的流上会变成几秒的全黑，那就不是「成串丢包」了）。
 - `uu-link-probe serve [--port] [--key] [--token] [--bind <ip>] [--rtc …] [--floor-mbps 40]` / `uu-link-probe dial <id> <ip:port> [--seconds 10]
   [--load-mbps 8] [--video] [--download <MiB>] [--bind <ip>]`（WebRTC：`serve-rtc` / `dial-rtc <signal url> <fingerprint>`，「WebRTC」「拿浏览器试真的服务端」）：握手时间、RPC 往返和 8 MiB 下载、控制消息往返，然后同时跑 50 Hz 的数据报 ping
   （通道 14）和合成的数据报负载（通道 15），打印 `link:` 行和汇总。服务端默认不碰路由器（`--portmap` 才映射）。服务端给每个会话
   的目标设 `--floor-mbps` 的下限（给负载留地方；`0`：只跟码率控制，和真的服务端一样，量拥塞控制时用这个）。`--download` 在同一个
   会话里从第 2 s 起拉这么多 `/bytes`，打印速度（和 `--video` 一起：画面旁边的大文件传输）。
+- 出口（「出口」）：`uu-link-probe serve … --exit [lan,local]` 是一个出口；`uu-link-probe target [--port 47990] [--bind <ip>]` 是给它
+  连的「网站」（TCP：`D <字节数>` 下载、`U` 上传、`E` 回声；UDP 回声）；`uu-link-probe exit-bench <id> <ip:port> --target <ip:port>
+  [--mib 64] [--connects 40] [--parallel 8] [--tests first,down,up,par,udp,dns] [--name <域名>] [--direct] [--relay <url>]`
+  量新连接的首字节、下载、上传（带进程的 CPU）、并行下载、UDP 回声（50 Hz 和 1400 字节的）、经出口的 DNS；
+  `uu-link-probe socks <id> <ip:port> [--listen 127.0.0.1:1080]` 是一个经出口的 SOCKS5 代理（`curl --socks5-hostname`），拿真的
+  网站试。只经中继拨时地址写 `,`。
 - `uu-link-probe watch <id> <ip:port> [--credential <text>] [--query <流的查询>] [--seconds 30] [--open-after <ms>] [--csv <file>] [--h264 <file>] [--bind <ip>]`：
   一台没有屏幕的手机，接真的屏幕服务端（Mac 的、yoyo-linux）：按 `--credential` 开会话、`video.open`，每帧回「解码了」，每 5 s 一行 `link:`，最后汇总——各类帧数、
   fps、`first picture … ms after video.open`（`--open-after`：`welcome` 之后过这么久才要流，像手机的屏幕页那样）、变了的画面从截屏到到达的时间（服务端的墙钟对本机的，同一台机器上才准；`over best` 以最快的一帧当两边时钟的差）、最长的几段空白、丢了 / 跳过多少。
@@ -1032,9 +1149,9 @@ Rust 的运行时上跑，里面的 panic 变成 `LinkError.Internal`（发布�
     YOYO_LINK_TEST_SECONDS=20 swift test --filter LinkSessionTests
   ```
 
-  经 netem `5g` 偶尔要 1.2 s 才到 `welcome`（通常约 190 ms）：握手的一个包被丢了，而握手时还没有 RTT 样本，QUIC 按初始 RTT
-  333 ms 等一个 PTO（约 1 s）才重发。netem 的随机数有固定种子，所以同样的测试每次丢的都是同一个包、每次都慢；
-  probe 连拨 8 次大约 1 次慢。真实 5G 上一样会有，要改就把 QUIC 的初始 RTT 调低（两端）。
+  经 netem `5g` 偶尔要 0.5 s 才到 `welcome`（通常约 200 ms）：握手的一个包被丢了，而握手时还没有 RTT 样本，QUIC 按初始 RTT
+  等一个 PTO 才重发（初始 RTT 现在是 100 ms，「拥塞控制」；333 ms 时那一次要 1.2 s）。netem 的随机数有固定种子，所以同样的
+  测试每次丢的都是同一个包、每次都慢。
   （两边都绑 IPv4 时不行：macOS 上绑在 `127.0.0.1` 的套接字也发得到本机的局域网地址，反过来也一样，iroh 就换到直连的路径上。）
 - 同一台机器上 netem 会被绕过：服务端把自己所有的地址告诉客户端，iroh 找到直连的路径就换过去（RTT 更低）。所以服务端放进
   容器，只经发布的端口可达：
@@ -1065,6 +1182,12 @@ Rust 的运行时上跑，里面的 panic 变成 `LinkError.Internal`（发布�
 
 ## 还没做
 
+- 出口只有协议和服务端：客户端那一半（把系统的 VPN 接口给的 IP 包变回流的那层网络栈，iOS 的 Packet Tunnel 扩展有 50 MB 的
+  内存上限）和 Swift / Kotlin 的绑定还没做，现在能用它的只有 Rust 的 API 和 probe 的 SOCKS5；Mac 服务端（`YoyoServer`）也还没
+  开关。ICMP 不带。IPv6 的目的地要出口自己有 IPv6。
+- noq 的流重组器（上面「出口」）：整包的块不合并，块数一多就关连接，流的接收窗口因此停在 1.875 MB（37 ms 的路上一条流
+  ≈ 300 Mbps，100 ms 上 ≈ 130 Mbps）；要更高得改 noq（合并相邻的块，或只数缺口）。
+- 很差的链路（`bad`：单向 10 % 的成串丢包）上批量传输只有链路的 5–7 %：丢包率在闸门的 20 % 上下，BBR 时垮时起。
 - 时钟：往另一个方向偏时（单程延迟越走越小）排队被少算，那时只剩丢包和趋势在管；`rtc` 传输没有往返下限（上面「媒体」）。
   Linux 的媒体时钟还是 CLOCK_MONOTONIC（跟着对时走），帧和声音的时间戳也是它的。
 - WebRTC：Linux 还不接信令服务的 `rtc`（只有令牌监听的 `POST /link/rtc`）；`welcome` 比 QUIC 多 3 个多 RTT；可靠的大下载 6–13 Mbps（QUIC 22）。

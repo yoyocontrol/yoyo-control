@@ -212,6 +212,19 @@ export interface ListenOptions {
   recoveryOnNack?: boolean;
   /** The identity private key (97-byte X9.63) that signs rtc answers; without it `acceptRtcOffer` refuses. */
   identityKey?: Buffer;
+  /** An exit: the sessions that ask for it (and whose `features` the authenticator did not narrow away from `exit`)
+   * reach the internet from this computer; QUIC sessions only. Absent: not an exit. */
+  exit?: ExitOptions;
+}
+
+/** What an exit lets its sessions reach beside the internet. */
+export interface ExitOptions {
+  /** Private networks: this computer's own LAN. Default no. */
+  lan?: boolean;
+  /** This computer itself (loopback). Default no. */
+  local?: boolean;
+  /** Where name questions go (`ip` or `ip:port`); absent or empty: the system's resolvers. */
+  dns?: string[];
 }
 
 export async function bindEndpoint(config: EndpointConfig): Promise<Endpoint> {
@@ -318,6 +331,7 @@ export class Endpoint {
       maxRequestBody: options.maxRequestBody,
       recoveryOnNack: options.recoveryOnNack,
       identityKey: options.identityKey,
+      exit: options.exit,
     };
     return new Listener(sync(() => this.ep.listen(settings, authenticate, rpc)));
   }

@@ -255,6 +255,20 @@ pub struct ServerSettings {
     pub identity_key: Option<Buffer>,
     /// Takes duplex requests (the `rpc` handler answers them with `acceptDuplex`; QUIC sessions only). Default off.
     pub duplex: Option<bool>,
+    /// An exit: the sessions that ask for it (and that the authenticator's features allow) reach the internet from
+    /// this computer (`welcome` says `exit`; QUIC sessions only). Absent = not an exit.
+    pub exit: Option<ExitSettings>,
+}
+
+/// What an exit lets its sessions reach beside the internet.
+#[napi(object)]
+pub struct ExitSettings {
+    /// Private networks: the server's own LAN.
+    pub lan: Option<bool>,
+    /// This computer itself (loopback).
+    pub local: Option<bool>,
+    /// Where name questions go (`ip` or `ip:port`); absent or empty = the system's resolvers.
+    pub dns: Option<Vec<String>>,
 }
 
 #[napi(object)]
@@ -557,6 +571,16 @@ impl LinkEndpoint {
         }
         opts.media.video.recovery_on_nack = settings.recovery_on_nack.unwrap_or(false);
         opts.duplex = settings.duplex.unwrap_or(false);
+        if let Some(e) = settings.exit {
+            opts.exit = Some(
+                core::ExitConfig::reaching(
+                    e.lan.unwrap_or(false),
+                    e.local.unwrap_or(false),
+                    &e.dns.unwrap_or_default(),
+                )
+                .map_err(napi::Error::from_reason)?,
+            );
+        }
         if let Some(k) = settings.identity_key {
             opts.rtc_identity = Some(Arc::new(core::IdentityKey::new(&k).map_err(err)?));
         }

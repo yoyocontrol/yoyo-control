@@ -116,11 +116,17 @@ struct Counters {
     reordered: AtomicU64,
 }
 
+/// The longest a burst of losses lasts.
+const BURST_AT_MOST: Duration = Duration::from_millis(300);
+
 /// One direction's impairment state.
 struct Shaper {
     p: Profile,
     rng: StdRng,
     burst_left: u32,
+    /// A burst is a fade: it is over after its packets or this moment, whichever comes first (a slow flow's packets
+    /// are far apart; counted in packets alone, one burst would black it out for seconds).
+    burst_until: Instant,
     /// when the bottleneck is free again (rate cap)
     link_free: Instant,
     /// the last delivery time (to keep order under jitter)
@@ -141,6 +147,7 @@ impl Shaper {
             p,
             rng: StdRng::seed_from_u64(seed),
             burst_left: 0,
+            burst_until: now,
             link_free: now,
             last_delivery: now,
             start: now,
@@ -164,13 +171,15 @@ impl Shaper {
                 extra = self.p.handover_extra_ms;
             }
         }
-        if self.burst_left > 0 {
+        if self.burst_left > 0 && now < self.burst_until {
             self.burst_left -= 1;
             c.lost_burst.fetch_add(1, Ordering::Relaxed);
             return Verdict::Drop;
         }
+        self.burst_left = 0;
         if self.p.burst_pct > 0.0 && self.rng.random::<f64>() * 100.0 < self.p.burst_pct {
             self.burst_left = self.rng.random_range(self.p.burst_min..=self.p.burst_max.max(self.p.burst_min)) - 1;
+            self.burst_until = now + BURST_AT_MOST;
             c.lost_burst.fetch_add(1, Ordering::Relaxed);
             return Verdict::Drop;
         }

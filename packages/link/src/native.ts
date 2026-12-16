@@ -159,7 +159,7 @@ export interface NativeEndpoint {
   dial(target: { id: string; relays?: string[]; direct?: string[] }, hello: NativeHello, connectTimeoutMs?: number): Promise<NativeSession>;
   dialRtc(signal: (offerJson: string) => Promise<string>, fingerprint: string, hello: NativeHello, connectTimeoutMs?: number): Promise<NativeSession>;
   listen(
-    settings: { server: NativeServerInfo; features?: string[]; rpcBlockedPaths?: string[]; maxRequestBody?: number; recoveryOnNack?: boolean; identityKey?: Buffer; duplex?: boolean },
+    settings: { server: NativeServerInfo; features?: string[]; rpcBlockedPaths?: string[]; maxRequestBody?: number; recoveryOnNack?: boolean; identityKey?: Buffer; duplex?: boolean; exit?: { lan?: boolean; local?: boolean; dns?: string[] } },
     authenticate: (request: NativeAuthRequest) => Promise<NativeAuthAnswer>,
     rpc?: (session: NativeSession, request: NativeRpcRequest, body: Buffer, responder: NativeRpcResponder) => void,
   ): NativeListener;

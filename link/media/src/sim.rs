@@ -731,9 +731,12 @@ pub struct Scenario {
     /// `refresh_on_refusal`.
     pub new_path: Option<(Micros, Micros)>,
     pub refresh_on_refusal: bool,
-    /// [`ServerConfig::safe_key_datagram`] (true: the default) and [`ServerConfig::drop_given_up`].
+    /// [`ServerConfig::safe_key_datagram`] (true: the default) and [`ServerConfig::drop_given_up`]. (Not cleared by
+    /// `safe_keys: false`: see `safe_all_frames`.)
     pub safe_keys: bool,
     pub drop_given_up: bool,
+    /// [`ServerConfig::safe_all_frames`].
+    pub safe_all_frames: bool,
 }
 
 impl Scenario {
@@ -757,6 +760,7 @@ impl Scenario {
             refresh_on_refusal: true,
             safe_keys: true,
             drop_given_up: true,
+            safe_all_frames: true,
         }
     }
 }
@@ -967,6 +971,7 @@ pub fn run(s: &Scenario) -> Report {
         cfg.safe_key_datagram = 0;
     }
     cfg.drop_given_up = s.drop_given_up;
+    cfg.safe_all_frames = s.safe_all_frames;
     let mut server = ServerMedia::new(cfg);
     let transport_max = |now: Micros| match s.new_path {
         Some((at, dur)) if now >= start + at && now < start + at + dur => crate::SAFE_DATAGRAM,

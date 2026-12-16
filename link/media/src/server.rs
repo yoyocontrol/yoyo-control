@@ -34,6 +34,10 @@ pub struct ServerConfig {
     /// a slow bottleneck they cost queue at the start (netsim 5g at 2 Mbps, 16 seeds: 1 → 5 above 50 ms).
     pub safe_key_datagram: usize,
     pub safe_key_window: Micros,
+    /// Every frame, not only key and recovery frames, is cut to `safe_key_datagram` in that window: a delta cut for
+    /// the old size is refused as well, and its loss costs a recovery frame (on a phone: 3 frames lost in the first
+    /// second, a ~65 ms gap). On a LAN the ~20 % more datagrams for 3 s cost nothing.
+    pub safe_all_frames: bool,
     /// When the receiver reports frames lost, what is still queued of them and of older frames (their rest, their
     /// retransmits) is dropped: it can't use them, and the recovery frame it now waits for would be held behind them
     /// by the queue gate ([`ServerMedia::can_send_frame`]). (A NACK's early recovery request, `recovery_on_nack`,
@@ -54,6 +58,7 @@ impl Default for ServerConfig {
             target_increase_interval: Micros::from_millis(200),
             safe_key_datagram: SAFE_DATAGRAM,
             safe_key_window: Micros::from_secs(3),
+            safe_all_frames: true,
             drop_given_up: true,
         }
     }
@@ -260,11 +265,11 @@ impl ServerMedia {
         let queued_ahead = self.queued_video_bytes;
         let fresh = *self.fresh_path_until.get_or_insert(now + self.cfg.safe_key_window) > now
             && self.rate.profile() == NetworkProfile::Lan;
-        let max_datagram = match meta.kind {
-            FrameKind::Key | FrameKind::Recovery if fresh && self.cfg.safe_key_datagram > 0 => {
-                self.max_datagram.min(self.cfg.safe_key_datagram)
-            }
-            _ => self.max_datagram,
+        let waited_on = matches!(meta.kind, FrameKind::Key | FrameKind::Recovery);
+        let max_datagram = if fresh && self.cfg.safe_key_datagram > 0 && (waited_on || self.cfg.safe_all_frames) {
+            self.max_datagram.min(self.cfg.safe_key_datagram)
+        } else {
+            self.max_datagram
         };
         let frame = v.send_frame(now, meta, au, loss, max_datagram, &mut self.q_video)?;
         let fec_ratio = v.fec_ratio as f32;
@@ -780,15 +785,14 @@ mod tests {
         assert!((150.0..260.0).contains(&took), "{took}");
     }
 
-    /// On a LAN, for 3 s after the start and after a path change, key and recovery frames fit any QUIC path (a
-    /// just-opened one carries 1200-byte packets); otherwise every frame uses the largest datagram the transport
-    /// takes now; `safe_key_datagram: 0` turns it off.
+    /// On a LAN, for 3 s after the start and after a path change, frames fit any QUIC path (a just-opened one
+    /// carries 1200-byte packets) — all of them, or with `safe_all_frames: false` key and recovery frames only;
+    /// otherwise every frame uses the largest datagram the transport takes now; `safe_key_datagram: 0` turns it off.
     #[test]
-    fn the_frames_a_picture_waits_on_fit_a_new_path() {
-        // (safe size, frame kind, LAN, a second frame this long after the first, a path change before it)
-        let largest = |safe: usize, kind: FrameKind, lan: bool, later: Option<(u64, bool)>| {
-            let cfg = ServerConfig { max_datagram: 1400, safe_key_datagram: safe, ..ServerConfig::default() };
-            let mut s = ServerMedia::new(cfg);
+    fn frames_fit_a_new_path() {
+        // (config, frame kind, LAN, a second frame this long after the first, a path change before it)
+        fn largest(cfg: ServerConfig, kind: FrameKind, lan: bool, later: Option<(u64, bool)>) -> usize {
+            let mut s = ServerMedia::new(ServerConfig { max_datagram: 1400, ..cfg });
             s.open_video(1);
             let mut now = Micros::from_secs(1);
             if lan {
@@ -826,17 +830,22 @@ mod tests {
                 s.path_changed(now);
             }
             send(&mut s, now)
-        };
+        }
+        let on = ServerConfig::default;
+        let keys_only = || ServerConfig { safe_all_frames: false, ..ServerConfig::default() };
+        let off = || ServerConfig { safe_key_datagram: 0, ..ServerConfig::default() };
         let safe = SAFE_DATAGRAM;
-        assert!(largest(safe, FrameKind::Key, true, None) <= safe);
-        assert!(largest(safe, FrameKind::Recovery, true, None) <= safe);
-        assert!(largest(safe, FrameKind::Delta, true, None) > safe);
-        assert!(largest(0, FrameKind::Key, true, None) > safe);
+        for kind in [FrameKind::Key, FrameKind::Recovery, FrameKind::Delta] {
+            assert!(largest(on(), kind, true, None) <= safe, "{kind:?}");
+        }
+        assert!(largest(keys_only(), FrameKind::Key, true, None) <= safe);
+        assert!(largest(keys_only(), FrameKind::Delta, true, None) > safe);
+        assert!(largest(off(), FrameKind::Key, true, None) > safe);
         // not on other paths (on a slow one the extra datagrams cost queue)
-        assert!(largest(safe, FrameKind::Key, false, None) > safe);
+        assert!(largest(on(), FrameKind::Key, false, None) > safe);
         // the window: over after 3 s, open again after a path change
-        assert!(largest(safe, FrameKind::Key, true, Some((4000, false))) > safe);
-        assert!(largest(safe, FrameKind::Key, true, Some((4000, true))) <= safe);
+        assert!(largest(on(), FrameKind::Delta, true, Some((4000, false))) > safe);
+        assert!(largest(on(), FrameKind::Delta, true, Some((4000, true))) <= safe);
     }
 
     /// A lost frame's queued rest and retransmits don't hold the recovery frame the receiver asks for behind the

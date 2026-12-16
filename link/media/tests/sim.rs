@@ -407,3 +407,33 @@ fn a_new_path_does_not_sink_the_first_key() {
         }
     }
 }
+
+/// The same phone, the other sessions: the new path came up ~400 ms in, after the first key, while deltas flowed; the
+/// deltas cut for the old size were refused (3 lost, a ~65 ms gap until the recovery frame). Frames of every kind cut
+/// to fit any path for the first 3 s (`safe_all_frames`) against key and recovery frames only.
+#[test]
+fn a_new_path_after_the_first_key_costs_no_frames() {
+    for profile in [LinkProfile::lan(), LinkProfile::wifi()] {
+        for seed in 1..=3 {
+            let base = Scenario {
+                max_datagram: 1400,
+                new_path: Some((Micros::from_millis(400), Micros::from_millis(700))),
+                ..scrolling(profile.clone(), seed)
+            };
+            let keys_only = run(&Scenario { safe_all_frames: false, ..base.clone() });
+            let all = run(&base);
+            let clean = run(&Scenario { new_path: None, ..base.clone() });
+            println!(
+                "{} seed {seed}: lost {} → {} (no new path {}), longest gap after a loss {:.0} → {:.0} ms",
+                profile.name,
+                keys_only.frames_lost,
+                all.frames_lost,
+                clean.frames_lost,
+                keys_only.resume_gap_max_ms,
+                all.resume_gap_max_ms
+            );
+            integrity(&all);
+            assert!(all.frames_lost <= clean.frames_lost, "{} seed {seed}", profile.name);
+        }
+    }
+}

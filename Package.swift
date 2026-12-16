@@ -15,8 +15,8 @@ import PackageDescription
 let packageDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
 let linkLocal = FileManager.default.fileExists(atPath: packageDir + "/link/target/apple/YoyoLinkFFI.xcframework/Info.plist")
 let linkRelease: (url: String, checksum: String)? = (
-    url: "https://github.com/yoyocontrol/yoyo-control/releases/download/link-apple-v0.6.6/YoyoLinkFFI-0.6.6.xcframework.zip",
-    checksum: "ed9325e258acb9dab0ad179d930c7248738cb8ff5795d91dbf2259f490e88687")
+    url: "https://github.com/yoyocontrol/yoyo-control/releases/download/link-apple-v0.6.7/YoyoLinkFFI-0.6.7.xcframework.zip",
+    checksum: "74222839f5a714613727a1722fe23e26d1fffd8e457d5c3df4eb71ecd7781f6d")
 // Yoyo Control Pro (StoreKit) is the product's, not the open-source kits': the public tree (scripts/public) has no
 // ios/YoyoKit/Sources/YoyoPro, and then this package has no `YoyoPro`.
 let hasPro = FileManager.default.fileExists(atPath: packageDir + "/ios/YoyoKit/Sources/YoyoPro")

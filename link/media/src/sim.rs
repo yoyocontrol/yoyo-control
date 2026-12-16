@@ -723,6 +723,17 @@ pub struct Scenario {
     pub client_clock: Vec<(Micros, f64)>,
     /// The transport reports its acks' round trips ([`ServerMedia::set_rtt_floor`]): QUIC does.
     pub rtt_floor: bool,
+    /// Largest datagram the transport takes (QUIC on a probed path: ~1400 on Ethernet / Wi-Fi).
+    pub max_datagram: usize,
+    /// `(at, for)` from the start: a new path opens (QUIC: the peer's LAN address after its public one) and, until it
+    /// has probed its MTU, the transport takes only [`crate::SAFE_DATAGRAM`]-byte datagrams; larger ones are refused
+    /// (lost). The media layer learns the new size at its next transport sample (every 100 ms), or at once when
+    /// `refresh_on_refusal`.
+    pub new_path: Option<(Micros, Micros)>,
+    pub refresh_on_refusal: bool,
+    /// [`ServerConfig::safe_key_datagram`] (true: the default) and [`ServerConfig::drop_given_up`].
+    pub safe_keys: bool,
+    pub drop_given_up: bool,
 }
 
 impl Scenario {
@@ -741,6 +752,11 @@ impl Scenario {
             recovery_on_nack: false,
             client_clock: Vec::new(),
             rtt_floor: true,
+            max_datagram: 1200,
+            new_path: None,
+            refresh_on_refusal: true,
+            safe_keys: true,
+            drop_given_up: true,
         }
     }
 }
@@ -946,7 +962,18 @@ pub fn run(s: &Scenario) -> Report {
     let mut now = start;
     let mut cfg = ServerConfig::default();
     cfg.video.recovery_on_nack = s.recovery_on_nack;
+    cfg.max_datagram = s.max_datagram;
+    if !s.safe_keys {
+        cfg.safe_key_datagram = 0;
+    }
+    cfg.drop_given_up = s.drop_given_up;
     let mut server = ServerMedia::new(cfg);
+    let transport_max = |now: Micros| match s.new_path {
+        Some((at, dur)) if now >= start + at && now < start + at + dur => crate::SAFE_DATAGRAM,
+        _ => s.max_datagram,
+    };
+    let mut next_mtu_sample = start;
+    let mut path_told = false;
     let mut client = ClientMedia::new(ClientConfig::default());
     server.open_video(1);
     client.open_video(1);
@@ -1236,11 +1263,30 @@ pub fn run(s: &Scenario) -> Report {
         }
 
         // transmit
+        if let Some((at, _)) = s.new_path
+            && !path_told
+            && now >= start + at
+        {
+            server.path_changed(now);
+            path_told = true;
+        }
+        if now >= next_mtu_sample {
+            server.set_max_datagram(transport_max(now));
+            next_mtu_sample = now + Micros::from_millis(100);
+        }
+        let mut refused = false;
         while let Some(d) = server.poll_transmit(now) {
             if now >= stats_from && now < enc.stop_at {
                 handed_bytes += d.len() as u64;
             }
+            if d.len() > transport_max(now) {
+                refused = true;
+                continue;
+            }
             pacer.push(now, d);
+        }
+        if refused && s.refresh_on_refusal {
+            server.set_max_datagram(transport_max(now));
         }
         if server_from.is_none() && now >= stats_from {
             server_from = Some(server.stats(now));

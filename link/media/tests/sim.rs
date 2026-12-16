@@ -367,3 +367,43 @@ fn a_real_bottleneck_is_still_found_with_clocks_at_different_rates() {
         st.queue_p95_after5_ms
     );
 }
+
+/// 2026-12-16 on a phone: the session opened on the phone's public address, its LAN path came up 50 ms later, and
+/// until that path had probed its MTU the transport refused the first key frame's 1226-byte datagrams — and every
+/// retransmit of them (the shards keep their size); the recovery frame then waited 620 ms behind the doomed
+/// retransmits in the queue. A new path for the first 700 ms, before (keys cut for the old size, the size learned at
+/// the next 100 ms sample, the lost frame's retransmits kept) and after.
+#[test]
+fn a_new_path_does_not_sink_the_first_key() {
+    for profile in [LinkProfile::lan(), LinkProfile::wifi()] {
+        for seed in 1..=3 {
+            let base = Scenario {
+                max_datagram: 1400,
+                new_path: Some((Micros::ZERO, Micros::from_millis(700))),
+                ..Scenario::new(profile.clone(), seed)
+            };
+            let before =
+                run(&Scenario { refresh_on_refusal: false, safe_keys: false, drop_given_up: false, ..base.clone() });
+            let after = run(&base);
+            let clean = run(&Scenario { new_path: None, ..base.clone() });
+            println!(
+                "{} seed {seed}: first frame {:.0} → {:.0} ms (no new path {:.0}), lost {} → {}",
+                profile.name,
+                before.first_frame_ms,
+                after.first_frame_ms,
+                clean.first_frame_ms,
+                before.frames_lost,
+                after.frames_lost
+            );
+            integrity(&after);
+            // as fast as with no new path (the rest is the sim's rate-sized key frame meeting a Wi-Fi hold)
+            assert!(
+                after.first_frame_ms <= clean.first_frame_ms + 20.0,
+                "{} seed {seed}: {:.0} ms, {:.0} without a new path",
+                profile.name,
+                after.first_frame_ms,
+                clean.first_frame_ms
+            );
+        }
+    }
+}

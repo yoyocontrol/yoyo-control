@@ -183,7 +183,7 @@ pub use fec::FecPolicy;
 pub use input::{InputConfig, InputError, InputEvent};
 pub use probe::ProbeRxStats;
 pub use rate::{LossKind, NetworkProfile, RateConfig, RateController, TargetRate};
-pub use server::{SendGate, ServerConfig, ServerEvent, ServerMedia};
+pub use server::{SAFE_DATAGRAM, SendGate, ServerConfig, ServerEvent, ServerMedia};
 pub use stats::MediaStats;
 pub use time::Micros;
 pub use trace::{RxFate, RxTrace, TxTrace};

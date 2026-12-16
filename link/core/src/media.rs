@@ -201,6 +201,15 @@ impl Driver {
         });
     }
 
+    /// The session's path changed: see `ServerMedia::path_changed`.
+    pub(crate) fn path_changed(&self) {
+        self.with(|e, now| {
+            if let Engine::Server(s) = e {
+                s.path_changed(now);
+            }
+        });
+    }
+
     pub(crate) fn on_persistent_congestion(&self) {
         self.with(|e, now| {
             if let Engine::Server(s) = e {
@@ -317,16 +326,26 @@ pub(crate) async fn run(d: &Driver, conn: &Conn, sent: &datagram::Counters) {
             // everything queued went out above: a timer at or before now would only spin
             (out, t.map(|t| t.max(now + Micros(1000))))
         };
+        let mut too_large = false;
         for x in out {
             if conn.datagram_send_buffer_space() < x.len() {
                 sent.drop_one();
             }
+            let len = x.len();
             match conn.send_datagram(x.into()) {
                 Ok(()) => {
                     sent.sent.fetch_add(1, Ordering::Relaxed);
                 }
-                Err(_) => sent.drop_one(),
+                Err(_) => {
+                    sent.drop_one();
+                    too_large |= len > conn.max_datagram_size();
+                }
             }
+        }
+        // a new path carries less until it has probed its MTU: the next frames are cut for it now, not at the next
+        // RTT sample (100 ms later)
+        if too_large {
+            d.set_transport(None, conn.max_datagram_size());
         }
         let deadline = timeout.map(|t| tokio::time::Instant::from_std(d.instant(t)));
         tokio::select! {

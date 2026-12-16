@@ -12,8 +12,8 @@ use crate::time::{Micros, RttWindow, earliest};
 use crate::trace::{TraceQueue, TxTrace};
 use crate::video_tx::{SendError, TxNotice, VideoSendConfig, VideoStreamSender, VideoTxStats};
 use crate::wire::{
-    self, Channel, FeedbackSection, FrameMeta, InputDatagram, VideoHeader, WireError, encode_feedback, parse_feedback,
-    video_flags,
+    self, Channel, FeedbackSection, FrameKind, FrameMeta, InputDatagram, VideoHeader, WireError, encode_feedback,
+    parse_feedback, video_flags,
 };
 
 /// Server-side settings.
@@ -25,7 +25,25 @@ pub struct ServerConfig {
     pub max_datagram: usize,
     /// `TargetBitrate` increases are reported at most this often (decreases at once).
     pub target_increase_interval: Micros,
+    /// Key and recovery frames are cut into datagrams of at most this many bytes (0: `max_datagram` like every
+    /// frame) on a LAN, for `safe_key_window` after the session starts and after each path change
+    /// ([`ServerMedia::path_changed`]). A path QUIC has just opened carries only its minimum MTU until it has probed
+    /// further; the largest datagram follows the smallest path, so a frame cut for the old size is refused whole,
+    /// its retransmissions too (the shards keep their size). Seen on a LAN (a phone's public address first, its LAN
+    /// address 50 ms later), where key frames go in a burst and ~4 % more datagrams cost nothing; not elsewhere: on
+    /// a slow bottleneck they cost queue at the start (netsim 5g at 2 Mbps, 16 seeds: 1 → 5 above 50 ms).
+    pub safe_key_datagram: usize,
+    pub safe_key_window: Micros,
+    /// When the receiver reports frames lost, what is still queued of them and of older frames (their rest, their
+    /// retransmits) is dropped: it can't use them, and the recovery frame it now waits for would be held behind them
+    /// by the queue gate ([`ServerMedia::can_send_frame`]). (A NACK's early recovery request, `recovery_on_nack`,
+    /// keeps them: the retransmits may still save the frame.)
+    pub drop_given_up: bool,
 }
+
+/// The largest QUIC datagram any path carries: QUIC's minimum MTU (1200) less the 1-RTT packet's own bytes at their
+/// largest (flags 1, connection ID 20, packet number 4, AEAD tag 16) and the DATAGRAM frame's header (9).
+pub const SAFE_DATAGRAM: usize = 1200 - 41 - 9;
 
 impl Default for ServerConfig {
     fn default() -> ServerConfig {
@@ -34,6 +52,9 @@ impl Default for ServerConfig {
             video: VideoSendConfig::default(),
             max_datagram: 1200,
             target_increase_interval: Micros::from_millis(200),
+            safe_key_datagram: SAFE_DATAGRAM,
+            safe_key_window: Micros::from_secs(3),
+            drop_given_up: true,
         }
     }
 }
@@ -117,6 +138,8 @@ pub struct ServerMedia {
     /// Frames on their way (per-frame traces), oldest first, and the finished ones.
     tx_pending: VecDeque<TxTrace>,
     tx_done: TraceQueue<TxTrace>,
+    /// Until when a path may be new ([`ServerConfig::safe_key_datagram`]); set at the first frame.
+    fresh_path_until: Option<Micros>,
 }
 
 impl ServerMedia {
@@ -148,6 +171,7 @@ impl ServerMedia {
             malformed: 0,
             tx_pending: VecDeque::new(),
             tx_done: TraceQueue::default(),
+            fresh_path_until: None,
         }
     }
 
@@ -158,6 +182,12 @@ impl ServerMedia {
 
     pub fn rate_controller(&self) -> &RateController {
         &self.rate
+    }
+
+    /// The transport moved to another path (or opened one): key and recovery frames fit any path for a while
+    /// ([`ServerConfig::safe_key_datagram`]).
+    pub fn path_changed(&mut self, now: Micros) {
+        self.fresh_path_until = Some(now + self.cfg.safe_key_window);
     }
 
     pub fn set_max_datagram(&mut self, n: usize) {
@@ -228,7 +258,15 @@ impl ServerMedia {
         let v = self.video.get_mut(&stream).ok_or(SendError::UnknownStream)?;
         let before = self.q_video.len();
         let queued_ahead = self.queued_video_bytes;
-        let frame = v.send_frame(now, meta, au, loss, self.max_datagram, &mut self.q_video)?;
+        let fresh = *self.fresh_path_until.get_or_insert(now + self.cfg.safe_key_window) > now
+            && self.rate.profile() == NetworkProfile::Lan;
+        let max_datagram = match meta.kind {
+            FrameKind::Key | FrameKind::Recovery if fresh && self.cfg.safe_key_datagram > 0 => {
+                self.max_datagram.min(self.cfg.safe_key_datagram)
+            }
+            _ => self.max_datagram,
+        };
+        let frame = v.send_frame(now, meta, au, loss, max_datagram, &mut self.q_video)?;
         let fec_ratio = v.fec_ratio as f32;
         let (mut wire_bytes, mut datagrams, mut parity) = (0usize, 0u16, 0u16);
         for d in self.q_video.iter().skip(before) {
@@ -491,6 +529,11 @@ impl ServerMedia {
             }
             FeedbackSection::FrameReport(r) => {
                 self.trace_report(now, r.stream, r.last_delivered, &r.lost);
+                if self.cfg.drop_given_up
+                    && let Some(&newest) = r.lost.iter().max()
+                {
+                    self.drop_given_up(r.stream, newest);
+                }
                 if let Some(v) = self.video.get_mut(&r.stream) {
                     v.on_report(now, &r, &mut self.notices);
                 }
@@ -513,6 +556,24 @@ impl ServerMedia {
                 TxNotice::KeyframeNeeded => ServerEvent::KeyframeNeeded { stream },
             });
         }
+    }
+
+    /// Drops `stream`'s queued datagrams (retransmits and frames) of frames up to `newest_lost`.
+    fn drop_given_up(&mut self, stream: u8, newest_lost: u32) {
+        let stale =
+            |d: &Vec<u8>| VideoHeader::parse(d).is_ok_and(|(h, _)| h.stream == stream && h.frame <= newest_lost);
+        let mut dropped = 0;
+        for q in [&mut self.q_retx, &mut self.q_video] {
+            q.retain(|d| {
+                let s = stale(d);
+                if s {
+                    dropped += d.len();
+                }
+                !s
+            });
+        }
+        self.queued_video_bytes = self.queued_video_bytes.saturating_sub(dropped);
+        self.burst_bytes = self.burst_bytes.min(self.queued_video_bytes);
     }
 
     /// The next datagram to hand to the transport, or None. Call until None after every `send_*` / `handle_*`
@@ -717,6 +778,105 @@ mod tests {
         }
         let took = (t - now).as_millis_f64();
         assert!((150.0..260.0).contains(&took), "{took}");
+    }
+
+    /// On a LAN, for 3 s after the start and after a path change, key and recovery frames fit any QUIC path (a
+    /// just-opened one carries 1200-byte packets); otherwise every frame uses the largest datagram the transport
+    /// takes now; `safe_key_datagram: 0` turns it off.
+    #[test]
+    fn the_frames_a_picture_waits_on_fit_a_new_path() {
+        // (safe size, frame kind, LAN, a second frame this long after the first, a path change before it)
+        let largest = |safe: usize, kind: FrameKind, lan: bool, later: Option<(u64, bool)>| {
+            let cfg = ServerConfig { max_datagram: 1400, safe_key_datagram: safe, ..ServerConfig::default() };
+            let mut s = ServerMedia::new(cfg);
+            s.open_video(1);
+            let mut now = Micros::from_secs(1);
+            if lan {
+                s.set_network(now, NetworkProfile::Lan);
+            }
+            s.handle_timeout(now);
+            let meta = FrameMeta {
+                codec: Codec::H264,
+                kind,
+                width: 100,
+                height: 100,
+                capture_us: 0,
+                recovery_base: if kind == FrameKind::Recovery { 1 } else { 0 },
+                au_len: 0,
+            };
+            let send = |s: &mut ServerMedia, now: Micros| {
+                s.send_frame(now, 1, meta, &vec![0u8; 60_000]).unwrap();
+                let mut t = now;
+                let mut largest = 0;
+                for _ in 0..1000 {
+                    while let Some(d) = s.poll_transmit(t) {
+                        largest = largest.max(d.len());
+                    }
+                    match s.poll_timeout(t) {
+                        Some(n) if n < now + Micros::from_secs(1) => t = n.max(t),
+                        _ => break,
+                    }
+                }
+                largest
+            };
+            let first = send(&mut s, now);
+            let Some((after_ms, changed)) = later else { return first };
+            now += Micros::from_millis(after_ms);
+            if changed {
+                s.path_changed(now);
+            }
+            send(&mut s, now)
+        };
+        let safe = SAFE_DATAGRAM;
+        assert!(largest(safe, FrameKind::Key, true, None) <= safe);
+        assert!(largest(safe, FrameKind::Recovery, true, None) <= safe);
+        assert!(largest(safe, FrameKind::Delta, true, None) > safe);
+        assert!(largest(0, FrameKind::Key, true, None) > safe);
+        // not on other paths (on a slow one the extra datagrams cost queue)
+        assert!(largest(safe, FrameKind::Key, false, None) > safe);
+        // the window: over after 3 s, open again after a path change
+        assert!(largest(safe, FrameKind::Key, true, Some((4000, false))) > safe);
+        assert!(largest(safe, FrameKind::Key, true, Some((4000, true))) <= safe);
+    }
+
+    /// A lost frame's queued rest and retransmits don't hold the recovery frame the receiver asks for behind the
+    /// queue gate; `drop_given_up: false` keeps them.
+    #[test]
+    fn a_recovery_request_drops_what_the_receiver_gave_up() {
+        let gate_after_loss = |drop: bool| {
+            let cfg = ServerConfig { drop_given_up: drop, ..ServerConfig::default() };
+            let mut s = ServerMedia::new(cfg);
+            s.open_video(1);
+            let now = Micros::from_secs(1);
+            s.handle_timeout(now);
+            let meta = FrameMeta {
+                codec: Codec::H264,
+                kind: FrameKind::Key,
+                width: 100,
+                height: 100,
+                capture_us: 0,
+                recovery_base: 0,
+                au_len: 0,
+            };
+            let f = s.send_frame(now, 1, meta, &vec![0u8; 60_000]).unwrap();
+            while s.poll_transmit(now).is_some() {}
+            assert!(s.send_gate(now, 1, 0, Some(1 << 20)).unwrap().over_queue);
+            let report = FeedbackSection::FrameReport(wire::FrameReport {
+                stream: 1,
+                last_delivered: 0,
+                lost: vec![f],
+                flags: 0,
+            });
+            let later = now + Micros::from_millis(5);
+            s.handle_datagram(later, &encode_feedback(&[report])).unwrap();
+            let asked = std::iter::from_fn(|| s.poll_event())
+                .any(|e| matches!(e, ServerEvent::RecoveryNeeded { .. } | ServerEvent::KeyframeNeeded { .. }));
+            assert!(asked);
+            // (the frame-rate cap may still say "too soon": that is the encoder's next tick, not the queue)
+            !s.send_gate(later, 1, 0, Some(1 << 20)).unwrap().over_queue
+        };
+        assert!(gate_after_loss(true));
+        assert!(!gate_after_loss(false));
     }
 
     /// The frame-rate cap follows the encoder rate (lower at once, higher with a margin), holds a frame that comes

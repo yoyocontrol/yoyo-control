@@ -36,6 +36,9 @@ pub const STATS_EVERY: Duration = Duration::from_secs(2);
 pub const LOG_EVERY: Duration = Duration::from_secs(10);
 /// RTT samples (stats, and the media layer's rate rules ~10 Hz).
 const RTT_SAMPLE_EVERY: Duration = Duration::from_millis(100);
+/// The server's rate profile follows its path when it moves onto or off a LAN (`update_path`); off: only the path
+/// at session open and the client's `link.stats` set it.
+const FOLLOW_PATH_PROFILE: bool = true;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
@@ -842,7 +845,18 @@ impl Inner {
         if new.kind != PathKind::None && (new.kind != old.kind || new.remote != old.remote) {
             if new.kind != old.kind {
                 info!("link path {} → {} ({})", old.kind, new.kind, new.remote.as_deref().unwrap_or("?"));
+                // the path a session opened on is often not the one it settles on (the peer's public address first,
+                // its LAN address tens of ms later): the server's rate profile follows its own path at once, before
+                // the client's first `link.stats` (~1 s), so the first pictures go at the LAN's start rate and burst
+                // — or stop bursting on a path that left the LAN
+                if FOLLOW_PATH_PROFILE
+                    && self.side == Side::Server
+                    && (new.kind == PathKind::Lan || old.kind == PathKind::Lan)
+                {
+                    self.media.set_network(new.kind, Iface::Other);
+                }
             }
+            self.media.path_changed();
             self.path.send_replace(new);
             self.log_stats();
         }

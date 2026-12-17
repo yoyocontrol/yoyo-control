@@ -40,6 +40,14 @@ final class LinkPeer: @unchecked Sendable {
     private var controlToken: Int?
     /// Authority mode: the `rid` of the last take / release, answered with the next holder change (or after 3 s).
     private var pendingRid: Any?
+    /// Dialed ahead (`hello.features` "standby", docs/LINK.md「提前拨号」): until the phone's first `visit` (or a stream /
+    /// control request) the session is not the screen being opened — no capture started ahead, not told to the
+    /// authority as a session (it isn't someone watching: an embedder may unlock the screen for that).
+    let standby: Bool
+    /// The session counts as the screen opened (`visited()`): at its start, or a standby one's first visit.
+    private let opened = LockedFlag()
+    /// When the session started (a standby one's visit says how long it waited).
+    private let startedAt = Date()
     /// Control messages go out in the order they were sent (one writer task).
     private let outbox: AsyncStream<String>.Continuation
     private let outboxStream: AsyncStream<String>
@@ -50,6 +58,7 @@ final class LinkPeer: @unchecked Sendable {
         self.device = device
         self.remote = remote
         label = "link \(device.name)"
+        standby = session.hello().features.contains(Self.standbyFeature)
         reports = LinkReports(label: label)
         (outboxStream, outbox) = AsyncStream<String>.makeStream()
     }
@@ -69,10 +78,14 @@ final class LinkPeer: @unchecked Sendable {
                 Task { await self.traceLoop(trace) }
             }
         }
-        // a session here is the screen being opened: its capture starts now, with what this device asked for last time
-        CapturePrestart.shared.sessionOpened(device: device.id, session: ObjectIdentifier(self))
+        // a session here is the screen being opened (a standby one: once it visits)
+        if standby {
+            log("\(label): standby (dialed ahead)")
+            trace?.write("standby", [:])
+        } else {
+            visited()
+        }
         if let authority {
-            authority.session("opened", device: device)
             controlToken = authority.observe { [weak self] holder in self?.controlChanged(authorityHolder: holder) }
         } else if let server {
             controlToken = server.control.observe { [weak self] holder in self?.controlChanged(remoteHolder: holder) }
@@ -89,6 +102,22 @@ final class LinkPeer: @unchecked Sendable {
         }
     }
 
+    /// What `hello.features` says for a session dialed ahead (the welcome lists it: this server takes such sessions).
+    static let standbyFeature = "standby"
+
+    /// The screen is opened on this session (at its start, or a standby one's first visit / stream / control request;
+    /// once): its capture starts now with what this device asked for last time, and the authority hears of it.
+    private func visited() {
+        guard opened.claim() else { return }
+        if standby {
+            let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+            log("\(label): visit after \(ms) ms standby")
+            trace?.write("visit", ["standbyMs": ms])
+        }
+        CapturePrestart.shared.sessionOpened(device: device.id, session: ObjectIdentifier(self))
+        authority?.session("opened", device: device)
+    }
+
     private func ended() {
         lock.lock()
         let v = Array(videos.values), a = Array(audios.values)
@@ -98,8 +127,10 @@ final class LinkPeer: @unchecked Sendable {
         if let token = controlToken {
             if let authority { authority.removeObserver(token) } else { server?.control.removeObserver(token) }
         }
-        authority?.session("closed", device: device)
-        CapturePrestart.shared.sessionClosed(device: device.id, session: ObjectIdentifier(self))
+        if opened.value {
+            authority?.session("closed", device: device)
+            CapturePrestart.shared.sessionClosed(device: device.id, session: ObjectIdentifier(self))
+        }
         traceStop.set()
         outbox.finish()
     }
@@ -109,6 +140,10 @@ final class LinkPeer: @unchecked Sendable {
     private func controlLoop() async {
         for await m in session.controlMessages {
             let o = m.object
+            switch m.type {
+            case "visit", "video.open", "audio.open", "control.take": visited()
+            default: break
+            }
             switch m.type {
             case "video.open": openVideo(o)
             case "video.close": video(o)?.close(reason: "closed by the phone")
@@ -466,6 +501,8 @@ final class LockedFlag: @unchecked Sendable {
     private var on = false
     func set() { lock.lock(); on = true; lock.unlock() }
     var value: Bool { lock.lock(); defer { lock.unlock() }; return on }
+    /// Sets it; true when it wasn't set before (the first caller).
+    func claim() -> Bool { lock.lock(); defer { lock.unlock() }; if on { return false }; on = true; return true }
 }
 
 /// The phone's `report`s of one session (today's ack report: playout, net, audio): its network grade, logged when it

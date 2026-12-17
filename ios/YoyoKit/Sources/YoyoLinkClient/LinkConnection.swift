@@ -11,6 +11,8 @@ import YoyoLink
 public final class YoyoLinkConnection: YoyoScreenLink, @unchecked Sendable {
     /// What this client says it takes, in `hello.features`.
     static let features = ["screen", "audio", "cursor", "input"]
+    /// `hello.features` of a session dialed ahead (`YoyoLinkClient.dialAhead`): it waits in standby until `visit()`.
+    static let standbyFeature = "standby"
 
     /// The answer to `control.take` / `control.release`.
     public struct ControlAnswer: Sendable, Equatable {
@@ -84,6 +86,12 @@ public final class YoyoLinkConnection: YoyoScreenLink, @unchecked Sendable {
     public func close() {
         let session = session
         Task { await session.close(.normal, reason: "done") }
+    }
+
+    /// A session dialed ahead (`YoyoLinkClient.dialAhead`) is now used: the computer counts it as the screen opened from
+    /// here on (and starts its capture). Nothing for one that wasn't dialed ahead (the computer ignores it).
+    public func visit() {
+        send(["t": "visit"])
     }
 
     /// Returns when the session ended (by either side, or the network).

@@ -55,6 +55,16 @@ public final class YoyoLinkClient: Sendable {
         var endpoint: Task<LinkEndpoint, Error>?
         var monitor: NWPathMonitor?
         var iface: Iface?
+        /// The session dialed ahead (`dialAhead`), until a `dial` takes it or its time runs out.
+        var ahead: Ahead?
+        var aheadCount = 0
+    }
+    private struct Ahead {
+        /// The computer and credential it was dialed with (`aheadKey`).
+        let key: String
+        let number: Int
+        let started: TimeInterval
+        let task: Task<YoyoLinkConnection?, Never>
     }
     private let state = Locked(State())
 
@@ -120,7 +130,8 @@ public final class YoyoLinkClient: Sendable {
                        timeoutSeconds: timeout.inSeconds)
     }
 
-    /// `timeoutSeconds`: how long the dial may take (the same as `timeout`, a `Duration`).
+    /// `timeoutSeconds`: how long the dial may take (the same as `timeout`, a `Duration`). A session dialed ahead for the
+    /// same computer and credential (`dialAhead`) is taken instead, once it is up (it hears `visit`).
     public func dial(_ binding: ConnectLinkBinding, fingerprint: String, hints: [String] = [], credential: String,
                      device: ScreenControlDevice? = nil, timeoutSeconds: TimeInterval = 6) async throws -> YoyoLinkConnection {
         let id: String
@@ -131,6 +142,103 @@ public final class YoyoLinkClient: Sendable {
             Self.emit("link[phone]: binding refused for \(fingerprint.prefix(15))…: \(message)", level: .error)
             throw Failure.binding(message)
         }
+        if let ahead = takeAhead(Self.aheadKey(id, credential)) {
+            let waited = Self.ms(since: ahead.started)
+            if let connection = await ahead.task.value, !connection.isClosed {
+                connection.visit()
+                Self.emit("link[phone]: took the session dialed ahead \(waited) ms before (\(connection.pathLabel))")
+                return connection
+            }
+        }
+        return try await connect(binding, id: id, hints: hints, credential: credential, device: device,
+                                 standby: false, timeoutSeconds: timeoutSeconds)
+    }
+
+    // MARK: Dialing ahead
+
+    /// Dials ahead of time (docs/LINK.md「提前拨号」), for when a page that will `dial` this computer is likely soon (the
+    /// app came to the front): the session opens now in standby — the computer starts nothing for it and doesn't count it
+    /// as its screen being watched — and the next `dial` of the same computer with the same credential within
+    /// `keepSeconds` takes it (it hears `visit` then): the dial's handshakes (a round trip or more, a cellular radio
+    /// waking up) are behind it by then. Only to a computer whose last welcome said it takes such sessions
+    /// (`takesStandby`); otherwise, or with a binding that isn't the pinned one, nothing happens. One dialed ahead before
+    /// for the same computer and credential is kept (its time starts again); another one is closed. Unused, it closes
+    /// after `keepSeconds`; `cancelAhead()` closes it sooner (the app went to the background).
+    public func dialAhead(_ binding: ConnectLinkBinding, fingerprint: String, hints: [String] = [], credential: String,
+                          device: ScreenControlDevice? = nil, keepSeconds: TimeInterval = 60) {
+        guard let id = try? binding.verified(fingerprint: fingerprint), Self.takesStandby(id) else { return }
+        let key = Self.aheadKey(id, credential)
+        let (number, replaced) = state.withLock { s -> (Int?, Ahead?) in
+            s.aheadCount += 1
+            if let a = s.ahead, a.key == key {
+                s.ahead = Ahead(key: key, number: s.aheadCount, started: a.started, task: a.task)
+                return (s.aheadCount, nil)
+            }
+            let old = s.ahead
+            let task = Task<YoyoLinkConnection?, Never> { [self] in
+                try? await connect(binding, id: id, hints: hints, credential: credential, device: device,
+                                   standby: true, timeoutSeconds: 6)
+            }
+            s.ahead = Ahead(key: key, number: s.aheadCount, started: KitClock.now, task: task)
+            return (s.aheadCount, old)
+        }
+        if let replaced { Self.close(replaced) }
+        guard let number else { return }
+        Task { [self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(keepSeconds, 0) * 1e9))
+            let unused = state.withLock { s -> Ahead? in
+                guard s.ahead?.number == number else { return nil }
+                defer { s.ahead = nil }
+                return s.ahead
+            }
+            if let unused { Self.close(unused) }
+        }
+    }
+
+    /// Closes the session dialed ahead, if any.
+    public func cancelAhead() {
+        if let a = state.withLock({ s -> Ahead? in defer { s.ahead = nil }; return s.ahead }) { Self.close(a) }
+    }
+
+    /// Whether a session is dialed ahead now (up or on its way; tests, logs).
+    public var hasAhead: Bool { state.withLock { $0.ahead != nil } }
+
+    /// The computers (endpoint ids) whose last welcome listed `standby` (kept across launches, the newest 16): only
+    /// these are dialed ahead; every dial notes its answer.
+    public static func takesStandby(_ id: String) -> Bool { standbyIds().contains(id) }
+
+    static func noteStandby(_ id: String, _ takes: Bool) {
+        var ids = standbyIds().filter { $0 != id }
+        if takes { ids.append(id) }
+        UserDefaults.standard.set(Array(ids.suffix(16)), forKey: YoyoHost.key("LinkStandby"))
+    }
+
+    private static func standbyIds() -> [String] {
+        UserDefaults.standard.stringArray(forKey: YoyoHost.key("LinkStandby")) ?? []
+    }
+
+    private static func aheadKey(_ id: String, _ credential: String) -> String { id + " " + credential }
+
+    private func takeAhead(_ key: String) -> Ahead? {
+        state.withLock { s -> Ahead? in
+            guard let a = s.ahead, a.key == key else { return nil }
+            s.ahead = nil
+            return a
+        }
+    }
+
+    private static func close(_ a: Ahead) {
+        Task {
+            if let c = await a.task.value {
+                emit("link[phone]: closing the session dialed ahead \(ms(since: a.started)) ms before (not used)")
+                c.close()
+            }
+        }
+    }
+
+    /// Dials the computer `id` of `binding` (verified). `standby`: dialed ahead (`hello.features` says so).
+    private func connect(_ binding: ConnectLinkBinding, id: String, hints: [String], credential: String,
+                         device: ScreenControlDevice?, standby: Bool, timeoutSeconds: TimeInterval) async throws -> YoyoLinkConnection {
         let endpoint: LinkEndpoint
         do { endpoint = try await self.endpoint() } catch { throw Failure.unreachable(Self.describe(error)) }
         var direct: [String] = []
@@ -141,14 +249,15 @@ public final class YoyoLinkClient: Sendable {
                           device: DeviceInfo(id: device.id, name: device.name ?? Self.deviceName),
                           app: AppInfo(name: info?["CFBundleName"] as? String ?? "app",
                                        version: info?["CFBundleShortVersionString"] as? String ?? "0"),
-                          features: YoyoLinkConnection.features)
+                          features: YoyoLinkConnection.features + (standby ? [YoyoLinkConnection.standbyFeature] : []))
         let target = DialTarget(id: id, relays: binding.relays, direct: direct)
         let started = KitClock.now
         do {
             let session = try await endpoint.dial(target: target, hello: hello,
                                                   connectTimeoutMs: UInt64(max(timeoutSeconds.rounded(.down) * 1000, 500)))
             let connection = YoyoLinkConnection(session: session)
-            Self.emit("link[phone]: connected in \(Self.ms(since: started)) ms, \(connection.pathLabel) "
+            Self.noteStandby(id, connection.serverHas(YoyoLinkConnection.standbyFeature))
+            Self.emit("link[phone]: \(standby ? "dialed ahead" : "connected") in \(Self.ms(since: started)) ms, \(connection.pathLabel) "
                       + "\(session.path().remote ?? "?") (\(direct.count) hints)")
             return connection
         } catch let LinkError.Denied(code, message) {

@@ -109,6 +109,7 @@ packages/link-web         @yoyocontrol/link-web（浏览器：WebRTC 上的会�
 | `keyframe` | c→s | `id` | 解码器接不上了 |
 | `report` | c→s | 现在 ack 里的 `report` 对象，每 2 s | |
 | `control.take` / `control.release` | c→s | `rid` | 要 / 放控制权 |
+| `visit` | c→s | | 提前拨的会话（`hello.features` 有 `standby`）现在用上了（「提前拨号」） |
 | `control` | s→c | `rid?`, `granted`, `holder` | 回答 + 每次变化 |
 | `input.rejected` | s→c | `seq`, `status`, `code`, `message` | 某个输入被拒 |
 | `link.stats` | 双向 | 见「统计」 | 每 2 s |
@@ -966,6 +967,24 @@ UDP `--link-port`（缺省 47820），钥匙 `<home>/link-key`，认证、绑定
   经 Link 的配对（`Pair <配对码>` → `unauthorized`；浏览器用令牌模式的凭据）。
 - **主人模式**（不开 `--remote`：`--link on --link-home <目录>`）：同 Mac 的主人模式（`LOCAL-API.md`「Link 的主人」），接口在令牌监听上；
   钥匙和身份在 `--link-home`，地址只有本机网卡的和 `--advertise` 的（不做端口映射），RPC 只有 `GET /status`（`linux/README.md`「主人模式」）。
+
+### 提前拨号
+
+App 回到前台时，用户多半马上要看屏幕：拨号的握手（QUIC 一个来回、`hello` / `welcome` 一个来回，蜂窝网络从空闲醒来）在 5G 上
+要 400–800 ms，比画面本身（采集、编码、关键帧的发送）还长（2026-12-17 一部手机的 6 次打开：进页面到第一帧 485–1272 ms，其中
+进页面到会话打开 240–800 ms）。所以客户端可以先拨好一个**待命**的会话，真要看时直接用：
+
+- 客户端在 `hello.features` 里带 `standby`。服务端（Mac：`LinkPeer.standby`）对这样的会话先什么都不做：不提前开采集，也不告诉
+  宿主有会话开了（`authority.session("opened")`：宿主可能把它当成有人在看屏幕，比如替他解锁）。日志 `… standby (dialed ahead)`、
+  跟踪里一条 `standby`。
+- 第一个 `visit`（或 `video.open` / `audio.open` / `control.take`）才算打开屏幕：这时提前开采集、告诉宿主，日志
+  `… visit after N ms standby`、跟踪里 `visit {standbyMs}`。没用上就关掉的会话结束时也不告诉宿主。
+- 收这种会话的服务端在 `welcome.features` 里列 `standby`（Mac 列；Linux 还没有）。客户端只对上次 `welcome` 说过 `standby` 的
+  电脑提前拨（老的服务端会把待命会话当成有人来看）。
+- iOS：`YoyoLinkClient.dialAhead(binding, fingerprint:, credential:, keepSeconds: 60)`；之后同一台电脑、同一个凭据的 `dial` 直接拿走它
+  （它还在路上就等它）并发 `visit`，日志 `link[phone]: took the session dialed ahead N ms before`；没人拿就在 `keepSeconds` 后关掉，
+  `cancelAhead()` 提前关（App 进后台）。哪些电脑收待命会话由每次 `dial` 记下（`takesStandby`，UserDefaults，最近 16 台）。
+  什么时候提前拨由宿主定（它知道哪台电脑、拿什么凭据）。
 
 ## 客户端：iOS（YoyoKit）
 

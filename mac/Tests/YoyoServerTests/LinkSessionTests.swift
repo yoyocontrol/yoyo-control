@@ -496,6 +496,74 @@ final class LinkSessionTests: XCTestCase {
         await ep.close()
     }
 
+    /// A session dialed ahead (`hello.features` "standby", docs/LINK.md「提前拨号」): the welcome says the server takes
+    /// them; the authority hears of the session only once it visits (not while it waits), and of its end only then.
+    func testAStandbySessionOpensTheScreenOnlyWhenItVisits() async throws {
+        home = NSTemporaryDirectory() + "link-standby-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+        let identity = try RemoteIdentity.loadOrCreate(directory: home)
+        let authority = LinkAuthority()
+        let previous = LinkAuthority.current
+        LinkAuthority.current = authority
+        defer { LinkAuthority.current = previous }
+        let s = LinkServer(options: LinkOptions(port: 0, authority: true, portMapping: false, bindAddresses: ["127.0.0.1"]),
+                           mode: .authority(authority),
+                           identity: .init(serverId: "standby-test", name: "Test Mac", key: identity.signingKey), keyDirectory: home)
+        server = s
+        s.start()
+        var link: [String: Any]?
+        for _ in 0..<100 where link == nil {
+            link = s.statusJSON
+            if link == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        }
+        let status = try XCTUnwrap(link)
+        let target = DialTarget(id: status["id"] as! String, relays: [], direct: ["127.0.0.1:\(status["port"] as! Int)"])
+        let ep = try await bindEndpoint(config: EndpointConfig(role: .client, secretKey: generateLinkKey(), port: 0, relays: [],
+                                                               portmapper: false, guard: nil, bindIps: ["127.0.0.1"]))
+        let hello = Hello(credential: "ticket", device: DeviceInfo(id: "dev-1", name: "Phone"),
+                          app: AppInfo(name: "link-test", version: "1"), features: ["screen", "standby"])
+        let host = try XCTUnwrap(authority.attach())
+        func line(_ type: String, within seconds: TimeInterval = 5) -> [String: Any]? {
+            let until = Date().addingTimeInterval(seconds)
+            while Date() < until {
+                for data in host.take(until: Date().addingTimeInterval(0.1)) {
+                    guard let l = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
+                    if l["type"] as? String == type { return l }
+                }
+            }
+            return nil
+        }
+        Thread.detachNewThread {
+            guard let auth = line("auth") else { return }
+            _ = Router.call(HTTPRequest(method: "POST", path: "/link/authority/answer", query: [:], headers: [:],
+                                        body: try! JSONSerialization.data(withJSONObject: [
+                                            "id": auth["id"]!, "ok": true, "principal": ["device": ["id": "user-7", "name": "Ann's phone"]],
+                                        ])))
+        }
+        let session = try await ep.dial(target: target, hello: hello, connectTimeoutMs: 10_000)
+        XCTAssertTrue(session.welcome().features.contains("standby"))
+        XCTAssertNil(line("session", within: 0.6), "waiting ahead is not the screen opened")
+        try await session.send(controlObject: ["t": "visit"])
+        let opened = try XCTUnwrap(line("session"))
+        XCTAssertEqual(opened["event"] as? String, "opened")
+        await session.close(.normal, reason: "test over")
+        let closed = try XCTUnwrap(line("session"))
+        XCTAssertEqual(closed["event"] as? String, "closed")
+
+        // one that never visits ends without a word to the authority
+        Thread.detachNewThread {
+            guard let auth = line("auth") else { return }
+            _ = Router.call(HTTPRequest(method: "POST", path: "/link/authority/answer", query: [:], headers: [:],
+                                        body: try! JSONSerialization.data(withJSONObject: [
+                                            "id": auth["id"]!, "ok": true, "principal": ["device": ["id": "user-7", "name": "Ann's phone"]],
+                                        ])))
+        }
+        let unused = try await ep.dial(target: target, hello: hello, connectTimeoutMs: 10_000)
+        await unused.close(.normal, reason: "not needed")
+        XCTAssertNil(line("session", within: 0.6))
+        await ep.close()
+    }
+
     /// A terminal over the link (docs/PROTOCOL.md「终端」): open, type, see the output, come back from where it was.
     func testATerminalOverTheLink() async throws {
         home = NSTemporaryDirectory() + "link-term-\(UUID().uuidString)"

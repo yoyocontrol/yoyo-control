@@ -53,6 +53,41 @@ struct LinkSmokeTests {
         }
     }
 
+    /// Dialing ahead (docs/LINK.md「提前拨号」): a dial notes that the server takes standby sessions; one dialed ahead is
+    /// taken by the next dial at once (no handshake) and works; an unused one closes when cancelled.
+    @Test func aSessionDialedAheadIsTaken() async throws {
+        let info = try Self.info()
+        let client = YoyoLinkClient.shared
+        let credential = "Bearer \(info.token)"
+        let first = try await client.dial(info.binding, fingerprint: info.fingerprint, credential: credential)
+        first.close()
+        let id = try info.binding.verified(fingerprint: info.fingerprint)
+        #expect(YoyoLinkClient.takesStandby(id))
+
+        client.dialAhead(info.binding, fingerprint: info.fingerprint, credential: credential)
+        #expect(client.hasAhead)
+        try await Task.sleep(for: .milliseconds(800))  // up by now on loopback
+        let t0 = ContinuousClock.now
+        let link = try await client.dial(info.binding, fingerprint: info.fingerprint, credential: credential)
+        let took = Self.ms(ContinuousClock.now - t0)
+        print("link smoke: took the session dialed ahead in \(took) ms")
+        #expect(took < 20)
+        #expect(!client.hasAhead)
+        let (data, response) = try await link.data(for: URLRequest(url: URL(string: "http://link/status")!))
+        #expect(response.statusCode == 200 && !data.isEmpty)
+        link.close()
+
+        // another credential isn't taken; cancelled, it closes
+        client.dialAhead(info.binding, fingerprint: info.fingerprint, credential: credential)
+        do {
+            _ = try await client.dial(info.binding, fingerprint: info.fingerprint, credential: "Bearer nope")
+            Issue.record("dialed with a token the server doesn't know")
+        } catch YoyoLinkClient.Failure.unauthorized {}
+        #expect(client.hasAhead)
+        client.cancelAhead()
+        #expect(!client.hasAhead)
+    }
+
     /// The speed test against the real server (docs/LINK.md「测速」): its session sends the filler, the report comes.
     @Test func theSpeedTestRuns() async throws {
         let info = try Self.info()

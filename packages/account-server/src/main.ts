@@ -22,6 +22,7 @@
 //   ACCOUNT_PUSH_URL        the push relay that takes this server's service tokens
 //   ACCOUNT_SPEECH_URL      the speech services' front that takes them (hearing and speaking)
 //   ACCOUNT_SIGNAL_URL + ACCOUNT_SIGNAL_KEY (or ACCOUNT_SIGNAL_KEY_FILE)   the signaling service they wait for browsers at
+//   ACCOUNT_TOKEN_SERVICES  other services that take this server's tokens: name=https://origin,… (audience <ns>-<name>)
 import { readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";

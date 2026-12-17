@@ -59,3 +59,17 @@ test("the allow-list: subs exactly; @domain = a verified email there, or Google'
   assert.ok(allowed(null, "https://id.example.com", { sub: "anyone" }));
   assert.throws(() => parseAllow("@nodot"), ConfigError);
 });
+
+test("ACCOUNT_TOKEN_SERVICES: other services that take this server's tokens, each its own audience", () => {
+  const base = { ACCOUNT_OIDC_ISSUER: "https://id.example.com", ACCOUNT_OIDC_CLIENT_ID: "c", ACCOUNT_OIDC_CLIENT_SECRET: "s", ACCOUNT_PUBLIC_URL: "https://account.example.com" };
+  const c = configFromEnv({ ...base, ACCOUNT_PUSH_URL: "https://push.example.com", ACCOUNT_TOKEN_SERVICES: "mail=https://account.example.com, maps-2=https://maps.example.com:8443" });
+  assert.deepEqual(c.services, [
+    { name: "push", kind: "token", url: "https://push.example.com", service: "push" },
+    { name: "mail", kind: "token", url: "https://account.example.com", service: "mail" },
+    { name: "maps-2", kind: "token", url: "https://maps.example.com:8443", service: "maps-2" },
+  ]);
+  assert.deepEqual(configFromEnv(base).services, []);
+  for (const bad of ["mail", "=https://x.example.com", "Mail=https://x.example.com", "mail=http://x.example.com", "mail=https://x.example.com/path", "push=https://x.example.com", "web=https://x.example.com", "a=https://x.example.com,a=https://y.example.com"]) {
+    assert.throws(() => configFromEnv({ ...base, ACCOUNT_TOKEN_SERVICES: bad }), ConfigError, bad);
+  }
+});

@@ -97,7 +97,8 @@ export interface AccountConfig {
   /** What the accounts' computers are lent, in this order (none: an empty list). From the environment: `relay`
    *  (ACCOUNT_RELAY_URL + ACCOUNT_RELAY_TOKEN or _FILE, read again when the file changes), `push` (ACCOUNT_PUSH_URL),
    *  `speech` (ACCOUNT_SPEECH_URL), `signal` (ACCOUNT_SIGNAL_URL + ACCOUNT_SIGNAL_KEY or _FILE: with the relay only,
-   *  never its token) and `web` (the first of ACCOUNT_WEB_REDIRECTS' origin). */
+   *  never its token), `web` (the first of ACCOUNT_WEB_REDIRECTS' origin) and any other service that takes this
+   *  server's tokens (ACCOUNT_TOKEN_SERVICES: `name=https://origin`, comma-separated; audience `<ns>-<name>`). */
   services: ServiceSpec[];
   /** ACCOUNT_APPLE_AUDIENCES (+ ACCOUNT_APPLE_TEAM_ID, ACCOUNT_APPLE_KEY_ID, ACCOUNT_APPLE_KEY or _FILE): null = off. */
   apple: AppleSignIn | null;
@@ -221,6 +222,10 @@ function passwordFromEnv(env: Record<string, string | undefined>, flag: (k: stri
 }
 
 const RELAY_TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
+/** A lent service's name (the computers' library takes these: @yoyocontrol/account validServices). */
+const SERVICE_NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
+/** The names the settings above lend under (set or not): ACCOUNT_TOKEN_SERVICES takes none of them. */
+const BUILT_IN_SERVICES = ["relay", "push", "speech", "signal", "web"];
 
 /** `relayTokenFile` / `signalKeyFile`: read ACCOUNT_RELAY_TOKEN_FILE / ACCOUNT_SIGNAL_KEY_FILE as they are now (main.ts:
  *  again when the file changed). */
@@ -320,6 +325,14 @@ export function configFromEnv(env: Record<string, string | undefined>, secretFro
   if (webRedirects[0]) {
     const url = new URL(webRedirects[0]).origin;
     services.push({ name: "web", kind: "fixed", value: () => ({ url }) });
+  }
+  // any other service that takes this server's tokens (`name=https://origin`, each its own audience <ns>-<name>)
+  for (const entry of list("ACCOUNT_TOKEN_SERVICES")) {
+    const eq = entry.indexOf("=");
+    const name = eq > 0 ? entry.slice(0, eq).trim() : "";
+    if (!SERVICE_NAME_RE.test(name)) throw new ConfigError(`ACCOUNT_TOKEN_SERVICES: ${JSON.stringify(entry)} is not name=https://origin (a name is a lower-case letter, then up to 31 of a-z 0-9 -)`);
+    if (services.some((s) => s.name === name) || BUILT_IN_SERVICES.includes(name)) throw new ConfigError(`ACCOUNT_TOKEN_SERVICES: ${name} is lent already`);
+    services.push({ name, kind: "token", url: originOf(`ACCOUNT_TOKEN_SERVICES (${name})`, entry.slice(eq + 1).trim()), service: name });
   }
   const appstoreBundle = env.ACCOUNT_APPSTORE_BUNDLE_ID?.trim();
   const appstoreProducts = list("ACCOUNT_APPSTORE_PRODUCTS");

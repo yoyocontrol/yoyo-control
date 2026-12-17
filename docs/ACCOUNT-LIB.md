@@ -139,7 +139,8 @@ App 和网页可以**同时登着几个账号**（自己的、测试用的、帮
 ```
 
 环境变量给的是常用的几样：`relay`（`ACCOUNT_RELAY_URL` + 令牌）、`push`、`speech`、`signal`（只跟 relay 一起、不能等于 relay 的令牌）、
-`web`（`ACCOUNT_WEB_REDIRECTS` 第一个的 origin）。回答是 `{ <名字>: {…} | null }`，没配的名字不出现。电脑用 Link 钥匙签名去取（启动时、
+`web`（`ACCOUNT_WEB_REDIRECTS` 第一个的 origin）；别的收这台服务器服务票的服务用 `ACCOUNT_TOKEN_SERVICES=<名字>=https://<origin>,…`
+（每样一张票，`aud = <ns>-<名字>`；名字不能和上面几样重）。回答是 `{ <名字>: {…} | null }`，没配的名字不出现。电脑用 Link 钥匙签名去取（启动时、
 之后每 6 小时、自己的票快到期时），`AccountMember.services()` 按名字给出；电脑端的 `validServices` 只留完整的条目，使用方自己的规则
 （这个要跟着那个）用 `options.validServices` 加。
 

@@ -548,7 +548,7 @@ test("a member computer pulls its signed revocation list, updates itself, leaves
 });
 
 test("what an account brings its computers: the relay, and a push token of the computer's own that only the push relay's check takes", async () => {
-  const h = await harness({ env: { ACCOUNT_RELAY_URL: "https://relay.example.com", ACCOUNT_RELAY_TOKEN: "relay-token-0123456789", ACCOUNT_PUSH_URL: "https://push.example.com", ACCOUNT_SPEECH_URL: "https://speech.example.com", ACCOUNT_SIGNAL_URL: "https://signal.example.com", ACCOUNT_SIGNAL_KEY: "signal-key-0123456789" } });
+  const h = await harness({ env: { ACCOUNT_RELAY_URL: "https://relay.example.com", ACCOUNT_RELAY_TOKEN: "relay-token-0123456789", ACCOUNT_PUSH_URL: "https://push.example.com", ACCOUNT_SPEECH_URL: "https://speech.example.com", ACCOUNT_SIGNAL_URL: "https://signal.example.com", ACCOUNT_SIGNAL_KEY: "signal-key-0123456789", ACCOUNT_TOKEN_SERVICES: "mail=https://mail.example.com" } });
   const s = await appSignIn(h);
   const { k, account } = await joinComputer(h, s.session);
   const r = await computerCall(h, k, "GET", "/v1/computer/services");
@@ -576,6 +576,11 @@ test("what an account brings its computers: the relay, and a push token of the c
   assert.deepEqual(await verifyServiceToken(b.speech.token, { issuer: h.url, keys, service: SPEECH_SERVICE }), { account, computer: k.id, exp: Math.floor(b.speech.expiresAt / 1000) });
   await assert.rejects(verifyServiceToken(b.speech.token, { issuer: h.url, keys, service: PUSH_SERVICE }), TicketError);
   await assert.rejects(verifyServiceToken(b.push.token, { issuer: h.url, keys, service: SPEECH_SERVICE }), TicketError);
+  // a service of ACCOUNT_TOKEN_SERVICES: a token of the computer's own for it alone
+  const mail = (b as unknown as { mail: { url: string; token: string; expiresAt: number } }).mail;
+  assert.equal(mail.url, "https://mail.example.com");
+  assert.deepEqual(await verifyServiceToken(mail.token, { issuer: h.url, keys, service: h.cfg.wire.service("mail") }), { account, computer: k.id, exp: Math.floor(mail.expiresAt / 1000) });
+  await assert.rejects(verifyServiceToken(mail.token, { issuer: h.url, keys, service: PUSH_SERVICE }), TicketError);
   // only a member computer, with its own signature
   const stranger = linkKey();
   assert.equal((await computerCall(h, stranger, "GET", "/v1/computer/services")).status, 404);

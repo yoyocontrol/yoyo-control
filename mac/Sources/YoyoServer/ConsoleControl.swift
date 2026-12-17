@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
@@ -297,6 +298,10 @@ struct ConsoleSystem: Sendable {
     var pressLockKeys: @Sendable () -> Void
     var sleep: @Sendable (TimeInterval) -> Void
     var now: @Sendable () -> TimeInterval
+    /// The lock screen's focused element as Accessibility shows it (loginwindow's); nil = not readable. Only looked
+    /// at and logged for now (`PasswordFieldTrace`): whether the field can tell when it takes keys, so the fixed
+    /// waits before typing (`wakeSettle`, `clickSettle`: 1.8 s of a 2 s unlock) can go.
+    var passwordField: @Sendable () -> PasswordFieldLook? = { nil }
 
     static let live = ConsoleSystem(
         onConsole: {
@@ -328,8 +333,74 @@ struct ConsoleSystem: Sendable {
         lockImmediately: { LoginFramework.lockScreenImmediate() },
         pressLockKeys: { Input.press(Keys.code(for: "q")!, flags: [.maskControl, .maskCommand]) },
         sleep: { usleep(useconds_t(max($0, 0) * 1_000_000)) },
-        now: { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
+        now: { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 },
+        passwordField: { PasswordFieldLook.live() }
     )
+}
+
+/// loginwindow's focused element: its role, and how many characters it holds (a secure field says the count, not the
+/// text). `error`: the Accessibility error when there is no focused element to read.
+struct PasswordFieldLook: Equatable, Sendable, CustomStringConvertible {
+    var role: String?
+    var characters: Int?
+    var error: Int32 = 0
+
+    var description: String {
+        guard let role else { return "none(\(error))" }
+        return characters.map { "\(role)/\($0)" } ?? role
+    }
+
+    static func live() -> PasswordFieldLook? {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.loginwindow").first else { return nil }
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(element, 0.1)
+        var focused: AnyObject?
+        let r = AXUIElementCopyAttributeValue(element, kAXFocusedUIElementAttribute as CFString, &focused)
+        guard r == .success, let f = focused, CFGetTypeID(f) == AXUIElementGetTypeID() else {
+            return PasswordFieldLook(role: nil, characters: nil, error: r.rawValue)
+        }
+        let field = f as! AXUIElement
+        func value(_ name: String) -> AnyObject? {
+            var v: AnyObject?
+            return AXUIElementCopyAttributeValue(field, name as CFString, &v) == .success ? v : nil
+        }
+        let role = (value(kAXSubroleAttribute) as? String) ?? (value(kAXRoleAttribute) as? String) ?? "?"
+        return PasswordFieldLook(role: role, characters: (value(kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue)
+    }
+}
+
+/// The password field's changes through an unlock, as one log line (`console: unlock: field …`): time since the
+/// flow began, and what Accessibility showed.
+final class PasswordFieldTrace {
+    private let system: ConsoleSystem
+    private let start: TimeInterval
+    private var last: PasswordFieldLook??
+    private(set) var steps: [String] = []
+
+    init(_ system: ConsoleSystem, start: TimeInterval) {
+        self.system = system
+        self.start = start
+    }
+
+    /// Looks now; noted when it changed (or with `mark`, always).
+    func look(_ mark: String? = nil) {
+        let now = system.passwordField()
+        let t = String(format: "%.2f", system.now() - start)
+        if let mark { steps.append("\(t) \(mark) \(now.map(\.description) ?? "-")") }
+        else if last.map({ $0 != now }) ?? true { steps.append("\(t) \(now.map(\.description) ?? "-")") }
+        last = .some(now)
+    }
+
+    /// `seconds` of waiting, looking every 50 ms.
+    func wait(_ seconds: TimeInterval) {
+        let until = system.now() + seconds
+        while system.now() < until {
+            system.sleep(min(0.05, until - system.now()))
+            look()
+        }
+    }
+
+    var line: String { "console: unlock: field " + steps.joined(separator: ", ") }
 }
 
 /// The private login.framework's `SACLockScreenImmediate` (what the menu bar's Lock Screen calls): locks at once,
@@ -427,6 +498,9 @@ struct ConsoleControl {
             throw HTTPError(403, "Accessibility permission is not granted to \(ScreenHost.appName)")
         }
         let before = s.failedLogins()
+        let field = PasswordFieldTrace(s, start: start)
+        defer { log(field.line) }
+        field.look("start")
         // wake the display and wait for it: a sleeping lock screen swallows keys
         let asleep = s.displayAsleep()
         s.wake()
@@ -440,11 +514,15 @@ struct ConsoleControl {
                 s.sleep(Self.poll)
             }
         }
-        if asleep { s.sleep(Self.wakeSettle) }
+        if asleep {
+            field.look("awake")
+            field.wait(Self.wakeSettle)
+        }
         // bring an idle lock screen's password field back; a click only onto the lock screen
         guard s.locked() == true else { return unlockedMeanwhile(typed: 0) }
         s.clickLockScreen()
-        s.sleep(Self.clickSettle)
+        field.look("click")
+        field.wait(Self.clickSettle)
         // every character only while still locked
         var typed = 0
         let finished = password.withUnits { units -> Bool in
@@ -460,6 +538,7 @@ struct ConsoleControl {
             }
             return true
         }
+        field.look("typed")
         let stillLocked = s.locked()
         guard finished, stillLocked == true else {
             guard stillLocked == false || !finished else { return .failed("not-console") }
@@ -470,6 +549,7 @@ struct ConsoleControl {
         while true {
             s.sleep(Self.poll)
             if s.locked() == false {
+                field.look("unlocked")
                 log("console: unlocked in \(String(format: "%.1f", s.now() - start)) s")
                 settled(ConsoleState(locked: false))
                 return .unlocked

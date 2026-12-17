@@ -184,8 +184,29 @@ public enum YoyoCapabilities {
     }
 
     public static func platform(scope: String) -> YoyoPlatform? { known[scope]?.platform }
+
+    /// Whether the computer's last status said its screen can be shown (available, Screen Recording granted), kept
+    /// across launches: a page opening asks for the stream at once on that word, alongside its first `GET /screen`
+    /// instead of after it (a round trip through the server; 170–210 ms of opening on 5G). nil: never said.
+    public static func showable(scope: String) -> Bool? {
+        (UserDefaults.standard.dictionary(forKey: showableKey)?[scope] as? Bool)
+    }
+
+    public static func noteShowable(_ on: Bool, scope: String) {
+        var d = UserDefaults.standard.dictionary(forKey: showableKey) ?? [:]
+        guard d[scope] as? Bool != on else { return }
+        d[scope] = on
+        // a few computers at most; the oldest entries aren't worth tracking
+        if d.count > 32 { d = [scope: on] }
+        UserDefaults.standard.set(d, forKey: showableKey)
+    }
+
+    private static var showableKey: String { YoyoHost.key("ScreenShowable") }
     public static func features(scope: String) -> ScreenFeatures? { known[scope]?.features }
 
     /// Tests.
-    public static func forget() { known = [:] }
+    public static func forget() {
+        known = [:]
+        UserDefaults.standard.removeObject(forKey: showableKey)
+    }
 }

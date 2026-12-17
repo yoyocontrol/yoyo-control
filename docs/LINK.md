@@ -992,6 +992,10 @@ App 回到前台时，用户多半马上要看屏幕：拨号的握手（QUIC �
   （它还在路上就等它）并发 `visit`，日志 `link[phone]: took the session dialed ahead N ms before`；没人拿就在 `keepSeconds` 后关掉，
   `cancelAhead()` 提前关（App 进后台）。哪些电脑收待命会话由每次 `dial` 记下（`takesStandby`，UserDefaults，最近 16 台）。
   什么时候提前拨由宿主定（它知道哪台电脑、拿什么凭据）。
+- 会话备好之后，屏幕页自己也不再先等一个来回：上次的状态说这台电脑的屏幕能看（`YoyoCapabilities.showable`，按 `cacheScope`，
+  跨启动记着），新开的页面马上要流，和它的第一个 `GET /screen` 同时走（经服务器的隧道，5G 上一个来回 + 服务器转发，打开里的
+  170–210 ms）；状态回来说不能看（没开屏幕录制、显示器不在了），流就停、页面照常说原因。第一次看、或上次说不能看的电脑照旧等状态。
+  手机报告里多一个 `visitToStatusMs`，服务端那行写成 `… after the page started (asked at A, status at S)`，打开的几段一眼看清。
 
 ## 客户端：iOS（YoyoKit）
 

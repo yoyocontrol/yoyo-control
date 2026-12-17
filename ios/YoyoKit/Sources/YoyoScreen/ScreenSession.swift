@@ -180,6 +180,8 @@ final class ScreenSession {
     private var streamOpenedAt: ContinuousClock.Instant?
     /// When this visit began (`newVisit`), until its first picture showed (the report's `visitToPictureMs`).
     private var visitStartedAt: ContinuousClock.Instant?
+    /// This visit's first status answer came this long after it began (the report's `visitToStatusMs`).
+    private var visitStatusMs: Double?
     /// Whether an ended stream is reopened at once or tried again later (`retryStreamAfter`).
     private var reopenPolicy = ScreenStreamReopenPolicy()
     /// Whether the current stream draws the pointer itself (then the one drawn here goes).
@@ -362,6 +364,7 @@ final class ScreenSession {
     /// A new visit: the sound is tried again, the way chosen afresh.
     func newVisit() {
         visitStartedAt = .now
+        visitStatusMs = nil
         audioGaveUp = false
         audioPolicy.reset()
         reopenPolicy.reset()
@@ -418,6 +421,7 @@ final class ScreenSession {
 
     /// A `GET /screen` answer: the model's target and the displays' states; the sound as the server says it is.
     func statusChanged(_ s: ScreenStatus) {
+        if visitStatusMs == nil, let began = visitStartedAt { visitStatusMs = Self.ms(.now - began) }
         syncConnectionTarget()
         connection.states(s.states, console: s.console, at: .now)
         soundFeatureChanged(ScreenFeatures.soundOff(s.features))
@@ -780,14 +784,18 @@ final class ScreenSession {
         guard !streamLive else { return }
         streamLive = true
         let now = ContinuousClock.now
-        func ms(_ d: Duration) -> Double { Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15 }
         if let asked = streamOpenedAt {
-            stats.firstPicture(askedMs: ms(now - asked), visitMs: visitStartedAt.map { ms(now - $0) })
+            stats.firstPicture(askedMs: Self.ms(now - asked), visitMs: visitStartedAt.map { Self.ms(now - $0) },
+                               statusMs: visitStartedAt != nil ? visitStatusMs : nil)
         }
         visitStartedAt = nil
         waitingToRetry = false
         retryTask?.cancel()
         retryTask = nil
+    }
+
+    private static func ms(_ d: Duration) -> Double {
+        Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
     }
 
     /// The stream failed or ended: reopen it at once when the server ended a working stream (ScreenStreamReopenPolicy),

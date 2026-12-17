@@ -10,7 +10,13 @@ final class StreamPlayoutReportTests: XCTestCase {
 
     func testFirstPictureTiming() {
         let r = StreamPlayoutReport(json: ["mode": "smooth", "firstPictureMs": 412.4, "visitToPictureMs": 2310])
-        XCTAssertEqual(r?.firstPictureLine, "first picture 412 ms after asking, 2310 ms after the page started")
+        XCTAssertEqual(r?.firstPictureLine,
+                       "first picture 412 ms after asking, 2310 ms after the page started (asked at 1898, status after the picture)")
+        let steps = StreamPlayoutReport(json: ["mode": "smooth", "firstPictureMs": 150, "visitToPictureMs": 330,
+                                               "visitToStatusMs": 171.6])
+        XCTAssertEqual(steps?.firstPictureLine,
+                       "first picture 150 ms after asking, 330 ms after the page started (asked at 180, status at 172)")
+        XCTAssertEqual(steps?.json["visitToStatusMs"] as? Double, 172)
         XCTAssertEqual(StreamPlayoutReport(json: ["mode": "smooth", "firstPictureMs": 90])?.firstPictureLine,
                        "first picture 90 ms after asking")
         // only once per stream: a report without it says nothing; a bad value is left out

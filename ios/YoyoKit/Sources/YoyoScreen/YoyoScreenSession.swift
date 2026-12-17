@@ -424,6 +424,7 @@ public final class YoyoScreenSession {
         updateClipboardCapability(known.features)
         // a computer without the macOS permissions: none to ask for (whatever the fields say)
         let s = computer.normalized(known)
+        YoyoCapabilities.noteShowable(s.available && s.screenRecording, scope: backend.cacheScope)
         let wasMain = inner.showsMain
         let held = heldByMe
         status = s
@@ -519,7 +520,12 @@ public final class YoyoScreenSession {
     }
 
     /// The picture can be shown (the computer has a screen and, a Mac, Screen Recording).
-    public var canShow: Bool { status?.available == true && status?.screenRecording == true }
+    /// The screen can be shown: as the status says, or — before the visit's first status came — as the computer's last
+    /// one said (`YoyoCapabilities.showable`), so the stream is asked for at once rather than a round trip later.
+    public var canShow: Bool {
+        if let status { return status.available && status.screenRecording }
+        return statusError == nil && YoyoCapabilities.showable(scope: backend.cacheScope) == true
+    }
     /// Input is possible (the picture shows and, a Mac, Accessibility is granted).
     public var canControl: Bool { canShow && status?.accessibility == true }
     /// Taps and keys go to the computer now: it says this phone holds the screen (under `.explicit`: this session

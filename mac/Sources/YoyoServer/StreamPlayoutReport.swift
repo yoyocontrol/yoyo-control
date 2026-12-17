@@ -35,6 +35,8 @@ struct StreamPlayoutReport: Sendable, Equatable {
     /// picture (ms; the client's clock).
     var firstPictureMs: Double?
     var visitToPictureMs: Double?
+    /// The page started → its first status answer (ms; the phone leaves it out when the picture came first).
+    var visitToStatusMs: Double?
 
     static let modes: Set<String> = ["smooth", "latency"]
 
@@ -67,13 +69,20 @@ struct StreamPlayoutReport: Sendable, Equatable {
                   net: StreamNetReport(json: obj["net"]), audio: StreamAudioReport(json: obj["audio"]))
         firstPictureMs = num("firstPictureMs").map { min($0, 600_000) }
         visitToPictureMs = num("visitToPictureMs").map { min($0, 600_000) }
+        visitToStatusMs = num("visitToStatusMs").map { min($0, 600_000) }
     }
 
-    /// `first picture 412 ms after asking, 2310 ms after the page started` (nil without `firstPictureMs`).
+    /// `first picture 412 ms after asking, 2310 ms after the page started (asked at 1898, status at 160)` (nil
+    /// without `firstPictureMs`; `status before the picture` missing: the picture came first).
     var firstPictureLine: String? {
         guard let firstPictureMs else { return nil }
-        return String(format: "first picture %.0f ms after asking", firstPictureMs)
-            + (visitToPictureMs.map { String(format: ", %.0f ms after the page started", $0) } ?? "")
+        var line = String(format: "first picture %.0f ms after asking", firstPictureMs)
+        if let visitToPictureMs {
+            line += String(format: ", %.0f ms after the page started (asked at %.0f", visitToPictureMs,
+                           max(visitToPictureMs - firstPictureMs, 0))
+            line += visitToStatusMs.map { String(format: ", status at %.0f)", $0) } ?? ", status after the picture)"
+        }
+        return line
     }
 
     /// The stats line's part: `smooth 59.6 fps hitch 0.4/s stall 0.1/s buf 52 ms jit 48 ms` (`stall`: gaps ≥ 150 ms;
@@ -102,6 +111,7 @@ struct StreamPlayoutReport: Sendable, Equatable {
         if let audio { d["audio"] = audio.json }
         if let firstPictureMs { d["firstPictureMs"] = firstPictureMs.rounded() }
         if let visitToPictureMs { d["visitToPictureMs"] = visitToPictureMs.rounded() }
+        if let visitToStatusMs { d["visitToStatusMs"] = visitToStatusMs.rounded() }
         return d
     }
 }

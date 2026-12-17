@@ -908,11 +908,17 @@ target/release/uu-link-probe dial-rtc http://127.0.0.1:47830/rtc <fingerprint> -
   要一秒多（一份手机的跟踪：负载 54 时第一帧 2.2 s），提前开就藏在手机连上到要流之间。
   **流结束后采集再留 10 s**（`CapturePrestart.park`，`linger`）：同一台设备 10 s 内再开（关掉画面又打开、会话重连）直接接着用，
   `startCapture`（M1 Pro 上 35–100 ms）整段省掉；编码器在留着时重新热一个；过了 10 s 或换了参数就停。
+  等着的采集归**这台设备最新的会话**：手机关掉画面后约 3 s 才结束上一个会话，这期间再开，旧会话结束时只丢它自己的、不碰新会话的
+  （2026-12-17 5G 上连开四次，第四次的采集被前一个会话的结束停掉，第一帧 1743 ms；`CaptureLingerTests`）。
   **一启动先热一次 ScreenCaptureKit**（`warmUpCapture`：Link 服务一开就截一张 64×40 的图，有屏幕录制权限、有图形会话时）：进程里第一次
   `startCapture` 要 571 ms（之后 35–100 ms，空闲 10–60 s 再开也是），2026-12-16 nest 每次重启后的第一次打开第一帧 751 ms 就是它。
   热编码器时的码率若低（3.5 Mbps，外网的起步），VideoToolbox 的低延迟码控会把第一张真画面当超预算跳过（HEVC、H.264 都是，
   每次都跳；8 Mbps 以上热的不跳），局域网每次开流都白等一帧（约 17–25 ms，跟踪里第一条 `drop`）。视频循环里**要的关键帧被跳过就用同一
   张立刻再编一次**（跟踪里 `drop` 带 `retry: true`），第二次总能出来、大小也是按码率的（`FirstKeyRetryTests`）。
+  **码率低于 8 Mbps 时要的关键帧编得轻一点**（`VideoEncoder.lightKeyQP`：这一张 `MinAllowedFrameQP` 36，下一张放开）：屏幕的关键帧
+  在 3.5 Mbps 起步时约 47 KB、码率再低也差不多（量化参数约 30），36 时约 29 KB（−40 %，HEVC、H.264 一样）。5G 上按几 Mbps 放出去，
+  第一帧少等约 25 ms，要丢的数据报也少；软的只有头几张，后面正常量化的帧（refine）随即补清楚。局域网 12 Mbps 起步、几 ms 发完，照旧全质量。
+  （在模拟器里试过另一条路——外网也像局域网那样突发关键帧：路宽时首帧 123 → 88 ms，但 4 Mbps 的窄路上关键帧撑爆队列，166 → 613 ms，没做。）
 - **视频**：`video.open` 的 `query` 按 `/stream` 解析（同一套参数、同样的 400 / 503），跑同一个视频循环（`VideoStreamLoop`：
   有变化才编、refine、keepalive、指针合并），只是出口换成 Link 的 sink：`can_send_frame` 代替确认窗口，媒体层的
   `TargetBitrate.encoder_bps` 代替码率台阶；refine 照样临时加码率，但加到的码率不超过目标 × `fps` × `refineEvery`

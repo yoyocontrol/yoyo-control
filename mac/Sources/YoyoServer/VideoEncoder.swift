@@ -107,6 +107,16 @@ public final class VideoEncoder {
     private var framesInSession = 0
     /// Wait this long for the output handler before forcing it out with CompleteFrames.
     static let flushAfter: TimeInterval = 0.04
+    /// A key frame asked for below `lightKeyBelow` bits/s is coded at a quantizer of `lightKeyQP` at least (VideoToolbox's
+    /// `MinAllowedFrameQP`, lifted again for the next picture). A screen's key is ~47 KB at the 3.5 Mbps start
+    /// whatever the rate (its quantizer is ~30 there and below); at 36 it is ~29 KB (−40 %, HEVC and H.264 alike, an
+    /// M1 Pro, 2026-12-16): on a path that paces it at a few Mbps (5G) the picture it is waits ~25 ms less, and it
+    /// has fewer datagrams to lose. Its softness lasts a few pictures: the next ones, at the normal quantizer, sharpen
+    /// it. A LAN starts at 12 Mbps and sends a key in a few ms: full quality there.
+    var lightKeyBelow = 8_000_000
+    static let lightKeyQP = 36
+    /// `MinAllowedFrameQP` is raised on the session now (by a light key).
+    private var keyQPRaised = false
 
     public convenience init(codec: VideoCodec, bitrate: Int, expectedFrameRate: Int = 30) {
         self.init(codec: codec, bitrate: bitrate, expectedFrameRate: expectedFrameRate, ltr: false)
@@ -195,6 +205,13 @@ public final class VideoEncoder {
         let codec = self.codec
         var frameProps: [CFString: Any] = [:]
         if forceKey { frameProps[kVTEncodeFrameOptionKey_ForceKeyFrame] = kCFBooleanTrue }
+        let light = forceKey && bitrate < lightKeyBelow
+        if light != keyQPRaised {
+            // 0 lifts it (nil is refused)
+            let qp = light ? Self.lightKeyQP : 0
+            keyQPRaised = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MinAllowedFrameQP,
+                                               value: NSNumber(value: qp)) == noErr && light
+        }
         // A session just made (a size change, a rebuild) starts with a key frame and knows none of the old one's tokens.
         if ltrEnabled == true, framesInSession > 0 {
             if !options.acknowledgedLTR.isEmpty {
@@ -257,6 +274,7 @@ public final class VideoEncoder {
         width = 0
         height = 0
         lastPTS = .invalid
+        keyQPRaised = false
         framesInSession = 0
     }
 

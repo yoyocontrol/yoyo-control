@@ -30,7 +30,8 @@ final class CapturePrestart: @unchecked Sendable {
     /// Per device: the last `video.open` query of a display capture.
     private var lastQuery: [String: [String: String]] = [:]
     /// Per device: a capture starting or started; `ready` is signalled once `start` returned (`failed`: it threw).
-    private var pending: [String: (id: Int, key: String, ready: DispatchSemaphore, started: Started?)] = [:]
+    /// `owner`: the session it is for (the device's newest); only that session's end drops it.
+    private var pending: [String: (id: Int, owner: ObjectIdentifier, key: String, ready: DispatchSemaphore, started: Started?)] = [:]
     private var nextID = 0
     /// Per device: the capture of its last stream, still running until `linger` is over (`park`).
     private var parked: [String: (id: Int, started: Started)] = [:]
@@ -103,31 +104,40 @@ final class CapturePrestart: @unchecked Sendable {
 
     /// The device's session opened: start what it asked for last time (nothing when it never asked, or when the
     /// query no longer makes a capture: a display gone).
-    func sessionOpened(device: String) {
+    ///
+    /// A phone ends its previous session a few seconds after the screen closed, so a reopen often comes before that
+    /// end: what is waiting belongs to the newest session, and the older one's end leaves it alone.
+    func sessionOpened(device: String, session: ObjectIdentifier) {
         // the capture of this device's last stream is still running: it is the one started ahead
         if let started = unpark(device: device) {
             lock.lock()
-            guard pending[device] == nil else { lock.unlock(); started.frames.stop(); return }
+            if pending[device] != nil {
+                pending[device]?.owner = session
+                lock.unlock()
+                started.frames.stop()
+                return
+            }
             nextID += 1
             let id = nextID
             // ready already (signalled twice like a start's: a semaphore made with a value traps when disposed below it)
             let ready = DispatchSemaphore(value: 0)
             ready.signal()
             ready.signal()
-            pending[device] = (id, started.key, ready, started)
+            pending[device] = (id, session, started.key, ready, started)
             lock.unlock()
             expire(device: device, id: id, display: started.setup.params.display)
             return
         }
         lock.lock()
-        guard let query = lastQuery[device], pending[device] == nil else { lock.unlock(); return }
+        if pending[device] != nil { pending[device]?.owner = session; lock.unlock(); return }
+        guard let query = lastQuery[device] else { lock.unlock(); return }
         nextID += 1
         let id = nextID
         let ready = DispatchSemaphore(value: 0)
         let req = HTTPRequest(method: "GET", path: "/stream", query: query, headers: [:], body: Data(), remote: nil)
         guard let setup = try? Router.captureSetup(req) else { lock.unlock(); return }
         let key = Self.key(setup)
-        pending[device] = (id, key, ready, nil)
+        pending[device] = (id, session, key, ready, nil)
         lock.unlock()
         let t = Thread { [self] in
             let frames = FrameStream(setup.params, fps: setup.fps, showsCursor: !setup.options.cursorClient)
@@ -186,10 +196,10 @@ final class CapturePrestart: @unchecked Sendable {
         return started
     }
 
-    /// The session ended without asking (or after): drop what is still waiting.
-    func sessionClosed(device: String) {
+    /// The session ended without asking (or after): drop what is still waiting for it (not a newer session's).
+    func sessionClosed(device: String, session: ObjectIdentifier) {
         lock.lock()
-        let p = pending.removeValue(forKey: device)
+        let p = pending[device]?.owner == session ? pending.removeValue(forKey: device) : nil
         lock.unlock()
         guard let p else { return }
         DispatchQueue.global().async {

@@ -126,6 +126,12 @@ private final class ResultBox<T>: @unchecked Sendable { var result: Result<T, Er
 
 /// Runs async work from a plain thread and waits for it.
 /// `timeout`: stop waiting after that long (504; the work still finishes in the background, its result dropped).
+/// A time read inside a `blocking` task and after it (the task has ended by then).
+final class TimeBox: @unchecked Sendable {
+    var value: TimeInterval
+    init(_ value: TimeInterval) { self.value = value }
+}
+
 func blocking<T>(timeout: TimeInterval? = nil, _ work: @escaping () async throws -> T) throws -> T {
     let box = ResultBox<T>()
     let done = DispatchSemaphore(value: 0)
@@ -327,6 +333,9 @@ final class FrameStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     private var activity = CaptureActivity()
     /// When the first complete frame was taken (`systemUptime`).
     private var firstFrameAt: TimeInterval?
+    /// How the start went (`start`: when it began, the shareable content's and `startCapture`'s ms), logged with the
+    /// first frame: where a cold start's time goes (docs/LINK.md「服务端：Mac」提前开采集).
+    private var startSplit: (at: TimeInterval, contentMs: Int, startMs: Int)?
 
     init(_ params: CaptureParams, fps: Int, showsCursor: Bool = true) {
         self.params = params
@@ -351,8 +360,11 @@ final class FrameStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         // the newest stream's frames measure the capture latency (X-Audio-Video-Offset)
         VideoCaptureLatency.shared.begin(ObjectIdentifier(self))
         do {
+            let t0 = ProcessInfo.processInfo.systemUptime
+            let tContent = TimeBox(t0)
             let stream = try blocking { [self] () -> SCStream in
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                tContent.value = ProcessInfo.processInfo.systemUptime
                 guard let display = content.displays.first(where: { $0.displayID == params.display }) else {
                     throw HTTPError(404, "unknown display \(params.display)")
                 }
@@ -363,6 +375,10 @@ final class FrameStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
                 try await stream.startCapture()
                 return stream
             }
+            let ms = { (a: TimeInterval, b: TimeInterval) in Int(((b - a) * 1000).rounded()) }
+            cond.lock()
+            startSplit = (t0, ms(t0, tContent.value), ms(tContent.value, ProcessInfo.processInfo.systemUptime))
+            cond.unlock()
             self.stream = stream
         } catch {
             throw captureError(error)
@@ -446,9 +462,18 @@ final class FrameStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         latestPixels = (pixels, Date().timeIntervalSince1970 * 1000)
         seq += 1
         changes &+= 1
-        if firstFrameAt == nil { firstFrameAt = now }
+        var split: (at: TimeInterval, contentMs: Int, startMs: Int)?
+        if firstFrameAt == nil {
+            firstFrameAt = now
+            split = startSplit
+        }
         cond.broadcast()
         cond.unlock()
+        if let split {
+            let total = Int(((now - split.at) * 1000).rounded())
+            log("capture: display \(params.display) started in \(total) ms to the first frame (shareable content \(split.contentMs) ms, "
+                + "startCapture \(split.startMs) ms, first frame \(total - split.contentMs - split.startMs) ms after)")
+        }
     }
 
     // SCStreamDelegate

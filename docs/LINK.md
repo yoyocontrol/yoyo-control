@@ -910,8 +910,12 @@ target/release/uu-link-probe dial-rtc http://127.0.0.1:47830/rtc <fingerprint> -
   **流结束后采集再留 10 s**（`CapturePrestart.park`，`linger`）：同一台设备 10 s 内再开（关掉画面又打开、会话重连）直接接着用，
   `startCapture`（M1 Pro 上 35–100 ms）整段省掉；编码器在留着时重新热一个；过了 10 s 或换了参数就停。
   每次起采集，第一帧到时记一行 `capture: display N started in T ms to the first frame (shareable content A ms, startCapture B ms,
-  first frame C ms after)`：真实使用里两次打开隔得久，`linger` 留不住，冷启动在关键路径上（2026-12-17 手机 5G 的 6 次：会话打开到
+  first frame C ms after[; the display was asleep])`：真实使用里两次打开隔得久，`linger` 留不住，冷启动在关键路径上（2026-12-17 手机 5G 的 6 次：会话打开到
   第一个回调 150–350 ms），先看清它花在哪。
+  **显示器睡着时边唤醒边起采集**（`Displays.wakeNow`）：锁屏的 Mac 几秒后就关屏，人在外面时每次打开都碰上。原来先唤醒、每 100 ms
+  看一次醒没醒、再等 300 ms 才起采集（2026-12-17 5G 上一次打开 visit 到第一帧 551 ms）；ScreenCaptureKit 的第一帧本来就等屏亮了才来，
+  而且就是屏幕原样（不是黑帧），所以不用等。实测（锁屏、关屏的 M1 Pro，各 3 次）：先等再起 451–493 ms，一起起 262 ms（屏约 25 ms
+  就说醒了，第一帧等面板亮）。单张截图（`/frame`）还照旧先等。
   等着的采集归**这台设备最新的会话**：手机关掉画面后约 3 s 才结束上一个会话，这期间再开，旧会话结束时只丢它自己的、不碰新会话的
   （2026-12-17 5G 上连开四次，第四次的采集被前一个会话的结束停掉，第一帧 1743 ms；`CaptureLingerTests`）。
   **一启动先热一次 ScreenCaptureKit**（`warmUpCapture`：Link 服务一开就截一张 64×40 的图，有屏幕录制权限、有图形会话时）：进程里第一次

@@ -67,13 +67,23 @@ enum Displays {
         return "this session has no display attached"
     }
 
-    /// Wakes a sleeping display (like a mouse nudge; needs no TCC) and waits briefly for it.
+    /// Wakes a sleeping display (like a mouse nudge; needs no TCC) and waits briefly for it (a single picture).
     static func wake(_ id: CGDirectDisplayID) {
-        guard CGDisplayIsAsleep(id) != 0 else { return }
-        var assertion = IOPMAssertionID(0)
-        IOPMAssertionDeclareUserActivity("\(ScreenHost.logName) capture" as CFString, kIOPMUserActiveLocal, &assertion)
+        guard wakeNow(id) else { return }
         for _ in 0..<20 where CGDisplayIsAsleep(id) != 0 { usleep(100_000) }
         usleep(300_000)  // let the first frames after wake render
+    }
+
+    /// Starts waking a sleeping display and returns at once (whether it was asleep). A stream starts its capture
+    /// meanwhile: ScreenCaptureKit's first frame comes once the panel is up, and it is the screen as it is (no black
+    /// frames before it). Measured on a locked Mac whose display was off: first frame 262 ms after the wake, against
+    /// 451–493 ms waiting for the display first (it says awake after ~25 ms; the wait polled every 100 ms, then 300 ms).
+    @discardableResult
+    static func wakeNow(_ id: CGDirectDisplayID) -> Bool {
+        guard CGDisplayIsAsleep(id) != 0 else { return false }
+        var assertion = IOPMAssertionID(0)
+        IOPMAssertionDeclareUserActivity("\(ScreenHost.logName) capture" as CFString, kIOPMUserActiveLocal, &assertion)
+        return true
     }
 
     /// `display` query value → a known active display id (default: main). 404 if unknown.
@@ -335,7 +345,9 @@ final class FrameStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     private var firstFrameAt: TimeInterval?
     /// How the start went (`start`: when it began, the shareable content's and `startCapture`'s ms), logged with the
     /// first frame: where a cold start's time goes (docs/LINK.md「服务端：Mac」提前开采集).
-    private var startSplit: (at: TimeInterval, contentMs: Int, startMs: Int)?
+    /// How `start` went (`logStart`): when it began, ScreenCaptureKit's two steps, whether it woke the display.
+    private struct StartSplit { let at: TimeInterval; let contentMs: Int; let startMs: Int; let woke: Bool }
+    private var startSplit: StartSplit?
 
     init(_ params: CaptureParams, fps: Int, showsCursor: Bool = true) {
         self.params = params
@@ -351,7 +363,7 @@ final class FrameStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
 
     func start(fps: Int) throws {
         try requireScreenRecording()
-        Displays.wake(params.display)
+        let woke = Displays.wakeNow(params.display)
         // Keep the display awake while someone is watching.
         IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep as CFString,
                                     IOPMAssertionLevel(kIOPMAssertionLevelOn),
@@ -376,9 +388,14 @@ final class FrameStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
                 return stream
             }
             let ms = { (a: TimeInterval, b: TimeInterval) in Int(((b - a) * 1000).rounded()) }
+            let split = StartSplit(at: t0, contentMs: ms(t0, tContent.value),
+                                   startMs: ms(tContent.value, ProcessInfo.processInfo.systemUptime), woke: woke)
+            // the first frame may have come before startCapture returned: then it is logged here
             cond.lock()
-            startSplit = (t0, ms(t0, tContent.value), ms(tContent.value, ProcessInfo.processInfo.systemUptime))
+            startSplit = split
+            let firstAt = firstFrameAt
             cond.unlock()
+            if let firstAt { logStart(split, firstAt: firstAt) }
             self.stream = stream
         } catch {
             throw captureError(error)
@@ -407,8 +424,8 @@ final class FrameStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         _ = try? blocking { try await stream.stopCapture() }
     }
 
-    /// Whether the first complete frame came within `seconds` of the capture starting (counted from after the display
-    /// was woken, so the time `start` itself takes counts). Waits until then at most.
+    /// Whether the first complete frame came within `seconds` of the capture starting (counted from when the display
+    /// began to wake, so the time `start` itself and a sleeping panel's power-up count). Waits until then at most.
     func firstFrame(within seconds: TimeInterval) -> FirstFrame {
         cond.lock()
         defer { cond.unlock() }
@@ -462,18 +479,22 @@ final class FrameStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         latestPixels = (pixels, Date().timeIntervalSince1970 * 1000)
         seq += 1
         changes &+= 1
-        var split: (at: TimeInterval, contentMs: Int, startMs: Int)?
+        var split: StartSplit?
         if firstFrameAt == nil {
             firstFrameAt = now
             split = startSplit
         }
         cond.broadcast()
         cond.unlock()
-        if let split {
-            let total = Int(((now - split.at) * 1000).rounded())
-            log("capture: display \(params.display) started in \(total) ms to the first frame (shareable content \(split.contentMs) ms, "
-                + "startCapture \(split.startMs) ms, first frame \(total - split.contentMs - split.startMs) ms after)")
-        }
+        if let split { logStart(split, firstAt: now) }
+    }
+
+    /// `capture: display N started in …` (once, when both the first frame came and `start` has its times).
+    private func logStart(_ split: StartSplit, firstAt: TimeInterval) {
+        let total = Int(((firstAt - split.at) * 1000).rounded())
+        log("capture: display \(params.display) started in \(total) ms to the first frame (shareable content \(split.contentMs) ms, "
+            + "startCapture \(split.startMs) ms, first frame \(total - split.contentMs - split.startMs) ms after"
+            + "\(split.woke ? "; the display was asleep" : ""))")
     }
 
     // SCStreamDelegate

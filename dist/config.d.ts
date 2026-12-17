@@ -88,7 +88,8 @@ export interface AccountConfig {
     /** What the accounts' computers are lent, in this order (none: an empty list). From the environment: `relay`
      *  (ACCOUNT_RELAY_URL + ACCOUNT_RELAY_TOKEN or _FILE, read again when the file changes), `push` (ACCOUNT_PUSH_URL),
      *  `speech` (ACCOUNT_SPEECH_URL), `signal` (ACCOUNT_SIGNAL_URL + ACCOUNT_SIGNAL_KEY or _FILE: with the relay only,
-     *  never its token) and `web` (the first of ACCOUNT_WEB_REDIRECTS' origin). */
+     *  never its token), `web` (the first of ACCOUNT_WEB_REDIRECTS' origin) and any other service that takes this
+     *  server's tokens (ACCOUNT_TOKEN_SERVICES: `name=https://origin`, comma-separated; audience `<ns>-<name>`). */
     services: ServiceSpec[];
     /** ACCOUNT_APPLE_AUDIENCES (+ ACCOUNT_APPLE_TEAM_ID, ACCOUNT_APPLE_KEY_ID, ACCOUNT_APPLE_KEY or _FILE): null = off. */
     apple: AppleSignIn | null;

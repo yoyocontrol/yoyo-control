@@ -1,9 +1,14 @@
 {
   "name": "@yoyocontrol/account-server",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "An account server: OpenID Connect sign-in, an account's computers and devices, tickets into each computer, a signed revocation list",
   "type": "module",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yoyocontrol/yoyo-control.git",
+    "directory": "packages/account-server"
+  },
   "engines": {
     "node": ">=22.13"
   },
@@ -33,5 +38,5 @@
     "@yoyocontrol/account": "git+https://github.com/yoyocontrol/yoyo-control.git#account-v0.2.0",
     "jose": "^6.0.0"
   },
-  "gitHead": "df0238ab5b2398066855664c931cb2979949d4cc"
+  "gitHead": "1a144734f63f7b4bf994d741bd4a92f2db1589ca"
 }

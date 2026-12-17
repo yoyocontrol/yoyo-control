@@ -144,6 +144,10 @@ function passwordFromEnv(env, flag) {
     }
 }
 const RELAY_TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
+/** A lent service's name (the computers' library takes these: @yoyocontrol/account validServices). */
+const SERVICE_NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
+/** The names the settings above lend under (set or not): ACCOUNT_TOKEN_SERVICES takes none of them. */
+const BUILT_IN_SERVICES = ["relay", "push", "speech", "signal", "web"];
 /** `relayTokenFile` / `signalKeyFile`: read ACCOUNT_RELAY_TOKEN_FILE / ACCOUNT_SIGNAL_KEY_FILE as they are now (main.ts:
  *  again when the file changed). */
 /** `appleKeyFromFile`: ACCOUNT_APPLE_KEY_FILE's content (main.ts reads it). */
@@ -261,6 +265,16 @@ export function configFromEnv(env, secretFromFile, relayTokenFile, signalKeyFile
     if (webRedirects[0]) {
         const url = new URL(webRedirects[0]).origin;
         services.push({ name: "web", kind: "fixed", value: () => ({ url }) });
+    }
+    // any other service that takes this server's tokens (`name=https://origin`, each its own audience <ns>-<name>)
+    for (const entry of list("ACCOUNT_TOKEN_SERVICES")) {
+        const eq = entry.indexOf("=");
+        const name = eq > 0 ? entry.slice(0, eq).trim() : "";
+        if (!SERVICE_NAME_RE.test(name))
+            throw new ConfigError(`ACCOUNT_TOKEN_SERVICES: ${JSON.stringify(entry)} is not name=https://origin (a name is a lower-case letter, then up to 31 of a-z 0-9 -)`);
+        if (services.some((s) => s.name === name) || BUILT_IN_SERVICES.includes(name))
+            throw new ConfigError(`ACCOUNT_TOKEN_SERVICES: ${name} is lent already`);
+        services.push({ name, kind: "token", url: originOf(`ACCOUNT_TOKEN_SERVICES (${name})`, entry.slice(eq + 1).trim()), service: name });
     }
     const appstoreBundle = env.ACCOUNT_APPSTORE_BUNDLE_ID?.trim();
     const appstoreProducts = list("ACCOUNT_APPSTORE_PRODUCTS");

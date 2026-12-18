@@ -16,10 +16,14 @@ import OpenDirectory
 //   never lands in an app's text field. Return is pressed only if it is still locked after the last character.
 // - The display is woken first (`IOPMAssertionDeclareUserActivity`, like `caffeinate -u`) and the flow waits for it
 //   (≤ 3 s): keystrokes sent to a sleeping display's lock screen are swallowed (and count as a failed attempt).
-// - Then one left click on the lock screen's clock (top center, 35 % down the main display), only after reading
-//   `IOConsoleLocked` true once more: a lock screen left alone for a while goes idle (macOS 27: clock, avatar and
-//   password field hidden, only the wallpaper; the display is on) and neither user activity nor pointer moves bring it
-//   back, so the keys would go nowhere; the click does, within ~1.2 s. Never clicked while unlocked (it would land in
+// - The typing starts once the password field takes keys: Accessibility shows loginwindow's focused element as a
+//   secure text field (`PasswordFieldLook`). An active lock screen has it at once (typed straight away: 2026-12-18 an
+//   unlock went 2.35 s → its field was ready at 0.17 s). Otherwise one left click on the lock screen's clock (top
+//   center, 35 % down the main display), only after reading `IOConsoleLocked` true once more: a lock screen left alone
+//   for a while goes idle (macOS 27: clock, avatar and password field hidden, only the wallpaper; the display is on)
+//   and neither user activity nor pointer moves bring it back, so the keys would go nowhere; the click does, within
+//   ~1.2 s. After a click the typing waits to see the field come back (gone, then focused; a click on a shown field
+//   hides it for ~1 s), or `clickSettle` when Accessibility can't tell. Never clicked while unlocked (it would land in
 //   an app).
 // - One attempt, never retried (macOS delays and may disable an account after failed attempts). A wrong password shows
 //   as the account's failed-login count moving (`accountPolicyData`), which happens within ~0.5 s.
@@ -298,9 +302,8 @@ struct ConsoleSystem: Sendable {
     var pressLockKeys: @Sendable () -> Void
     var sleep: @Sendable (TimeInterval) -> Void
     var now: @Sendable () -> TimeInterval
-    /// The lock screen's focused element as Accessibility shows it (loginwindow's); nil = not readable. Only looked
-    /// at and logged for now (`PasswordFieldTrace`): whether the field can tell when it takes keys, so the fixed
-    /// waits before typing (`wakeSettle`, `clickSettle`: 1.8 s of a 2 s unlock) can go.
+    /// The lock screen's focused element as Accessibility shows it (loginwindow's); nil = not readable. The unlock
+    /// types once it is the password field (`PasswordFieldLook.takesKeys`) instead of after fixed waits.
     var passwordField: @Sendable () -> PasswordFieldLook? = { nil }
 
     static let live = ConsoleSystem(
@@ -344,6 +347,9 @@ struct PasswordFieldLook: Equatable, Sendable, CustomStringConvertible {
     var role: String?
     var characters: Int?
     var error: Int32 = 0
+
+    /// The lock screen's password field has the focus: keys typed now land in it.
+    var takesKeys: Bool { role == "AXSecureTextField" }
 
     var description: String {
         guard let role else { return "none(\(error))" }
@@ -391,13 +397,22 @@ final class PasswordFieldTrace {
         last = .some(now)
     }
 
-    /// `seconds` of waiting, looking every 50 ms.
-    func wait(_ seconds: TimeInterval) {
+    /// The last look says the field takes keys.
+    var ready: Bool { last??.takesKeys ?? false }
+
+    /// Up to `seconds`, looking every 50 ms; with `untilReady`, done once the field takes keys — and with `cameBack`,
+    /// only after a look where it didn't (a click on a shown field hides it a moment: the look right after may still
+    /// see it). True when it ended on the field.
+    @discardableResult
+    func wait(_ seconds: TimeInterval, untilReady: Bool = true, cameBack: Bool = false) -> Bool {
         let until = system.now() + seconds
+        var gone = cameBack ? !ready : true
         while system.now() < until {
             system.sleep(min(0.05, until - system.now()))
             look()
+            if !ready { gone = true } else if untilReady, gone { return true }
         }
+        return false
     }
 
     var line: String { "console: unlock: field " + steps.joined(separator: ", ") }
@@ -461,12 +476,12 @@ enum ConsoleLockResult: Equatable {
 struct ConsoleControl {
     /// How long the display gets to wake.
     static let wakeWait: TimeInterval = 3
-    /// After the display woke: until the lock screen is drawn, before the click.
+    /// After the display woke: until the lock screen is drawn.
     static let wakeSettle: TimeInterval = 0.5
     /// Where the click goes (normalized on the main display): the clock, a blank spot of the lock screen.
     static let lockScreenClick = (x: 0.5, y: 0.35)
-    /// After the click: until the password field is back and takes keys (measured: ~1.2 s from an idle lock screen
-    /// to an active field; the typing starts after this, the first character lands by then).
+    /// After the click, at most: until the password field is back and takes keys (measured: ~1.2 s from an idle lock
+    /// screen to an active field; ~1.0 s for a shown field the click hid). Sooner when Accessibility shows it back.
     static let clickSettle: TimeInterval = 1.3
     /// Between two characters.
     static let characterGap: TimeInterval = 0.02
@@ -497,7 +512,6 @@ struct ConsoleControl {
         guard s.canPostInput() else {
             throw HTTPError(403, "Accessibility permission is not granted to \(ScreenHost.appName)")
         }
-        let before = s.failedLogins()
         let field = PasswordFieldTrace(s, start: start)
         defer { log(field.line) }
         field.look("start")
@@ -515,14 +529,19 @@ struct ConsoleControl {
             }
         }
         if asleep {
+            // the whole settle: no unlock has been measured typing sooner after a wake (keys into a lock screen still
+            // being drawn would be lost, and Return after them a failed attempt)
             field.look("awake")
-            field.wait(Self.wakeSettle)
+            field.wait(Self.wakeSettle, untilReady: false)
         }
-        // bring an idle lock screen's password field back; a click only onto the lock screen
+        // the field takes keys (an active lock screen): typed at once. Else bring an idle lock screen's field back; a
+        // click only onto the lock screen, the typing once the field is seen back (or after `clickSettle`)
         guard s.locked() == true else { return unlockedMeanwhile(typed: 0) }
-        s.clickLockScreen()
-        field.look("click")
-        field.wait(Self.clickSettle)
+        if !field.ready {
+            s.clickLockScreen()
+            field.look("click")
+            field.wait(Self.clickSettle, cameBack: true)
+        }
         // every character only while still locked
         var typed = 0
         let finished = password.withUnits { units -> Bool in
@@ -539,6 +558,8 @@ struct ConsoleControl {
             return true
         }
         field.look("typed")
+        // the failed-login count before Return (read here: it takes ~150 ms, and nothing typed so far can move it)
+        let before = s.failedLogins()
         let stillLocked = s.locked()
         guard finished, stillLocked == true else {
             guard stillLocked == false || !finished else { return .failed("not-console") }

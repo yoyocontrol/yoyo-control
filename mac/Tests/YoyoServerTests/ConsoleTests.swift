@@ -24,6 +24,23 @@ private final class FakeMac: @unchecked Sendable {
     /// The lock screen is idle (no password field) until a click; then its field is back ~0.8 s later.
     var idle = false
     private var clickedAt: TimeInterval?
+    /// Accessibility shows the field (`passwordField`); false: it can't tell (nil), the flow waits its fixed times.
+    var axReadable = false
+    /// The first look after a click still sees the field as it was before (Accessibility a moment behind).
+    var axLagsAfterClick = false
+    private var lagLook = false
+    /// A click on a shown field hides it this long (the clock was clicked: the lock screen redraws).
+    var clickHides: TimeInterval = 1.0
+    private var hiddenUntil: TimeInterval?
+    /// When the first character landed.
+    private(set) var firstTypeAt: TimeInterval?
+
+    /// The password field is there and focused: keys land in it.
+    private var fieldShown: Bool {
+        if let h = hiddenUntil, _now < h { return false }
+        if idle { return clickedAt.map { _now - $0 >= 0.8 } ?? false }
+        return true
+    }
     /// The console gets unlocked another way just as the click would go out (for the re-check before it).
     var unlocksBeforeClick = false
     var unlocksAtClick = false
@@ -84,18 +101,19 @@ private final class FakeMac: @unchecked Sendable {
                 self.lock.lock(); defer { self.lock.unlock() }
                 precondition(self._locked == true, "clicked while not locked")
                 self.note("click")
+                self.lagLook = self.axLagsAfterClick
                 if self.idle { self.clickedAt = self._now }
+                else if self.fieldShown { self.hiddenUntil = self._now + self.clickHides }
                 if self.unlocksAtClick { self._locked = false }
             },
             typeCharacter: { units in
                 self.lock.lock(); defer { self.lock.unlock() }
                 precondition(self._locked == true, "typed while not locked")
                 precondition(!self._asleep, "typed while the display sleeps")
-                if self.idle {
-                    // an idle lock screen: keys go nowhere until a click brought the field back (~1 s)
-                    guard let c = self.clickedAt, self._now - c >= 0.8 else { self.note("lost"); return }
-                }
+                // an idle lock screen, or one a click just redrew: keys go nowhere until the field is back
+                guard self.fieldShown else { self.note("lost"); return }
                 self._typed.append(String(decoding: Array(units), as: UTF16.self))
+                if self.firstTypeAt == nil { self.firstTypeAt = self._now }
                 self.note("type")
                 if let n = self.unlocksAfterCharacters, self._typed.count >= n { self._locked = false }
             },
@@ -114,7 +132,16 @@ private final class FakeMac: @unchecked Sendable {
                 if self.shortcutLocks { self.lockAt = self._now }
             },
             sleep: { dt in self.lock.lock(); self.advance(dt); self.lock.unlock() },
-            now: { self.lock.lock(); defer { self.lock.unlock() }; return self._now }
+            now: { self.lock.lock(); defer { self.lock.unlock() }; return self._now },
+            passwordField: {
+                self.lock.lock(); defer { self.lock.unlock() }
+                guard self.axReadable, self._locked == true else { return nil }
+                if self.lagLook {
+                    self.lagLook = false
+                    return PasswordFieldLook(role: "AXSecureTextField")
+                }
+                return self.fieldShown ? PasswordFieldLook(role: "AXSecureTextField") : PasswordFieldLook(role: nil, error: -25204)
+            }
         )
     }
 }
@@ -318,6 +345,60 @@ final class ConsoleTests: XCTestCase {
         XCTAssertEqual(try control(mac).unlock(secret("pw")), .unlocked)
         XCTAssertEqual(mac.actions, ["wake", "click", "type", "type", "return"], "no key was lost")
         XCTAssertEqual(mac.typed, ["p", "w"])
+    }
+
+    // MARK: typing once the field takes keys (Accessibility shows it)
+
+    /// An active lock screen: its field has the focus, so the keys go at once — no click, no waits (2026-12-18: the
+    /// click hid the shown field for ~1 s and the flow waited 1.3 s; 2.35 s → about 1 s).
+    func testUnlockTypesAtOnceWhenTheFieldTakesKeys() throws {
+        let mac = FakeMac()
+        mac.axReadable = true
+        let start = mac.now
+        XCTAssertEqual(try control(mac).unlock(secret("pw")), .unlocked)
+        XCTAssertEqual(mac.actions, ["wake", "type", "type", "return"], "no click")
+        XCTAssertEqual(mac.typed, ["p", "w"])
+        XCTAssertLessThan(try XCTUnwrap(mac.firstTypeAt) - start, 0.05)
+        XCTAssertLessThan(mac.now - start, 1.0)
+        XCTAssertTrue(logged.contains { $0.hasPrefix("console: unlock: field ") && $0.contains("AXSecureTextField") }, "\(logged)")
+    }
+
+    /// An idle lock screen: clicked, and typed as soon as the field is seen back (~0.8 s), not after `clickSettle`.
+    func testUnlockTypesOnceAClickBroughtTheFieldBack() throws {
+        let mac = FakeMac()
+        mac.axReadable = true
+        mac.idle = true
+        let start = mac.now
+        XCTAssertEqual(try control(mac).unlock(secret("pw")), .unlocked)
+        XCTAssertEqual(mac.actions, ["wake", "click", "type", "type", "return"], "no key was lost")
+        let first = try XCTUnwrap(mac.firstTypeAt) - start
+        XCTAssertGreaterThanOrEqual(first, 0.8)
+        XCTAssertLessThan(first, ConsoleControl.clickSettle - 0.3)
+    }
+
+    /// Accessibility a moment behind the click (the look right after it still sees the field the click is hiding): the
+    /// typing waits to see it gone and back, no key goes into the redraw.
+    func testUnlockAfterAClickWaitsToSeeTheFieldGoneAndBack() throws {
+        let mac = FakeMac()
+        mac.axReadable = true
+        mac.idle = true
+        mac.axLagsAfterClick = true
+        XCTAssertEqual(try control(mac).unlock(secret("pw")), .unlocked)
+        XCTAssertFalse(mac.actions.contains("lost"), "\(mac.actions)")
+        XCTAssertEqual(mac.typed, ["p", "w"])
+    }
+
+    /// A display that was asleep keeps its whole settle (no unlock has been measured typing sooner after a wake); its
+    /// field then has the focus: no click.
+    func testUnlockAfterAWakeKeepsTheSettleThenTypesWithoutAClick() throws {
+        let mac = FakeMac()
+        mac.axReadable = true
+        mac.set(asleep: true)
+        let start = mac.now
+        XCTAssertEqual(try control(mac).unlock(secret("pw")), .unlocked)
+        XCTAssertEqual(mac.actions, ["wake", "type", "type", "return"])
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(mac.firstTypeAt) - start, ConsoleControl.wakeSettle)
+        XCTAssertLessThan(try XCTUnwrap(mac.firstTypeAt) - start, ConsoleControl.wakeSettle + 0.2)
     }
 
     func testUnlockNeverClicksOnceUnlocked() throws {

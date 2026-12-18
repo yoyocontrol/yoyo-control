@@ -343,10 +343,13 @@ Unlock: `IOConsoleLocked` (the registry root's) not true → `{ ok: true, unlock
 Otherwise: Accessibility is needed (403 without); the display is woken (`IOPMAssertionDeclareUserActivity`, like
 `caffeinate -u`; a sleeping display's lock screen swallows the keys and counts a failed attempt) and waited for (≤ 3 s,
 else `display-asleep`, nothing typed; 0.5 s more after a wake). Then, only after reading `IOConsoleLocked` true once
-more (unlocked by now → `already`, no click), one left click on the lock screen's clock (top center, 35 % down the main
-display) and 1.3 s, always: a lock screen left alone for a while goes idle (macOS 27: clock, avatar and password field
-hidden, the display on) and neither user activity nor pointer moves bring it back, so keys would go nowhere (measured:
-`timeout`, the failed-login count unchanged); the click does, in ~1.2 s. Then one character at a time (a surrogate pair is one), `IOConsoleLocked` read again before every
+more (unlocked by now → `already`, no click): when Accessibility shows loginwindow's focus on the password field
+(`AXSecureTextField`) the typing starts at once (2026-12-18: 2.35 s → ~1 s; the click used to hide the shown field for
+~1 s); else one left click on the lock screen's clock (top center, 35 % down the main display), and the typing waits to
+see the field gone and back (≤ 1.3 s; the full 1.3 s when Accessibility can't tell): a lock screen left alone for a
+while goes idle (macOS 27: clock, avatar and password field hidden, the display on) and neither user activity nor
+pointer moves bring it back, so keys would go nowhere (measured: `timeout`, the failed-login count unchanged); the click
+does, in ~1.2 s. Each unlock logs `console: unlock: field …` (the focus over time). Then one character at a time (a surrogate pair is one), `IOConsoleLocked` read again before every
 one: unlocked meanwhile (a person, Touch ID, a Watch) → stop at once, no Return, `{ ok: true, unlocked: true, already: true }`.
 Return, then ≤ 5 s for the unlock: `{ ok: true, unlocked: true }`; else `{ ok: false, unlocked: false, reason }`,
 `wrong-password` when the account's failed-login count (`accountPolicyData` `failedLoginCount` / `failedLoginTimestamp`

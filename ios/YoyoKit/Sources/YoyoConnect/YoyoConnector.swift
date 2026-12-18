@@ -207,8 +207,12 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
         let onLink = currentKind == .link && !currentEnded
         let removed = !first && !Set(old.localInterfaces).isSubset(of: Set(new.localInterfaces)) && !onLink
         let lost = !new.online || removed || !usableHere(ways.currentCandidate)
-        // the first answer only says which races may start (a race on its way keeps going when it may)
-        if first, !lost, old.online == new.online, old.hasLocal == new.hasLocal { return }
+        // the first answer only says which races may start (a race on its way keeps going when it may): still online,
+        // with the local network as assumed — or racing for the link, which any network carries (a page opened on
+        // cellular: its race was cancelled here and the next one waited for the path to settle, or for the status to
+        // start it — the picture asked for 130–200 ms late on LTE, 2026-12-18); a LAN way it may still reach isn't taken
+        // (`take`: not usable here)
+        if first, !lost, old.online == new.online, old.hasLocal == new.hasLocal || (linkPossible && racing != nil) { return }
         // online before and after, on a live link: nothing better to race for (racing would dial a second session)
         if !first, onLink, old.online, new.online {
             changed()

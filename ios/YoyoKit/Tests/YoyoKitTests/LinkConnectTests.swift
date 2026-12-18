@@ -219,6 +219,29 @@ struct LinkConnectTests {
         c.leave()
     }
 
+    /// The path monitor's first answer comes while the race for the link is on its way (the page just opened): on
+    /// cellular it says "no local network", which a link doesn't need, so the race goes on. It was cancelled, and the
+    /// next one waited for the path to settle or for the status to start it: on LTE the picture was asked for 130–200 ms
+    /// after the page started instead of at once (2026-12-18).
+    @Test func theFirstPathAnswerDoesNotStopTheRaceForTheLink() async {
+        let net = Net { _ in Self.all() }
+        net.reachable(Self.link, after: .milliseconds(30))
+        net.reachable(Self.lan)
+        var policy = Self.policy
+        // (long: a race cancelled by the answer would only start again after it)
+        policy.pathSettle = .seconds(10)
+        let c = YoyoConnector(ways: ConnectWays(initial: Self.tunnel, link: "L-tunnel"), source: net.source, policy: policy)
+        c.watchesPath = false
+        c.linkPossible = true
+        c.activate()  // the path as assumed
+        c.pathUpdated(ConnectTests.cellular)  // the monitor's first answer
+        #expect(c.isDeciding, "a stream about to open still waits for the link")
+        for _ in 0..<800 where c.current.id != "link" { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(c.current.id == "link", "the race went on: no settling first")
+        #expect(net.probed.filter { $0 == "link" }.count == 1, "one session")
+        c.leave()
+    }
+
     @Test func withoutAFallbackANetworkChangeDialsNoSecondSession() async {
         let net = Net { _ in Self.all() }
         net.reachable(Self.link)

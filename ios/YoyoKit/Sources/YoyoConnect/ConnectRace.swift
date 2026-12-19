@@ -135,6 +135,20 @@ public struct ConnectPolicy: Sendable {
     /// long; while on a worse way than the network allows, races run this often.
     /// In seconds (`retryInterval` is the same as a `Duration`).
     public var retryIntervalSeconds: TimeInterval = 30
+    /// After a race that reached nothing (the source couldn't answer, or no candidate answered), the next one comes this
+    /// long later, twice as long after each such race in a row, up to `retryInterval`: a page that missed its first try
+    /// (a request that timed out on a busy network) tries again within a second instead of showing the fallback, or
+    /// nothing, for `retryInterval`. A race that reaches a way starts it over.
+    /// In seconds (`missRetry` is the same as a `Duration`).
+    public var missRetrySeconds: TimeInterval = 1
+
+    /// How long after `misses` races in a row that reached nothing the next one comes (`missRetry` doubling, up to
+    /// `retryInterval`).
+    public func retryDelay(afterMisses misses: Int) -> TimeInterval {
+        guard misses > 0 else { return retryIntervalSeconds }
+        let doubled = missRetrySeconds * pow(2, Double(min(misses - 1, 30)))
+        return min(doubled, retryIntervalSeconds)
+    }
     /// Acks lost in a row on a shortcut that make it fail.
     public var ackFailuresToLeave = 3
     /// A credential is renewed this long before it expires.
@@ -171,6 +185,10 @@ extension ConnectPolicy {
     public var openTimeout: Duration {
         get { .rounded(seconds: openTimeoutSeconds) }
         set { openTimeoutSeconds = newValue.inSeconds }
+    }
+    public var missRetry: Duration {
+        get { .rounded(seconds: missRetrySeconds) }
+        set { missRetrySeconds = newValue.inSeconds }
     }
     public var retryInterval: Duration {
         get { .rounded(seconds: retryIntervalSeconds) }

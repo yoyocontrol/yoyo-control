@@ -93,9 +93,10 @@ struct ConnectTests {
     }
 
     private func connector(_ net: Net, source: ConnectSource<String>? = nil, initial: ConnectCandidate = tunnel,
-                           fallbacks: [ConnectCandidate] = [], path: ConnectPath = wifi) -> YoyoConnector<String> {
+                           fallbacks: [ConnectCandidate] = [], path: ConnectPath = wifi,
+                           policy: ConnectPolicy = policy) -> YoyoConnector<String> {
         let ways = ConnectWays(initial: initial, link: "L-\(initial.id)", fallbacks: fallbacks)
-        let c = YoyoConnector(ways: ways, source: source ?? net.source, policy: Self.policy)
+        let c = YoyoConnector(ways: ways, source: source ?? net.source, policy: policy)
         c.watchesPath = false
         c.pathUpdated(path)
         return c
@@ -439,6 +440,55 @@ struct ConnectTests {
         net.reachable(Self.lan)
         await settle { c.current.id == Self.lan.id }
         #expect(c.current.id == Self.lan.id, "retryInterval on")
+        c.leave()
+    }
+
+    @Test func aMissIsTriedAgainSoonerEachTimeLongerUpToTheRetryInterval() {
+        var p = ConnectPolicy()
+        #expect(p.missRetrySeconds == 1 && p.retryIntervalSeconds == 30)
+        #expect((1...7).map { p.retryDelay(afterMisses: $0) } == [1, 2, 4, 8, 16, 30, 30])
+        #expect(p.retryDelay(afterMisses: 0) == 30, "nothing missed: the usual interval")
+        #expect(p.retryDelay(afterMisses: 1000) == 30)
+        p.retryIntervalSeconds = 3
+        #expect((1...4).map { p.retryDelay(afterMisses: $0) } == [1, 2, 3, 3])
+    }
+
+    /// The ticket request timed out on a busy Wi-Fi (2026-12-19 on a phone: the next race came 30 s later, the page
+    /// blank meanwhile; then the ticket took 26 ms and the link 108 ms).
+    @Test func aSourceThatTimedOutOnceIsAskedAgainWithinTheMissRetry() async {
+        struct TimedOut: Error {}
+        let count = Net.Count()
+        let net = Net { _ in
+            if count.next() == 1 { throw TimedOut() }
+            return Self.both()
+        }
+        net.reachable(Self.lan)
+        var p = Self.policy
+        p.retryInterval = .seconds(30)
+        p.missRetry = .milliseconds(50)
+        let c = connector(net, policy: p)
+        c.activate()
+        await settle { c.current.id == Self.lan.id }
+        #expect(c.current.id == Self.lan.id, "asked again 50 ms after the miss, not after retryInterval")
+        #expect(net.asked.count == 2)
+        c.leave()
+    }
+
+    @Test func missesInARowBackOffAndAWayReachedStartsOver() async {
+        let net = Net { _ in Self.both() }
+        var p = Self.policy
+        p.retryInterval = .seconds(30)
+        p.missRetry = .milliseconds(20)
+        let c = connector(net, policy: p)
+        c.activate()
+        await settle { net.asked.count >= 4 }
+        #expect(net.asked.count >= 4, "nothing answers: tried again after 20, 40, 80 ms…")
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(net.asked.count <= 9, "…twice as long each time, not in a loop")
+        #expect(c.current.id == "tunnel")
+        net.reachable(Self.lan)
+        await settle { c.current.id == Self.lan.id }
+        #expect(c.current.id == Self.lan.id)
         c.leave()
     }
 

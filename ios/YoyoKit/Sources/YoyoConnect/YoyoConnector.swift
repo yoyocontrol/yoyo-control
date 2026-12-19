@@ -8,7 +8,8 @@ import YoyoCore
 ///
 /// - **Races**, happy eyeballs (`ConnectPolicy.offsets`: `lan` at once, `direct` 150 ms later): when the page shows,
 ///   when a stream is about to open, every `retryInterval` while on a worse way than the network allows, and after a
-///   change of network path. Only candidates better than the current way race (all of them after a path change that
+///   change of network path. A race that reached nothing (the source couldn't answer, no candidate did) is followed by
+///   another sooner: `missRetry` (1 s), doubling with each such race in a row up to `retryInterval`. Only candidates better than the current way race (all of them after a path change that
 ///   lost the way in use). The first reached becomes current. A stream about to open waits up to `decisionWait` for a
 ///   race that may move it off a fallback.
 /// - **Network path** (`ConnectPath`): `lan` candidates need a Wi-Fi / wired interface (in use for the default path or
@@ -81,6 +82,8 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
     private var linkRacing = false
     /// The way in use is a link whose session ended, with no fallback to go to: any candidate may replace it.
     private var currentEnded = false
+    /// Races in a row that reached nothing (`ConnectPolicy.retryDelay`).
+    private var misses = 0
 
     public init(ways: ConnectWays<Link>, source: ConnectSource<Link>, policy: ConnectPolicy = ConnectPolicy()) {
         self.ways = ways
@@ -102,6 +105,7 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
     public func newVisit() {
         supported = true
         nextTry = nil
+        misses = 0
         reissued = false
         lostAcks = 0
     }
@@ -298,6 +302,7 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
             return false
         }
         take(ready.candidate, link: ready.link, supply: ready.supply)
+        misses = 0
         nextTry = KitClock.now + policy.retryIntervalSeconds
         schedule()
         return true
@@ -305,12 +310,15 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
 
     private func race(_ a: Int, reason first: ConnectRefresh, anyRank: Bool) async {
         var reason = first
+        // nothing was reached: the source couldn't answer, or what it gave didn't (`ConnectPolicy.retryDelay`)
+        var missed = false
         for round in 0..<2 {
             let answer: ConnectSupply?
             do {
                 answer = try await source.candidates(reason)
             } catch {
                 guard a == attempt else { return }
+                missed = true
                 break
             }
             guard a == attempt else { return }
@@ -329,10 +337,15 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
                 }
                 if case .reached(let link, let c) = outcome {
                     take(c, link: link, supply: supply)
+                    missed = false
                     break
                 }
                 // another way was reached while the link raced on (and became the way): that's this race's result
-                if interim { break }
+                if interim {
+                    missed = false
+                    break
+                }
+                missed = true
             }
             // what was held didn't do (nothing reached, nothing usable here, about to expire): asked anew once
             guard held, round == 0 else { break }
@@ -341,7 +354,8 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
         racing = nil
         raceWaits = false
         linkRacing = false
-        nextTry = KitClock.now + policy.retryIntervalSeconds
+        misses = missed ? misses + 1 : 0
+        nextTry = KitClock.now + (missed ? policy.retryDelay(afterMisses: misses) : policy.retryIntervalSeconds)
         schedule()
         changed()
     }

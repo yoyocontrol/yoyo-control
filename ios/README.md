@@ -157,7 +157,9 @@ kit 有改动就升 patch，不挪 tag。
   内 Link 连上还是换过去；它在跑时要开的流等它（最多 `decisionWait`）。宿主设 `linkPossible` 后，在任何别的路上都每 30 s 再试
   Link；`ConnectSource.ended` 说链接自己断了（会话结束）：回落、马上再竞速。换网络不离开 Link（它自己换路径）。
 - **什么时候试**：页面出现、流要开（`isDeciding` 时流最多等 `decisionWait` 600 ms）、在差的路上每 `retryInterval` 30 s、
-  网络路径变化后（`pathSettle` 300 ms）。`lan` 候选只要有 Wi-Fi / 有线接口就试（默认路由在蜂窝上也算：Wi-Fi 助理），
+  网络路径变化后（`pathSettle` 300 ms）。一次竞速什么都没连上（来源抛错，比如要凭证的请求在挤的网络上超时；或者候选都没应答），
+  下一次不等 `retryInterval`：`missRetry` 1 s 后再试，连着没连上就翻倍（1、2、4、8、16 s），封顶 `retryInterval`；连上任何一条路就从头算
+  （`ConnectPolicy.retryDelay(afterMisses:)`。2026-12-19 手机上：第一次要票超时，页面空着等了 30 s，再试时票 26 ms、Link 108 ms 就通了）。`lan` 候选只要有 Wi-Fi / 有线接口就试（默认路由在蜂窝上也算：Wi-Fi 助理），
   `direct` 任何网络都试。丢了接口 / 断网：捷径立刻回落再重选；多了接口：从当前的路往更好的找（5G 直连 → 局域网，不经回落）。
 - **捷径**（有回落时的 lan / direct）：流失败、连续 3 个确认没回来、请求在链路上失败（`ConnectFailure.classify`：
   电脑自己的回答 409 / 404… 照原样交给页面，不重发）立刻回落（请求在回落的路上重发一次），30 s 内不再试；

@@ -1121,7 +1121,8 @@ configuration:)` 存配置并打开（第一次系统会问用户允不允许加
   走页面现在的错误处理；统计行的路写 `link lan / direct / punched / relay`，第三行是链路自己的 `link:` 数字。
 - YoyoConnect：候选种类 `.link`（排在 `lan` 前面）。`ConnectPolicy.offsets[.link] = −250 ms`：它先起跑，别的晚 250 ms，
   250 ms 内连上就不起别的；别的先连上就先用，`linkGrace`（1.5 s）内 Link 连上还是换过去（流跟着搬）；Link 在跑时要开的流
-  最多等 `decisionWait`。`YoyoConnector.linkPossible`（宿主设）让它在任何别的路上都去试 Link，之后每 `retryInterval` 30 s 再试；
+  最多等 `decisionWait`。`YoyoConnector.linkPossible`（宿主设）让它在任何别的路上都去试 Link，之后每 `retryInterval` 30 s 再试
+  （一次什么都没连上时更快：`missRetry` 1 s 起翻倍，封顶 `retryInterval`，见 `ios/README.md`「YoyoConnect」）；
   `ConnectSource.ended` 说一个链接自己断了：有回落就回落，然后马上再竞速；没有回落时这条路标成「已断」，什么候选都能顶上
   （包括同一个 Link 的新会话）。换网络（Wi-Fi ↔ 5G）不离开 Link，只有断网才离开。
 - Yoyo Control 自己的后端（YoyoDirect）只有这一个候选：配对（`YoyoClient.pair`：`Pair <码>`）、连接（`YoyoClient.connect`）都在 Link 上；

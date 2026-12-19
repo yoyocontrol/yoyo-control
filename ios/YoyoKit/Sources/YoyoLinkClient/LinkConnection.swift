@@ -22,6 +22,10 @@ public final class YoyoLinkConnection: YoyoScreenLink, @unchecked Sendable {
     }
 
     public let session: LinkSession
+    /// Which of the phone's networks this session's packets leave on (docs/LINK.md「另一条路」).
+    public let road: LinkRoad
+    /// Dialed with `standby` in its hello: the computer counts it as the screen opened only from `visit()` on.
+    let dialedStandby: Bool
 
     /// What came over the session's video streams so far (logs, tests).
     public struct FrameCounts: Sendable, Equatable {
@@ -52,15 +56,35 @@ public final class YoyoLinkConnection: YoyoScreenLink, @unchecked Sendable {
         var inputError: (@Sendable (Error) -> Void)?
         /// Why the session ended (nil: it hasn't).
         var ended: String?
+        /// Who waits in `ended()`.
+        var endWaiters: [CheckedContinuation<Void, Never>] = []
+        var pulse = Pulse()
     }
+    /// The pings of this session and their answers (`ping()`, `health`).
+    private struct Pulse {
+        var next = 0
+        /// Pings without an answer yet, by number: when each was sent.
+        var waiting: [Int: TimeInterval] = [:]
+        var lastSent: TimeInterval?
+        var lastAnswer: TimeInterval?
+        var rttMs: Double?
+        var streak = 0
+    }
+    private let born = KitClock.now
+    /// An answer no slower than this (ms) counts towards `LinkHealth.streak`.
+    var steadyMs: Double = LinkRoadPolicy().steadyMs
+    /// An answer came (`YoyoLinkClient`'s choice between roads waits for it).
+    var onPong: (@Sendable () -> Void)?
     private let state = Locked(State())
     private let readers = Locked<[Task<Void, Never>]>([])
 
     /// `control` answers wait this long.
     static let controlTimeout: TimeInterval = 5
 
-    public init(session: LinkSession) {
+    public init(session: LinkSession, road: LinkRoad = .main, standby: Bool = false) {
         self.session = session
+        self.road = road
+        dialedStandby = standby
         let control = Task.detached(priority: .userInitiated) { [weak self] in
             while let text = await session.recvControl() {
                 guard let self else { return }
@@ -82,8 +106,10 @@ public final class YoyoLinkConnection: YoyoScreenLink, @unchecked Sendable {
         for t in readers.withLock({ $0 }) { t.cancel() }
     }
 
-    /// Ends the session (`bye`, code 0).
+    /// Ends the session (`bye`, code 0). It counts as ended from this moment (`isClosed`, `ended()`, its streams): on a
+    /// road that carries nothing any more the `bye` itself takes a while to give up.
     public func close() {
+        end("closed here")
         let session = session
         Task { await session.close(.normal, reason: "done") }
     }
@@ -94,12 +120,71 @@ public final class YoyoLinkConnection: YoyoScreenLink, @unchecked Sendable {
         send(["t": "visit"])
     }
 
-    /// Returns when the session ended (by either side, or the network).
-    public func ended() async {
-        _ = await session.closed()
+    // MARK: The road's health
+
+    /// Asks the computer whether this road still answers (`ping` → `pong`; nothing to a computer that doesn't list
+    /// `ping`): `health` tells.
+    public func ping() {
+        guard serverHas("ping"), !isClosed else { return }
+        let n = state.withLock { s -> Int in
+            let now = KitClock.now
+            s.pulse.next += 1
+            s.pulse.waiting[s.pulse.next] = now
+            s.pulse.lastSent = now
+            // an answer that never came is told by the oldest one waiting; the list stays short
+            if s.pulse.waiting.count > 32, let oldest = s.pulse.waiting.keys.min() { s.pulse.waiting[oldest] = nil }
+            return s.pulse.next
+        }
+        send(["t": "ping", "n": n])
     }
 
-    public var isClosed: Bool { session.isClosed() }
+    /// When the last ping went out (`KitClock`; nil: none yet).
+    var lastPing: TimeInterval? { state.withLock { $0.pulse.lastSent } }
+
+    /// What the pings say about this session's road now.
+    public var health: LinkHealth {
+        let answers = serverHas("ping")
+        return state.withLock { s in
+            let now = KitClock.now
+            return LinkHealth(answers: answers, rttMs: s.pulse.rttMs,
+                              quietMs: (now - (s.pulse.lastAnswer ?? born)) * 1000,
+                              waitingMs: s.pulse.waiting.values.min().map { (now - $0) * 1000 }, streak: s.pulse.streak)
+        }
+    }
+
+    private func pong(_ n: Int?) {
+        let steady = steadyMs
+        state.withLock { s in
+            let now = KitClock.now
+            guard let n, let sent = s.pulse.waiting.removeValue(forKey: n) else { return }
+            // the answer to a later ping answers the earlier ones too (the control stream keeps their order)
+            for k in s.pulse.waiting.keys where k < n { s.pulse.waiting[k] = nil }
+            let rtt = (now - sent) * 1000
+            s.pulse.rttMs = rtt
+            s.pulse.lastAnswer = now
+            s.pulse.streak = rtt <= steady ? s.pulse.streak + 1 : 0
+        }
+        onPong?()
+    }
+
+    /// Tells the computer which road this session is on and why (its log and trace say it: `road`).
+    func say(road why: String) {
+        send(["t": "road", "road": road.rawValue, "why": why])
+    }
+
+    /// Returns when the session ended (by either side, or the network).
+    public func ended() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            let done = state.withLock { s -> Bool in
+                if s.ended != nil { return true }
+                s.endWaiters.append(c)
+                return false
+            }
+            if done { c.resume() }
+        }
+    }
+
+    public var isClosed: Bool { state.withLock { $0.ended != nil } || session.isClosed() }
 
     // MARK: YoyoScreenLink
 
@@ -399,6 +484,8 @@ public final class YoyoLinkConnection: YoyoScreenLink, @unchecked Sendable {
             if let rid = o["rid"] as? String { answer(rid, m) }
         case "input.rejected":
             inputError(Self.rejection(o))
+        case "pong":
+            pong(o["n"] as? Int)
         default:
             break
         }
@@ -433,6 +520,15 @@ public final class YoyoLinkConnection: YoyoScreenLink, @unchecked Sendable {
 
     /// The session is over: every open stream hears it, and every wait for an answer ends.
     private func end(_ reason: String) {
+        // once: `close()` ends it here, the session's own end follows
+        let waiting = state.withLock { s -> [CheckedContinuation<Void, Never>]? in
+            guard s.ended == nil else { return nil }
+            s.ended = reason
+            defer { s.endWaiters = [] }
+            return s.endWaiters
+        }
+        guard let waiting else { return }
+        for w in waiting { w.resume() }
         let c = frameCounts
         if c.frames > 0 {
             YoyoLinkClient.emit("link[phone]: frames \(c.frames) (\(c.keys) key, \(c.recoveries) recovery), decoded \(c.decoded), "

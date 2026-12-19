@@ -182,6 +182,8 @@ final class ScreenSession {
     private var visitStartedAt: ContinuousClock.Instant?
     /// This visit's first status answer came this long after it began (the report's `visitToStatusMs`).
     private var visitStatusMs: Double?
+    /// The way was a link's session this long after this visit began (the report's `visitToLinkMs`).
+    private var visitLinkMs: Double?
     /// Whether an ended stream is reopened at once or tried again later (`retryStreamAfter`).
     private var reopenPolicy = ScreenStreamReopenPolicy()
     /// Whether the current stream draws the pointer itself (then the one drawn here goes).
@@ -365,6 +367,7 @@ final class ScreenSession {
     func newVisit() {
         visitStartedAt = .now
         visitStatusMs = nil
+        visitLinkMs = nil
         audioGaveUp = false
         audioPolicy.reset()
         reopenPolicy.reset()
@@ -537,8 +540,15 @@ final class ScreenSession {
         openCheck = nil
     }
 
+    /// Notes when this visit first had a link's session as its way (once per visit).
+    private func noteVisitLink() {
+        guard visitLinkMs == nil, let began = visitStartedAt, let routing, backend.screenLink(for: routing.current) != nil else { return }
+        visitLinkMs = Self.ms(.now - began)
+    }
+
     private func openStream() {
         pendingOpen = false
+        noteVisitLink()
         // a stream with pictures replaced (moved to another way): the last picture is held meanwhile
         if stream != nil, streamLive { connection.reopening(at: .now) }
         dropStream()
@@ -786,7 +796,8 @@ final class ScreenSession {
         let now = ContinuousClock.now
         if let asked = streamOpenedAt {
             stats.firstPicture(askedMs: Self.ms(now - asked), visitMs: visitStartedAt.map { Self.ms(now - $0) },
-                               statusMs: visitStartedAt != nil ? visitStatusMs : nil)
+                               statusMs: visitStartedAt != nil ? visitStatusMs : nil,
+                               linkMs: visitStartedAt != nil ? visitLinkMs : nil)
         }
         visitStartedAt = nil
         waitingToRetry = false
@@ -1060,6 +1071,7 @@ final class ScreenSession {
     /// than the current one moves there (the sound with it).
     private func routeChanged() {
         guard let routing else { return }
+        noteVisitLink()
         if !routing.isDeciding {
             routeTrySince = nil
             if pendingOpen, active, canShow {

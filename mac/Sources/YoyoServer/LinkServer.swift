@@ -42,7 +42,8 @@ final class LinkServer: @unchecked Sendable {
 
     /// `terminal`: `GET /term` and the rest (docs/PROTOCOL.md「终端」; `duplex` comes from the core with them).
     /// `standby`: a session dialed ahead waits for its visit (LinkPeer.standby, docs/LINK.md「提前拨号」).
-    static let features = ["video", "audio", "cursor", "input", "control", "rpc", "terminal", LinkPeer.standbyFeature]
+    /// `ping`: a `ping` control message is answered with `pong` (the phone's check of the road a session is on).
+    static let features = ["video", "audio", "cursor", "input", "control", "rpc", "terminal", LinkPeer.standbyFeature, "ping"]
     /// A taken port is tried again this often (the previous service may still hold it), then any port.
     static let portRetries = 5
 

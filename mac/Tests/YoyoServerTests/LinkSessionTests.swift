@@ -542,6 +542,17 @@ final class LinkSessionTests: XCTestCase {
         }
         let session = try await ep.dial(target: target, hello: hello, connectTimeoutMs: 10_000)
         XCTAssertTrue(session.welcome().features.contains("standby"))
+        // while it waits a ping is answered (the phone's check of the road it is on), and that is not a visit
+        XCTAssertTrue(session.welcome().features.contains("ping"))
+        try await session.send(controlObject: ["t": "ping", "n": 7])
+        let pong = Task { () -> Int? in
+            for await m in session.controlMessages where m.type == "pong" { return m.object["n"] as? Int }
+            return nil
+        }
+        let patience = Task { try? await Task.sleep(nanoseconds: 3_000_000_000); pong.cancel() }
+        let answered = await pong.value
+        patience.cancel()
+        XCTAssertEqual(answered, 7)
         XCTAssertNil(line("session", within: 0.6), "waiting ahead is not the screen opened")
         try await session.send(controlObject: ["t": "visit"])
         let opened = try XCTUnwrap(line("session"))

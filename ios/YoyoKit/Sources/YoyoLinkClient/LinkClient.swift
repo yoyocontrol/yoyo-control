@@ -23,6 +23,14 @@ public final class YoyoLinkClient: Sendable {
         /// It didn't answer (in time), or the session failed.
         case unreachable(String)
 
+        /// The computer's own answer: any road to it would hear the same.
+        var isRefusal: Bool {
+            switch self {
+            case .unauthorized, .refused: true
+            case .binding, .unreachable: false
+            }
+        }
+
         public var errorDescription: String? {
             switch self {
             case .binding(let m): "link binding: \(m)"
@@ -55,18 +63,103 @@ public final class YoyoLinkClient: Sendable {
         var endpoint: Task<LinkEndpoint, Error>?
         var monitor: NWPathMonitor?
         var iface: Iface?
-        /// The session dialed ahead (`dialAhead`), until a `dial` takes it or its time runs out.
+        /// The sessions dialed ahead (`dialAhead`) or kept beside the one in use (the road not taken), until a `dial`
+        /// takes one or their time runs out.
         var ahead: Ahead?
         var aheadCount = 0
+        /// The session the last `dial` handed out, while it lives: watched for its road giving out.
+        var inUse: InUse?
+        /// Why the session in use was left for the other road (`watch`), for the dial that follows: the computer and
+        /// credential, the words, and when (`KitClock`).
+        var left: (key: String, why: String, at: TimeInterval)?
+        var watching = false
+    }
+    /// What a dial needs (kept: the same computer may be dialed on the other road later).
+    private struct DialSpec: Sendable {
+        let binding: ConnectLinkBinding
+        let id: String
+        let hints: [String]
+        let credential: String
+        let device: ScreenControlDevice?
+        /// The computer and credential.
+        var key: String { id + " " + credential }
+    }
+    /// One road of a dial: the session on its way, up, or failed.
+    private final class RoadDial: @unchecked Sendable {
+        let road: LinkRoad
+        /// Dialed in standby: not the screen opened until it visits.
+        let standby: Bool
+        let started = KitClock.now
+        private let result = Locked<Result<YoyoLinkConnection, Error>?>(nil)
+        private let finished = Locked<TimeInterval?>(nil)
+        private var task: Task<Void, Never>?
+
+        init(road: LinkRoad, standby: Bool, signal: LinkSignal, dial: @escaping @Sendable () async throws -> YoyoLinkConnection) {
+            self.road = road
+            self.standby = standby
+            let (result, finished) = (result, finished)
+            task = Task {
+                let r: Result<YoyoLinkConnection, Error>
+                do { r = .success(try await dial()) } catch { r = .failure(error) }
+                finished.withLock { $0 = KitClock.now }
+                result.withLock { $0 = r }
+                signal.fire()
+            }
+        }
+
+        /// How long ago the dial came through (ms; nil: it hasn't).
+        var upMs: Double? { finished.withLock { $0 }.map { (KitClock.now - $0) * 1000 } }
+
+        /// The session, while it is up.
+        var connection: YoyoLinkConnection? {
+            if case .success(let c)? = result.withLock({ $0 }), !c.isClosed { return c }
+            return nil
+        }
+
+        var failure: Error? {
+            if case .failure(let e)? = result.withLock({ $0 }) { return e }
+            return nil
+        }
+
+        var state: LinkRoadPolicy.State {
+            switch result.withLock({ $0 }) {
+            case nil: .dialing
+            case .success(let c)?: c.isClosed ? .failed : .up(c.health)
+            case .failure?: .failed
+            }
+        }
+
+        var isDead: Bool { state == .failed }
+
+        /// Ends the session, now or once its dial is through.
+        func close() {
+            let (task, result) = (task, result)
+            Task {
+                await task?.value
+                if case .success(let c)? = result.withLock({ $0 }) { c.close() }
+            }
+        }
     }
     private struct Ahead {
-        /// The computer and credential it was dialed with (`aheadKey`).
-        let key: String
-        let number: Int
-        let started: TimeInterval
-        let task: Task<YoyoLinkConnection?, Never>
+        let spec: DialSpec
+        var number: Int
+        /// `KitClock`: unused past this, the sessions are closed.
+        var expires: TimeInterval
+        var main: RoadDial?
+        var other: RoadDial?
+        var roads: [RoadDial] { [main, other].compactMap { $0 } }
+    }
+    private struct InUse {
+        let connection: YoyoLinkConnection
+        let spec: DialSpec
+        /// On the cellular road: when the main road was last dialed again (`KitClock`).
+        var mainDialed: TimeInterval = 0
     }
     private let state = Locked(State())
+    private let signal = LinkSignal()
+    private let cellular = LinkCellularRoad()
+    /// When a road counts as bad and how the choice between two goes (docs/LINK.md「另一条路」).
+    public let roadPolicy = LinkRoadPolicy()
 
     init() {}
 
@@ -104,6 +197,7 @@ public final class YoyoLinkClient: Sendable {
         do {
             let endpoint = try await task.value
             watchPath(endpoint)
+            watchCellular()
             return endpoint
         } catch {
             // a later call tries again
@@ -131,7 +225,9 @@ public final class YoyoLinkClient: Sendable {
     }
 
     /// `timeoutSeconds`: how long the dial may take (the same as `timeout`, a `Duration`). A session dialed ahead for the
-    /// same computer and credential (`dialAhead`) is taken instead, once it is up (it hears `visit`).
+    /// same computer and credential (`dialAhead`) is taken instead, once it is up (it hears `visit`). With two roads
+    /// (docs/LINK.md「另一条路」) the session is the one on the main road unless that road doesn't answer and the
+    /// cellular one does; the other waits on beside it.
     public func dial(_ binding: ConnectLinkBinding, fingerprint: String, hints: [String] = [], credential: String,
                      device: ScreenControlDevice? = nil, timeoutSeconds: TimeInterval = 6) async throws -> YoyoLinkConnection {
         let id: String
@@ -142,16 +238,267 @@ public final class YoyoLinkClient: Sendable {
             Self.emit("link[phone]: binding refused for \(fingerprint.prefix(15))…: \(message)", level: .error)
             throw Failure.binding(message)
         }
-        if let ahead = takeAhead(Self.aheadKey(id, credential)) {
-            let waited = Self.ms(since: ahead.started)
-            if let connection = await ahead.task.value, !connection.isClosed {
-                connection.visit()
-                Self.emit("link[phone]: took the session dialed ahead \(waited) ms before (\(connection.pathLabel))")
-                return connection
+        let spec = DialSpec(binding: binding, id: id, hints: hints, credential: credential, device: device)
+        let began = KitClock.now
+        let policy = roadPolicy
+        var (main, other, expires, ahead) = takeRoads(spec, timeoutSeconds: timeoutSeconds)
+        while true {
+            let generation = signal.generation
+            // the main road can't be taken at once (dialing, dead, not answering) and the other was never dialed: now
+            if other == nil, !(main?.state).isUsable(policy), otherRoadWanted(spec), Self.takesStandby(spec.id) {
+                other = roadDial(spec, road: .cellular, standby: true, timeoutSeconds: 6)
+            }
+            let (m, o) = (main?.state ?? .none, other?.state ?? .none)
+            switch policy.choose(main: m, other: o, waitedMs: (KitClock.now - began) * 1000, otherUpMs: other?.upMs ?? 0) {
+            case .main:
+                // (a road that ended this very moment: looked at again)
+                if let main, let c = use(main, beside: other, spec: spec, expires: expires, ahead: ahead, why: left(spec)) { return c }
+            case .other:
+                if let other, let c = use(other, beside: main, spec: spec, expires: expires, ahead: ahead,
+                                          why: left(spec) ?? Self.why(main: m, since: began)) { return c }
+            case .fail:
+                let failure = main?.failure ?? other?.failure
+                // what was dialed ahead didn't hold: dialed now, once
+                if ahead {
+                    (main, other, expires, ahead) = freshRoads(spec, timeoutSeconds: timeoutSeconds)
+                    continue
+                }
+                throw failure as? Failure ?? Failure.unreachable(failure.map(Self.describe) ?? "no road")
+            case .wait:
+                // a refusal is the computer's own answer: the other road would hear the same
+                if let f = main?.failure as? Failure, f.isRefusal {
+                    other?.close()
+                    throw f
+                }
+                await signal.wait(after: generation, seconds: 0.02)
             }
         }
-        return try await connect(binding, id: id, hints: hints, credential: credential, device: device,
-                                 standby: false, timeoutSeconds: timeoutSeconds)
+    }
+
+    /// The road of the session the last `dial` handed out, while it lives (logs, tests).
+    public var roadInUse: LinkRoad? {
+        state.withLock { s in s.inUse.flatMap { $0.connection.isClosed ? nil : $0.connection.road } }
+    }
+
+    // MARK: Two roads
+
+    /// The cellular road could carry a session to this computer now: Wi-Fi is the default route, the cellular network
+    /// is up beside it, and the computer has a public address.
+    private func otherRoadWanted(_ spec: DialSpec) -> Bool {
+        guard !cellular.addresses.isEmpty else { return false }
+        if !LinkCellularRoad.testAddresses.isEmpty { return true }
+        guard state.withLock({ $0.iface }) == .wifi else { return false }
+        return !LinkCellularRoad.reachable(spec.binding.direct + spec.hints).isEmpty
+    }
+
+    private func roadDial(_ spec: DialSpec, road: LinkRoad, standby: Bool, timeoutSeconds: TimeInterval) -> RoadDial {
+        RoadDial(road: road, standby: standby, signal: signal) { [self] in
+            try await connect(spec, road: road, standby: standby, timeoutSeconds: timeoutSeconds)
+        }
+    }
+
+    /// The roads of a dial: the ones dialed ahead for this computer and credential while any of them lives, else dialed
+    /// now.
+    private func takeRoads(_ spec: DialSpec, timeoutSeconds: TimeInterval) -> (RoadDial?, RoadDial?, TimeInterval, Bool) {
+        let taken = state.withLock { s -> Ahead? in
+            guard let a = s.ahead, a.spec.key == spec.key else { return nil }
+            s.ahead = nil
+            return a
+        }
+        if let taken {
+            let live = taken.roads.filter { !$0.isDead }
+            if !live.isEmpty {
+                return (live.first { $0.road == .main }, live.first { $0.road == .cellular }, taken.expires, true)
+            }
+        }
+        return freshRoads(spec, timeoutSeconds: timeoutSeconds)
+    }
+
+    /// Dialed now: the main road as the session it is, the cellular one (when there is one) in standby beside it.
+    private func freshRoads(_ spec: DialSpec, timeoutSeconds: TimeInterval) -> (RoadDial?, RoadDial?, TimeInterval, Bool) {
+        let both = otherRoadWanted(spec) && Self.takesStandby(spec.id)
+        return (roadDial(spec, road: .main, standby: false, timeoutSeconds: timeoutSeconds),
+                both ? roadDial(spec, road: .cellular, standby: true, timeoutSeconds: 6) : nil,
+                KitClock.now + roadPolicy.spareSeconds, false)
+    }
+
+    /// `chosen` is the session of this dial; the road beside it waits on (a standby one) for when this one gives out.
+    private func use(_ chosen: RoadDial, beside: RoadDial?, spec: DialSpec, expires: TimeInterval, ahead: Bool,
+                     why: String?) -> YoyoLinkConnection? {
+        guard let connection = chosen.connection else { return nil }
+        if connection.dialedStandby { connection.visit() }
+        if ahead {
+            Self.emit("link[phone]: took the session dialed ahead \(Self.ms(since: chosen.started)) ms before (\(connection.pathLabel)"
+                      + (connection.road == .cellular ? ", cellular road" : "") + ")")
+        }
+        if let why {
+            Self.emit("link[phone]: on the \(connection.road.rawValue) road: \(why)")
+            connection.say(road: why)
+        }
+        var spare = beside.flatMap { $0.isDead ? nil : $0 }
+        // a main road dialed as a session of its own (not standby) and not used would count as someone watching
+        if let s = spare, !s.standby {
+            s.close()
+            spare = nil
+        }
+        let replaced = state.withLock { s -> Ahead? in
+            s.inUse = InUse(connection: connection, spec: spec)
+            guard let spare else { return nil }
+            let old = s.ahead
+            s.aheadCount += 1
+            s.ahead = Ahead(spec: spec, number: s.aheadCount, expires: max(expires, KitClock.now + roadPolicy.spareSeconds),
+                            main: spare.road == .main ? spare : nil, other: spare.road == .cellular ? spare : nil)
+            return old
+        }
+        if let replaced { Self.close(replaced, why: "replaced") }
+        ensureWatch()
+        return connection
+    }
+
+    /// Why the session before this dial was left for the other road, when that was a moment ago (once).
+    private func left(_ spec: DialSpec) -> String? {
+        state.withLock { s -> String? in
+            guard let l = s.left, l.key == spec.key else { return nil }
+            s.left = nil
+            return KitClock.now - l.at < 5 ? l.why : nil
+        }
+    }
+
+    /// Why the main road was passed over, in the log's words.
+    private static func why(main: LinkRoadPolicy.State, since began: TimeInterval) -> String {
+        switch main {
+        case .up(let h):
+            if let w = h.waitingMs { return String(format: "the main road doesn't answer (a ping waits %.0f ms)", w) }
+            return String(format: "the main road is slow (a ping took %.0f ms)", h.rttMs ?? 0)
+        case .dialing: return "the main road was still dialing after \(ms(since: began)) ms"
+        case .none, .failed: return "the main road is gone"
+        }
+    }
+
+    private func ensureWatch() {
+        guard state.withLock({ s -> Bool in
+            if s.watching { return false }
+            s.watching = true
+            return true
+        }) else { return }
+        // (not a background priority: a stall is noticed by this loop)
+        Task.detached(priority: .userInitiated) { [self] in
+            while tick() { try? await Task.sleep(seconds: 0.05) }
+        }
+    }
+
+    /// Every 50 ms while a session waits or is in use: what waited too long is closed, the roads are pinged, and the
+    /// session in use is moved off a road that gave out. false: nothing is left to watch.
+    private func tick() -> Bool {
+        let now = KitClock.now
+        let policy = roadPolicy
+        let (ahead, inUse, expired, watching) = state.withLock { s -> (Ahead?, InUse?, Ahead?, Bool) in
+            if let u = s.inUse, u.connection.isClosed { s.inUse = nil }
+            var expired: Ahead?
+            // on the cellular road the main one that waits is where the session goes back to: kept while it is in use
+            if let a = s.ahead, now >= a.expires, !(s.inUse?.connection.road == .cellular && s.inUse?.spec.key == a.spec.key) {
+                expired = a
+                s.ahead = nil
+            }
+            if s.ahead == nil, s.inUse == nil { s.watching = false }
+            return (s.ahead, s.inUse, expired, s.watching)
+        }
+        if let expired { Self.close(expired, why: "not used") }
+        guard watching else { return false }
+        let both = !cellular.addresses.isEmpty && (iface == .wifi || !LinkCellularRoad.testAddresses.isEmpty)
+        func pulse(_ c: YoyoLinkConnection?, every interval: TimeInterval) {
+            guard let c, both || c.road == .cellular, now - (c.lastPing ?? 0) >= interval else { return }
+            c.ping()
+        }
+        for road in ahead?.roads ?? [] { pulse(road.connection, every: policy.standbyPulse) }
+        pulse(inUse?.connection, every: policy.usePulse)
+        if let inUse, both { watch(inUse, beside: ahead.flatMap { $0.spec.key == inUse.spec.key ? $0 : nil }, now: now) }
+        return true
+    }
+
+    /// The session in use and the road beside it: off the main road when it stalls and the cellular one answers, back
+    /// to it once it answers steadily again. Leaving is closing the session: whoever holds it dials again (a connector
+    /// does at once) and gets the road that waits.
+    private func watch(_ inUse: InUse, beside ahead: Ahead?, now: TimeInterval) {
+        let policy = roadPolicy
+        let health = inUse.connection.health
+        switch inUse.connection.road {
+        case .main:
+            guard health.answers, let waiting = health.waitingMs, otherRoadWanted(inUse.spec) else { return }
+            guard let spare = ahead?.other, !spare.isDead else {
+                // the first sign: the other road is dialed, to be there if the stall is real
+                if waiting >= policy.suspectMs { addRoad(.cellular, for: inUse.spec) }
+                return
+            }
+            guard waiting >= policy.stallMs, case .up(let o) = spare.state, policy.verdict(o) == .good else { return }
+            leave(inUse, why: String(format: "the main road stalled (a ping waits %.0f ms; cellular rtt %.0f ms)", waiting, o.rttMs ?? 0))
+        case .cellular:
+            guard let spare = ahead?.main, !spare.isDead else {
+                guard now - inUse.mainDialed >= policy.mainRetry else { return }
+                state.withLock { s in if s.inUse?.connection === inUse.connection { s.inUse?.mainDialed = now } }
+                addRoad(.main, for: inUse.spec)
+                return
+            }
+            guard case .up(let m) = spare.state, m.streak >= policy.steadyStreak, policy.verdict(m) == .good else { return }
+            leave(inUse, why: String(format: "the main road answers again (%d in a row, last %.0f ms)", m.streak, m.rttMs ?? 0))
+        }
+    }
+
+    /// Leaves the session in use for the road that waits: closed, so that whoever holds it dials again.
+    private func leave(_ inUse: InUse, why: String) {
+        Self.emit("link[phone]: leaving the \(inUse.connection.road.rawValue) road: \(why)")
+        state.withLock { s in
+            s.left = (inUse.spec.key, why, KitClock.now)
+            if s.inUse?.connection === inUse.connection { s.inUse = nil }
+        }
+        inUse.connection.close()
+    }
+
+    /// Dials `road` in standby beside the session in use (kept with what waits for `spec`).
+    private func addRoad(_ road: LinkRoad, for spec: DialSpec) {
+        guard Self.takesStandby(spec.id) else { return }
+        let replaced = state.withLock { s -> Ahead? in
+            var old: Ahead?
+            var a: Ahead
+            if let have = s.ahead, have.spec.key == spec.key {
+                a = have
+            } else {
+                old = s.ahead
+                s.aheadCount += 1
+                a = Ahead(spec: spec, number: s.aheadCount, expires: KitClock.now + roadPolicy.spareSeconds)
+            }
+            switch road {
+            case .main: if a.main.map(\.isDead) ?? true { a.main = roadDial(spec, road: .main, standby: true, timeoutSeconds: 6) }
+            case .cellular: if a.other.map(\.isDead) ?? true { a.other = roadDial(spec, road: .cellular, standby: true, timeoutSeconds: 6) }
+            }
+            a.expires = max(a.expires, KitClock.now + roadPolicy.spareSeconds)
+            s.ahead = a
+            return old
+        }
+        if let replaced { Self.close(replaced, why: "replaced") }
+    }
+
+    /// The phone's networks changed: what waits gets the cellular road when it is there now, and a road that died is
+    /// dialed again.
+    private func roadsChanged() {
+        state.withLock { s in
+            guard var a = s.ahead, KitClock.now < a.expires else { return }
+            // the main road is missing on purpose beside a session that is on it
+            let mainInUse = s.inUse.map { $0.spec.key == a.spec.key && $0.connection.road == .main && !$0.connection.isClosed } ?? false
+            if !mainInUse, a.main.map(\.isDead) ?? true { a.main = roadDial(a.spec, road: .main, standby: true, timeoutSeconds: 6) }
+            let cellularInUse = s.inUse.map { $0.spec.key == a.spec.key && $0.connection.road == .cellular && !$0.connection.isClosed } ?? false
+            if !cellularInUse, a.other.map(\.isDead) ?? true, otherRoadWantedLocked(a.spec, iface: s.iface) {
+                a.other = roadDial(a.spec, road: .cellular, standby: true, timeoutSeconds: 6)
+            }
+            s.ahead = a
+        }
+    }
+
+    /// `otherRoadWanted` for a caller that holds the state's lock.
+    private func otherRoadWantedLocked(_ spec: DialSpec, iface: Iface?) -> Bool {
+        guard !cellular.addresses.isEmpty else { return false }
+        if !LinkCellularRoad.testAddresses.isEmpty { return true }
+        return iface == .wifi && !LinkCellularRoad.reachable(spec.binding.direct + spec.hints).isEmpty
     }
 
     // MARK: Dialing ahead
@@ -162,42 +509,40 @@ public final class YoyoLinkClient: Sendable {
     /// `keepSeconds` takes it (it hears `visit` then): the dial's handshakes (a round trip or more, a cellular radio
     /// waking up) are behind it by then. Only to a computer whose last welcome said it takes such sessions
     /// (`takesStandby`); otherwise, or with a binding that isn't the pinned one, nothing happens. One dialed ahead before
-    /// for the same computer and credential is kept (its time starts again); another one is closed. Unused, it closes
-    /// after `keepSeconds`; `cancelAhead()` closes it sooner (the app went to the background).
+    /// for the same computer and credential is kept (its time starts again; a road of it that died is dialed again);
+    /// another one is closed. Unused, it closes after `keepSeconds`; `cancelAhead()` closes it sooner (the app went to
+    /// the background). On Wi-Fi with the cellular network beside it, a second session is dialed over the cellular
+    /// road (docs/LINK.md「另一条路」).
     public func dialAhead(_ binding: ConnectLinkBinding, fingerprint: String, hints: [String] = [], credential: String,
                           device: ScreenControlDevice? = nil, keepSeconds: TimeInterval = 60) {
         guard let id = try? binding.verified(fingerprint: fingerprint), Self.takesStandby(id) else { return }
-        let key = Self.aheadKey(id, credential)
-        let (number, replaced) = state.withLock { s -> (Int?, Ahead?) in
+        let spec = DialSpec(binding: binding, id: id, hints: hints, credential: credential, device: device)
+        let replaced = state.withLock { s -> Ahead? in
             s.aheadCount += 1
-            if let a = s.ahead, a.key == key {
-                s.ahead = Ahead(key: key, number: s.aheadCount, started: a.started, task: a.task)
-                return (s.aheadCount, nil)
+            let expires = KitClock.now + max(keepSeconds, 0)
+            let both = otherRoadWantedLocked(spec, iface: s.iface)
+            var old: Ahead?
+            var a: Ahead
+            if let have = s.ahead, have.spec.key == spec.key {
+                a = have
+                a.number = s.aheadCount
+                a.expires = expires
+            } else {
+                old = s.ahead
+                a = Ahead(spec: spec, number: s.aheadCount, expires: expires)
             }
-            let old = s.ahead
-            let task = Task<YoyoLinkConnection?, Never> { [self] in
-                try? await connect(binding, id: id, hints: hints, credential: credential, device: device,
-                                   standby: true, timeoutSeconds: 6)
-            }
-            s.ahead = Ahead(key: key, number: s.aheadCount, started: KitClock.now, task: task)
-            return (s.aheadCount, old)
+            if a.main.map(\.isDead) ?? true { a.main = roadDial(spec, road: .main, standby: true, timeoutSeconds: 6) }
+            if both, a.other.map(\.isDead) ?? true { a.other = roadDial(spec, road: .cellular, standby: true, timeoutSeconds: 6) }
+            s.ahead = a
+            return old
         }
-        if let replaced { Self.close(replaced) }
-        guard let number else { return }
-        Task { [self] in
-            try? await Task.sleep(nanoseconds: UInt64(max(keepSeconds, 0) * 1e9))
-            let unused = state.withLock { s -> Ahead? in
-                guard s.ahead?.number == number else { return nil }
-                defer { s.ahead = nil }
-                return s.ahead
-            }
-            if let unused { Self.close(unused) }
-        }
+        if let replaced { Self.close(replaced, why: "replaced") }
+        ensureWatch()
     }
 
-    /// Closes the session dialed ahead, if any.
+    /// Closes the sessions dialed ahead, if any.
     public func cancelAhead() {
-        if let a = state.withLock({ s -> Ahead? in defer { s.ahead = nil }; return s.ahead }) { Self.close(a) }
+        if let a = state.withLock({ s -> Ahead? in defer { s.ahead = nil }; return s.ahead }) { Self.close(a, why: "not used") }
     }
 
     /// Whether a session is dialed ahead now (up or on its way; tests, logs).
@@ -217,55 +562,64 @@ public final class YoyoLinkClient: Sendable {
         UserDefaults.standard.stringArray(forKey: YoyoHost.key("LinkStandby")) ?? []
     }
 
-    private static func aheadKey(_ id: String, _ credential: String) -> String { id + " " + credential }
-
-    private func takeAhead(_ key: String) -> Ahead? {
-        state.withLock { s -> Ahead? in
-            guard let a = s.ahead, a.key == key else { return nil }
-            s.ahead = nil
-            return a
-        }
-    }
-
-    private static func close(_ a: Ahead) {
-        Task {
-            if let c = await a.task.value {
-                emit("link[phone]: closing the session dialed ahead \(ms(since: a.started)) ms before (not used)")
-                c.close()
+    private static func close(_ a: Ahead, why: String) {
+        for road in a.roads {
+            if let c = road.connection {
+                emit("link[phone]: closing the session dialed ahead \(ms(since: road.started)) ms before"
+                     + (c.road == .cellular ? " on the cellular road" : "") + " (\(why))")
             }
+            road.close()
         }
     }
 
-    /// Dials the computer `id` of `binding` (verified). `standby`: dialed ahead (`hello.features` says so).
-    private func connect(_ binding: ConnectLinkBinding, id: String, hints: [String], credential: String,
-                         device: ScreenControlDevice?, standby: Bool, timeoutSeconds: TimeInterval) async throws -> YoyoLinkConnection {
-        let endpoint: LinkEndpoint
-        do { endpoint = try await self.endpoint() } catch { throw Failure.unreachable(Self.describe(error)) }
+    /// Dials the computer of `spec` (verified) on `road`. `standby`: dialed ahead (`hello.features` says so).
+    private func connect(_ spec: DialSpec, road: LinkRoad, standby: Bool, timeoutSeconds: TimeInterval) async throws -> YoyoLinkConnection {
         var direct: [String] = []
-        for a in binding.direct + hints where !direct.contains(a) { direct.append(a) }
-        let device = device ?? ScreenControlDevice.current
+        for a in spec.binding.direct + spec.hints where !direct.contains(a) { direct.append(a) }
+        var relays = spec.binding.relays
+        let endpoint: LinkEndpoint
+        do {
+            switch road {
+            case .main:
+                endpoint = try await self.endpoint()
+            case .cellular:
+                // only what the cellular network reaches, and no relay (LinkCellularRoad)
+                if LinkCellularRoad.testAddresses.isEmpty { direct = LinkCellularRoad.reachable(direct) }
+                relays = []
+                guard !direct.isEmpty else { throw Failure.unreachable("no public address for the cellular road") }
+                endpoint = try await cellular.endpoint(key: { LinkClientKey.load() })
+            }
+        } catch let failure as Failure {
+            throw failure
+        } catch {
+            throw Failure.unreachable(Self.describe(error))
+        }
+        let device = spec.device ?? ScreenControlDevice.current
         let info = Bundle.main.infoDictionary
-        let hello = Hello(credential: credential,
+        let hello = Hello(credential: spec.credential,
                           device: DeviceInfo(id: device.id, name: device.name ?? Self.deviceName),
                           app: AppInfo(name: info?["CFBundleName"] as? String ?? "app",
                                        version: info?["CFBundleShortVersionString"] as? String ?? "0"),
                           features: YoyoLinkConnection.features + (standby ? [YoyoLinkConnection.standbyFeature] : []))
-        let target = DialTarget(id: id, relays: binding.relays, direct: direct)
+        let target = DialTarget(id: spec.id, relays: relays, direct: direct)
         let started = KitClock.now
+        let on = road == .cellular ? " on the cellular road" : ""
         do {
             let session = try await endpoint.dial(target: target, hello: hello,
                                                   connectTimeoutMs: UInt64(max(timeoutSeconds.rounded(.down) * 1000, 500)))
-            let connection = YoyoLinkConnection(session: session)
-            Self.noteStandby(id, connection.serverHas(YoyoLinkConnection.standbyFeature))
-            Self.emit("link[phone]: \(standby ? "dialed ahead" : "connected") in \(Self.ms(since: started)) ms, \(connection.pathLabel) "
+            let connection = YoyoLinkConnection(session: session, road: road, standby: standby)
+            connection.steadyMs = roadPolicy.steadyMs
+            connection.onPong = { [signal] in signal.fire() }
+            Self.noteStandby(spec.id, connection.serverHas(YoyoLinkConnection.standbyFeature))
+            Self.emit("link[phone]: \(standby ? "dialed ahead" : "connected")\(on) in \(Self.ms(since: started)) ms, \(connection.pathLabel) "
                       + "\(session.path().remote ?? "?") (\(direct.count) hints)")
             return connection
         } catch let LinkError.Denied(code, message) {
-            Self.emit("link[phone]: denied \(code): \(message)", level: .error)
+            Self.emit("link[phone]: denied\(on) \(code): \(message)", level: .error)
             throw code == .unauthorized ? Failure.unauthorized(message) : Failure.refused(message)
         } catch {
             let message = Self.describe(error)
-            Self.emit("link[phone]: dial failed after \(Self.ms(since: started)) ms: \(message)")
+            Self.emit("link[phone]: dial\(on) failed after \(Self.ms(since: started)) ms: \(message)")
             throw Failure.unreachable(message)
         }
     }
@@ -284,8 +638,15 @@ public final class YoyoLinkClient: Sendable {
             let iface = Self.iface(of: path)
             self?.state.withLock { $0.iface = iface }
             Task { await endpoint.networkChanged(iface: iface) }
+            self?.roadsChanged()
         }
         monitor.start(queue: DispatchQueue(label: "ca.sarria.yoyocontrol.link-path", qos: .utility))
+    }
+
+    /// The cellular interface beside the Wi-Fi (LinkCellularRoad): watched from the first endpoint on.
+    private func watchCellular() {
+        cellular.onChange = { [weak self] in self?.roadsChanged() }
+        cellular.start()
     }
 
     static func iface(of path: NWPath) -> Iface? {
@@ -384,5 +745,13 @@ enum LinkClientKey {
             fallback.withLock { $0 = key }
         }
         return key
+    }
+}
+
+private extension Optional where Wrapped == LinkRoadPolicy.State {
+    /// A road a session can go on this moment: up, and nothing known against it.
+    func isUsable(_ policy: LinkRoadPolicy) -> Bool {
+        if case .up(let h)? = self { return policy.verdict(h) != .bad }
+        return false
     }
 }

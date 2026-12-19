@@ -268,6 +268,7 @@ interface ScreenPlayoutReport {   // 客户端最近约 3 s；除 mode 外都可
   firstPictureMs?: number;        // 每条流一次（它的第一幅画面显示之后的第一份报告）：请求这条流 → 第一幅画面显示（ms）
   visitToPictureMs?: number;      // 同上，从这次打开页面算起（只在这次的第一条流上）；服务端记一行 `phone: first picture 412 ms after asking, …`
   visitToStatusMs?: number;       // 同上：从打开页面到这次的第一个 `GET /screen` 回答；画面先到就不带（`… after the page started (asked at A, status at S)`）
+  visitToLinkMs?: number;         // 同上：从打开页面到这次拿到 Link 的会话；不走 Link 就不带（那行多一段 `link at L`）
 }
 interface ScreenAudioReport {     // 计数（underruns … cuts）与 stretchMs 是自上一份带 audio 的报告以来的
   outputMs: number;               // AVAudioSession.outputLatency（0…1000）

@@ -17,6 +17,11 @@ final class StreamPlayoutReportTests: XCTestCase {
         XCTAssertEqual(steps?.firstPictureLine,
                        "first picture 150 ms after asking, 330 ms after the page started (asked at 180, status at 172)")
         XCTAssertEqual(steps?.json["visitToStatusMs"] as? Double, 172)
+        let link = StreamPlayoutReport(json: ["mode": "smooth", "firstPictureMs": 150, "visitToPictureMs": 210,
+                                              "visitToStatusMs": 171.6, "visitToLinkMs": 12.3])
+        XCTAssertEqual(link?.firstPictureLine,
+                       "first picture 150 ms after asking, 210 ms after the page started (link at 12, asked at 60, status at 172)")
+        XCTAssertEqual(link?.json["visitToLinkMs"] as? Double, 12)
         XCTAssertEqual(StreamPlayoutReport(json: ["mode": "smooth", "firstPictureMs": 90])?.firstPictureLine,
                        "first picture 90 ms after asking")
         // only once per stream: a report without it says nothing; a bad value is left out

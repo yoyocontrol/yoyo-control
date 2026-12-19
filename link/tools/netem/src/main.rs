@@ -7,6 +7,10 @@
 //! kept unless `--reorder`), random loss, burst loss, reordering, a rate cap with a bounded queue (tail drop), and
 //! handovers (a blackout, then extra delay). Profiles (docs/LINK.md「Testing」) set all of these; flags after
 //! `--profile` override single values. Deterministic per `--seed`.
+//!
+//! `--fade-file <path>`: a network that goes bad when a test says so. While the file exists, every packet is held back
+//! by the milliseconds it says on top of the profile (a second number: that share in percent is lost as well); an empty
+//! file drops everything. Looked at every 20 ms.
 
 use std::{
     cmp::Reverse,
@@ -116,6 +120,33 @@ struct Counters {
     reordered: AtomicU64,
 }
 
+/// `--fade-file`'s state now: 0 = no fade, 1 = `delay` and `loss` on top of the profile, 2 = everything dropped.
+#[derive(Default)]
+struct Fade {
+    mode: AtomicU64,
+    /// f64 bits
+    delay_ms: AtomicU64,
+    loss_pct: AtomicU64,
+}
+
+impl Fade {
+    fn read(&self, path: &str) {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            self.mode.store(0, Ordering::Relaxed);
+            return;
+        };
+        let mut nums = text.split_whitespace().filter_map(|w| w.parse::<f64>().ok());
+        match nums.next() {
+            None => self.mode.store(2, Ordering::Relaxed),
+            Some(delay) => {
+                self.delay_ms.store(delay.max(0.0).to_bits(), Ordering::Relaxed);
+                self.loss_pct.store(nums.next().unwrap_or(0.0).to_bits(), Ordering::Relaxed);
+                self.mode.store(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
 /// The longest a burst of losses lasts.
 const BURST_AT_MOST: Duration = Duration::from_millis(300);
 
@@ -133,6 +164,7 @@ struct Shaper {
     last_delivery: Instant,
     start: Instant,
     counters: Arc<Counters>,
+    fade: Option<Arc<Fade>>,
 }
 
 enum Verdict {
@@ -152,13 +184,36 @@ impl Shaper {
             last_delivery: now,
             start: now,
             counters,
+            fade: None,
         }
+    }
+
+    fn with_fade(mut self, fade: Option<Arc<Fade>>) -> Self {
+        self.fade = fade;
+        self
     }
 
     fn judge(&mut self, len: usize, now: Instant) -> Verdict {
         let c = &self.counters;
         // handovers: a blackout at every period's start, extra delay right after it
         let mut extra = 0.0;
+        if let Some(f) = &self.fade {
+            match f.mode.load(Ordering::Relaxed) {
+                2 => {
+                    c.lost_blackout.fetch_add(1, Ordering::Relaxed);
+                    return Verdict::Drop;
+                }
+                1 => {
+                    let loss = f64::from_bits(f.loss_pct.load(Ordering::Relaxed));
+                    if loss > 0.0 && self.rng.random::<f64>() * 100.0 < loss {
+                        c.lost_random.fetch_add(1, Ordering::Relaxed);
+                        return Verdict::Drop;
+                    }
+                    extra += f64::from_bits(f.delay_ms.load(Ordering::Relaxed));
+                }
+                _ => {}
+            }
+        }
         if self.p.handover_every_s > 0.0 {
             let t = now.duration_since(self.start).as_secs_f64();
             let period = self.p.handover_every_s;
@@ -168,7 +223,7 @@ impl Shaper {
                 return Verdict::Drop;
             }
             if into < self.p.blackout_ms / 1e3 + self.p.handover_extra_for_s {
-                extra = self.p.handover_extra_ms;
+                extra += self.p.handover_extra_ms;
             }
         }
         if self.burst_left > 0 && now < self.burst_until {
@@ -274,6 +329,7 @@ fn usage() -> ! {
         "usage: uu-link-netem --listen <ip:port> --to <ip:port> [--profile lan|5g|bad|handover|none]\n\
          \x20      [--delay ms] [--jitter ms] [--loss %] [--burst %] [--burst-min n] [--burst-max n] [--reorder %]\n\
          \x20      [--rate mbps] [--queue ms] [--handover-every s] [--blackout ms] [--handover-extra ms]\n\
+         \x20      [--fade-file path]\n\
          \x20      [--seed n] [--quiet]"
     );
     exit(2)
@@ -289,6 +345,7 @@ async fn main() {
     let mut seed = 1u64;
     let mut quiet = false;
     let mut name = "none".to_string();
+    let mut fade_file: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -316,6 +373,7 @@ async fn main() {
             "--handover-every" => p.handover_every_s = num(val()),
             "--blackout" => p.blackout_ms = num(val()),
             "--handover-extra" => p.handover_extra_ms = num(val()),
+            "--fade-file" => fade_file = Some(val()),
             "--seed" => seed = num(val()) as u64,
             "--quiet" => quiet = true,
             _ => usage(),
@@ -331,6 +389,18 @@ async fn main() {
 
     let up = Arc::new(Counters::default());
     let down = Arc::new(Counters::default());
+    let fade = fade_file.map(|path| {
+        let fade = Arc::new(Fade::default());
+        let f = fade.clone();
+        tokio::spawn(async move {
+            let mut t = tokio::time::interval(Duration::from_millis(20));
+            loop {
+                t.tick().await;
+                f.read(&path);
+            }
+        });
+        fade
+    });
     if !quiet {
         let (up, down) = (up.clone(), down.clone());
         tokio::spawn(async move {
@@ -374,11 +444,12 @@ async fn main() {
             let sock = Arc::new(UdpSocket::bind(bind).await.expect("upstream socket"));
             sock.connect(to).await.expect("connect upstream");
             let s2 = sock.clone();
-            let up_tx = pipe(Shaper::new(p.clone(), seed ^ (n_flows << 1), up.clone()), move |d| {
+            let up_tx = pipe(Shaper::new(p.clone(), seed ^ (n_flows << 1), up.clone()).with_fade(fade.clone()), move |d| {
                 let _ = s2.try_send(&d);
             });
             let f2 = front.clone();
-            let down_tx = pipe(Shaper::new(p.clone(), seed ^ (n_flows << 1 | 1), down.clone()), move |d| {
+            let down_tx =
+                pipe(Shaper::new(p.clone(), seed ^ (n_flows << 1 | 1), down.clone()).with_fade(fade.clone()), move |d| {
                 let _ = f2.try_send_to(&d, client);
             });
             tokio::spawn(async move {

@@ -458,10 +458,11 @@ struct ScreenPlayoutTests {
         stats.streamStarted(mode: .smooth, at: 100)
         stats.shown(decodeMs: 1, at: 100.08)
         // not due by the clock (2 s since the stream started), still asked for now: a still screen sends no next picture
-        stats.firstPicture(askedMs: 80, visitMs: 140, at: 100.08)
+        stats.firstPicture(askedMs: 80, visitMs: 140, linkMs: 31, at: 100.08)
         #expect(sent.withLock { $0 } == [100.08])
         let r = try #require(stats.takeReport(at: 100.08))
-        #expect(r.firstPictureMs == 80 && r.visitToPictureMs == 140)
+        #expect(r.firstPictureMs == 80 && r.visitToPictureMs == 140 && r.visitToLinkMs == 31)
+        #expect(r.json["visitToLinkMs"] as? Double == 31)
         #expect(stats.takeReport(at: 100.5) == nil, "then every reportEvery again")
     }
 

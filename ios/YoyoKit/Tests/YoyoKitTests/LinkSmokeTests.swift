@@ -72,7 +72,8 @@ struct LinkSmokeTests {
         let took = Self.ms(ContinuousClock.now - t0)
         print("link smoke: took the session dialed ahead in \(took) ms")
         #expect(took < 20)
-        #expect(!client.hasAhead)
+        // (with two roads the one not taken waits on: `twoRoads`)
+        if LinkCellularRoad.testAddresses.isEmpty { #expect(!client.hasAhead) }
         let (data, response) = try await link.data(for: URLRequest(url: URL(string: "http://link/status")!))
         #expect(response.statusCode == 200 && !data.isEmpty)
         link.close()
@@ -86,6 +87,96 @@ struct LinkSmokeTests {
         #expect(client.hasAhead)
         client.cancelAhead()
         #expect(!client.hasAhead)
+    }
+
+    /// Two roads (docs/LINK.md「另一条路」), run when `YOYO_LINK_FADE` names the fade file of the impairment proxy in front
+    /// of the main road (`uu-link-netem --fade-file`) and `YOYO_LINK_OTHER_BIND` the address that stands for the
+    /// cellular interface: the main road is taken while it answers; when it stalls in use the session is left and the
+    /// next dial has the cellular road at once; back to the main road once it answers steadily; a main road that died
+    /// while it waited, or doesn't come up at all, is passed over when the page opens. Prints `link roads:` lines.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["YOYO_LINK_FADE"] != nil && !LinkCellularRoad.testAddresses.isEmpty))
+    func twoRoads() async throws {
+        let info = try Self.info()
+        let fadePath = try #require(ProcessInfo.processInfo.environment["YOYO_LINK_FADE"])
+        func fade(_ text: String?) {
+            if let text { try? text.write(toFile: fadePath, atomically: true, encoding: .utf8) } else { try? FileManager.default.removeItem(atPath: fadePath) }
+        }
+        func dial() async throws -> (YoyoLinkConnection, Double) {
+            let t0 = ContinuousClock.now
+            let c = try await YoyoLinkClient.shared.dial(info.binding, fingerprint: info.fingerprint, credential: "Bearer \(info.token)")
+            return (c, Self.ms(ContinuousClock.now - t0))
+        }
+        func ended(_ c: YoyoLinkConnection, within seconds: Double) async -> Double? {
+            let t0 = ContinuousClock.now
+            await settle(seconds: seconds) { c.isClosed }
+            return c.isClosed ? Self.ms(ContinuousClock.now - t0) : nil
+        }
+        let client = YoyoLinkClient.shared
+        let credential = "Bearer \(info.token)"
+        fade(nil)
+        defer { fade(nil); client.cancelAhead() }
+        client.cancelAhead()
+        let (first, _) = try await dial()
+        #expect(first.serverHas("ping"))
+        first.close()
+        client.cancelAhead()
+
+        // both roads wait and answer: the main one is taken at once, the cellular one waits on beside it
+        client.dialAhead(info.binding, fingerprint: info.fingerprint, credential: credential)
+        try await Task.sleep(for: .milliseconds(1500))
+        let (onMain, tookMain) = try await dial()
+        #expect(onMain.road == .main && tookMain < 20, "took \(tookMain) ms on \(onMain.road)")
+        #expect(client.hasAhead && client.roadInUse == .main)
+
+        // in use, the main road stalls: the session is left, and the next dial is the cellular road, there already
+        try await Task.sleep(for: .milliseconds(1200))
+        fade("")
+        let left = try #require(await ended(onMain, within: 4), "a stalled main road is left")
+        let (onCellular, tookCellular) = try await dial()
+        #expect(onCellular.road == .cellular && tookCellular < 30, "took \(tookCellular) ms on \(onCellular.road)")
+        let (data, response) = try await onCellular.data(for: URLRequest(url: URL(string: "http://link/status")!))
+        #expect(response.statusCode == 200 && !data.isEmpty)
+        print("link roads: a stalled main road left after \(left) ms, the cellular road taken in \(tookCellular) ms")
+
+        // the main road answers again: back to it after a steady run of answers
+        fade(nil)
+        let back = try #require(await ended(onCellular, within: 20), "back to a main road that answers again")
+        let (again, tookAgain) = try await dial()
+        #expect(again.road == .main && tookAgain < 30, "took \(tookAgain) ms on \(again.road)")
+        print("link roads: back on the main road \(back) ms after it answered again, taken in \(tookAgain) ms")
+        again.close()
+        client.cancelAhead()
+
+        // the main road died while it waited: the page opens on the cellular one
+        client.dialAhead(info.binding, fingerprint: info.fingerprint, credential: credential)
+        try await Task.sleep(for: .milliseconds(1500))
+        fade("")
+        try await Task.sleep(for: .milliseconds(1400))
+        let (opened, tookOpened) = try await dial()
+        #expect(opened.road == .cellular && tookOpened < 30, "took \(tookOpened) ms on \(opened.road)")
+        print("link roads: opened on the cellular road in \(tookOpened) ms beside a main road that stopped answering")
+        opened.close()
+        client.cancelAhead()
+
+        // a slow one (0.9 s each way) is passed over too
+        fade(nil)
+        try await Task.sleep(for: .milliseconds(300))
+        client.dialAhead(info.binding, fingerprint: info.fingerprint, credential: credential)
+        try await Task.sleep(for: .milliseconds(1500))
+        fade("900")
+        try await Task.sleep(for: .milliseconds(1400))
+        let (slow, tookSlow) = try await dial()
+        #expect(slow.road == .cellular && tookSlow < 30, "took \(tookSlow) ms on \(slow.road)")
+        slow.close()
+        client.cancelAhead()
+
+        // nothing dialed ahead and the main road dead: both are dialed, the cellular one is taken after a short grace
+        fade("")
+        try await Task.sleep(for: .milliseconds(300))
+        let (cold, tookCold) = try await dial()
+        #expect(cold.road == .cellular && tookCold < 1500, "took \(tookCold) ms on \(cold.road)")
+        print("link roads: dialed cold with a dead main road: on the cellular road in \(tookCold) ms")
+        cold.close()
     }
 
     /// The speed test against the real server (docs/LINK.md「测速」): its session sends the filler, the report comes.

@@ -37,6 +37,8 @@ struct StreamPlayoutReport: Sendable, Equatable {
     var visitToPictureMs: Double?
     /// The page started → its first status answer (ms; the phone leaves it out when the picture came first).
     var visitToStatusMs: Double?
+    /// The page started → the phone had the link's session (ms).
+    var visitToLinkMs: Double?
 
     static let modes: Set<String> = ["smooth", "latency"]
 
@@ -70,16 +72,19 @@ struct StreamPlayoutReport: Sendable, Equatable {
         firstPictureMs = num("firstPictureMs").map { min($0, 600_000) }
         visitToPictureMs = num("visitToPictureMs").map { min($0, 600_000) }
         visitToStatusMs = num("visitToStatusMs").map { min($0, 600_000) }
+        visitToLinkMs = num("visitToLinkMs").map { min($0, 600_000) }
     }
 
-    /// `first picture 412 ms after asking, 2310 ms after the page started (asked at 1898, status at 160)` (nil
-    /// without `firstPictureMs`; `status before the picture` missing: the picture came first).
+    /// `first picture 412 ms after asking, 2310 ms after the page started (link at 40, asked at 1898, status at 160)`
+    /// (nil without `firstPictureMs`; `link at` only when the phone said when it had the link's session; `status after
+    /// the picture`: the picture came first).
     var firstPictureLine: String? {
         guard let firstPictureMs else { return nil }
         var line = String(format: "first picture %.0f ms after asking", firstPictureMs)
         if let visitToPictureMs {
-            line += String(format: ", %.0f ms after the page started (asked at %.0f", visitToPictureMs,
-                           max(visitToPictureMs - firstPictureMs, 0))
+            line += String(format: ", %.0f ms after the page started (", visitToPictureMs)
+            if let visitToLinkMs { line += String(format: "link at %.0f, ", visitToLinkMs) }
+            line += String(format: "asked at %.0f", max(visitToPictureMs - firstPictureMs, 0))
             line += visitToStatusMs.map { String(format: ", status at %.0f)", $0) } ?? ", status after the picture)"
         }
         return line
@@ -112,6 +117,7 @@ struct StreamPlayoutReport: Sendable, Equatable {
         if let firstPictureMs { d["firstPictureMs"] = firstPictureMs.rounded() }
         if let visitToPictureMs { d["visitToPictureMs"] = visitToPictureMs.rounded() }
         if let visitToStatusMs { d["visitToStatusMs"] = visitToStatusMs.rounded() }
+        if let visitToLinkMs { d["visitToLinkMs"] = visitToLinkMs.rounded() }
         return d
     }
 }

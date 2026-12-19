@@ -156,6 +156,14 @@ final class LinkPeer: @unchecked Sendable {
                 if let r = StreamPlayoutReport(json: raw) { reports.received(r, rtt: rttSummary()) }
                 if let trace { Self.tracePhone(trace, message: o) }
             case "control.take", "control.release": controlRequest(take: m.type == "control.take", rid: o["rid"])
+            case "ping":
+                // the phone asks whether this road still answers, a standby session too (docs/LINK.md「另一条路」)
+                send(["t": "pong", "n": o["n"] ?? NSNull()])
+            case "road":
+                // which of its networks the phone put this session on, and why (the phone's own words)
+                let why = (o["why"] as? String).map { " (\($0.prefix(120)))" } ?? ""
+                log("\(label): road \((o["road"] as? String ?? "?").prefix(16))\(why)")
+                trace?.write("road", ["road": o["road"] ?? NSNull(), "why": o["why"] ?? NSNull()])
             default: break  // unknown messages are ignored (newer phones)
             }
         }

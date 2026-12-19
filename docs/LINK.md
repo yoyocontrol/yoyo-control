@@ -110,6 +110,8 @@ packages/link-web         @yoyocontrol/link-web（浏览器：WebRTC 上的会�
 | `report` | c→s | 现在 ack 里的 `report` 对象，每 2 s | |
 | `control.take` / `control.release` | c→s | `rid` | 要 / 放控制权 |
 | `visit` | c→s | | 提前拨的会话（`hello.features` 有 `standby`）现在用上了（「提前拨号」） |
+| `ping` / `pong` | c→s / s→c | `n` | 这条路还通不通（「另一条路」）；`pong` 原样带回 `n`。待命的会话也答，不算 `visit`。答的服务端在 `welcome.features` 里列 `ping` |
+| `road` | c→s | `road`, `why` | 手机把这个会话放在哪条路上（`main` / `cellular`）、为什么（它自己的话）；服务端只记一行日志和跟踪 |
 | `control` | s→c | `rid?`, `granted`, `holder` | 回答 + 每次变化 |
 | `input.rejected` | s→c | `seq`, `status`, `code`, `message` | 某个输入被拒 |
 | `link.stats` | 双向 | 见「统计」 | 每 2 s |
@@ -996,10 +998,57 @@ App 回到前台时，用户多半马上要看屏幕：拨号的握手（QUIC �
   跨启动记着），新开的页面马上要流，和它的第一个 `GET /screen` 同时走（经服务器的隧道，5G 上一个来回 + 服务器转发，打开里的
   170–210 ms）；状态回来说不能看（没开屏幕录制、显示器不在了），流就停、页面照常说原因。第一次看、或上次说不能看的电脑照旧等状态。
   手机报告里多一个 `visitToStatusMs`，服务端那行写成 `… after the page started (asked at A, status at S)`，打开的几段一眼看清。
+  走 Link 时再多一个 `visitToLinkMs`（页面开始 → 这次拿到 Link 的会话），那行是 `(link at L, asked at A, status at S)`：
+  L 到 A 之间是手机自己花的（页面、解码器、要流之前的准备），L 本身是拿会话花的（提前拨好的应当接近 0）。
 - 页面一开，连接器（`YoyoConnector`）就去拿这个会话；系统对网络的第一个回答（`NWPathMonitor`）往往在它拿到之前来。在蜂窝网络上
   它说「没有局域网」，和开头假设的不一样——以前这会取消正在拿会话的那一轮、等网络稳定（0.3 s）再来，实际是等状态回来时要流才把它
   重新叫起来：5G / LTE 上要流总在状态之后，进页面 130–200 ms（2026-12-18）。现在第一个回答只要还在线，正在为 Link 跑的那一轮照旧
   跑完（Link 哪种网络都走；局域网的路这时到了也不会被用上）。
+
+### 另一条路
+
+手机离开一个 Wi-Fi 时，系统还会把它当默认路由留好几秒，尽管上面已经什么都过不去了；而一个会话的路径只在路径新开或关掉时
+重新选（iroh 的选路不看 RTT 变没变坏），所以拨在这种 Wi-Fi 上的会话只能等系统自己放弃它。2026-12-18 一部手机出门时连开四次：
+第一次 5.9 s（拿到了提前拨的会话，它还在 RTT 1.7–2 s、丢 5 % 的 Wi-Fi 上，约 3 s 后系统才换到蜂窝），第二次一帧没出，第三次
+3.6 s，第四次 1.6 s。所以 Wi-Fi 是默认路由、蜂窝网络也在时，客户端到同一台电脑备**两条路**上的会话，谁还答应用谁：
+
+- **主路**（`main`）：系统的默认路由，以前所有会话都在这上面。**蜂窝那条**（`cellular`）：另一个客户端端点，只绑蜂窝网卡的地址
+  （`EndpointConfig.bindIps`；绑在某块网卡地址上的套接字，包从那块网卡出去，不管默认路由是谁），同一把钥匙，不用中继（中继的
+  连接会是同一把钥匙的第二个客户端）——所以它只到得了电脑的公网地址（`direct` 里不是私有 / 共享段 100.64/10 / 链路本地 / ULA
+  的那些；没有就没有这条路）。手机自己在蜂窝上的地址是私有的也照绑（运营商多半给的就是这种，出去时替它转换）。蜂窝在省流量模式（Low Data Mode）、或用户关了这个 App 的蜂窝数据时也没有。
+- 蜂窝那条上的会话一律是**待命**的（`standby`）：电脑不为它起采集、不当成有人在看，用上时才 `visit`。提前拨号（`dialAhead`）时
+  两条一起拨；没提前拨的 `dial` 也两条一起拨（主路按正常会话拨）。
+- **探活**：有两条路时，等着的会话每 1 s、在用的每 0.2 s 发一个 `ping`，电脑回 `pong`（走控制流；不答 `ping` 的老服务端：什么都
+  不知道，照旧只用主路）。一条路**坏了** = 一个 `ping` 250 ms 没回，或上一个来回超过 400 ms。
+- **打开时选路**（`LinkRoadPolicy.choose`）：主路没坏就用主路，一步不等（系统和流量套餐都偏向它）；主路坏了而蜂窝那条答应着，用
+  蜂窝那条；主路还在拨而蜂窝那条已经好了，再等主路到「蜂窝那条好了 150 ms」为止；两条都坏用主路。没用上的那条接着在旁边待命
+  （至少 10 s：走出门的头几秒正是 Wi-Fi 断的时候）。
+- **用着的时候**：主路上一个 `ping` 250 ms 没回就先把蜂窝那条拨上（要是已经不在了），500 ms 没回而蜂窝那条答应着，就**离开主路**：
+  关掉这个会话，拿着它的人重拨（`YoyoConnector` 立刻重拨），拿到的就是旁边等着的那条。（`YoyoLinkConnection.close()` 之后它马上算
+  结束：`isClosed`、`ended()`、它的流都立刻知道——不通的路上 `bye` 自己要几百毫秒才放弃，以前要等它。）在蜂窝那条上、Wi-Fi 还是默认路由时，
+  主路每 5 s 重拨一个待命的，连着 5 个 `pong` 都在 250 ms 内就**回主路**（同样是关掉、重拨）；系统自己换到蜂窝之后没有可回的，
+  就留在这条上。
+- 手机的网络变了（`NWPathMonitor`，默认路由的和只看蜂窝的两个）：等着的会话里死掉的那条重拨，蜂窝刚出现就补拨蜂窝那条。
+- 日志：手机 `link[phone]: dialed ahead on the cellular road in … ms`、`on the cellular road: <为什么>`、
+  `leaving the main road: the main road stalled (a ping waits … ms; cellular rtt … ms)`、`leaving the cellular road: the main road
+  answers again (…)`；电脑（`road` 消息）`link <设备>: road cellular (<为什么>)`，跟踪里一条 `road`。
+
+iOS：都在 `YoyoLinkClient` 里（`LinkRoads.swift`：`LinkRoad`、`LinkHealth`、`LinkRoadPolicy`、蜂窝端点 `LinkCellularRoad`），宿主不用
+做什么；`YoyoLinkConnection.road` / `health`、`YoyoLinkClient.roadInUse` 可以看。
+
+同一台 Mac 上的实测（2026-12-18，模拟器里的 kit ↔ `LinkServeTests`；主路经 `uu-link-netem --profile lan --fade-file`，蜂窝那条经
+`--profile 5g`，`LinkSmokeTests.twoRoads`）：
+
+| | 结果 |
+| --- | --- |
+| 两条都好时打开 | 主路，0.6 ms 拿到 |
+| 用着时主路全断 | 650–730 ms 后离开（探到 520–550 ms 没回），重拨 1–2 ms 拿到蜂窝那条 |
+| 主路恢复 | 4.2–4.3 s 后回主路 |
+| 主路在待命时断了，这时打开 | 蜂窝那条，1–3 ms 拿到（以前：等系统换网，3–6 s） |
+| 没提前拨、主路不通时打开 | 170–190 ms 后在蜂窝那条上（150 ms 是给主路的宽限） |
+
+真机上还要量的：绑蜂窝地址的套接字在 Wi-Fi 连着时确实从蜂窝出去（电脑日志里待命会话的来源地址）、运营商只给 IPv6 时
+（电脑只有 IPv4 公网地址）这条路拨不通。
 
 ## 客户端：iOS（YoyoKit）
 
@@ -1035,6 +1084,7 @@ configuration:)` 存配置并打开（第一次系统会问用户允不允许加
   `isEnabled`（`<namespace>Link`，默认开）是 kit 的开关。核心的日志行进系统日志（`ca.sarria.yoyocontrol` / `link`）和
   `logHandler`：本机的 `link:` 统计行写成 `link[phone]:`（同服务端记手机那行），另有 `connected in … ms`、`denied`、
   `dial failed`、`binding refused`。
+  Wi-Fi 是默认路由、蜂窝也在时，到同一台电脑备两条路上的会话（「另一条路」）：`dial` / `dialAhead` 自己管，宿主不用知道。
 - `YoyoLinkConnection`：一个会话。自己读控制消息和媒体事件，按流 id 分给各路；实现 YoyoCore 的 `YoyoScreenLink`
   （画面、声音、指针、输入、`report`）；`control(take:)`；`data(for: URLRequest)` / `lines(for:)` 把一个 HTTP 请求
   原样走 RPC（方法、路径 + 查询、小写的头、正文），`/events` 是流式的。
@@ -1065,6 +1115,18 @@ cd mac && YOYO_LINK_SERVE=$TMPDIR/serve.json YOYO_LINK_TEST_SERVER=127.0.0.1:479
 TEST_RUNNER_YOYO_LINK_SMOKE=$TMPDIR/serve.json TEST_RUNNER_YOYO_LINK_SMOKE_SECONDS=20 [TEST_RUNNER_YOYO_LINK_BIND=::1] \
   YOYO_KIT_TESTS=1 xcodebuild test -scheme YoyoKit-Package -destination "id=<模拟器>" -collect-test-diagnostics never \
   -only-testing:YoyoKitTests/LinkSmokeTests
+```
+
+两条路（「另一条路」，`LinkSmokeTests.twoRoads`）：主路经一个掐得断的 netem，`127.0.0.1` 充当蜂窝网卡的地址，经另一个 netem——
+
+```sh
+cd mac && YOYO_LINK_SERVE=$TMPDIR/serve.json YOYO_LINK_TEST_SERVER=127.0.0.1:47942 YOYO_LINK_SERVE_SECONDS=400 \
+  YOYO_LINK_SERVE_DIRECT='[::1]:47952,127.0.0.1:47953' swift test --filter LinkServeTests &
+link/target/release/uu-link-netem --listen '[::1]:47952' --to 127.0.0.1:47942 --profile lan --fade-file $TMPDIR/fade &
+link/target/release/uu-link-netem --listen 127.0.0.1:47953 --to 127.0.0.1:47942 --profile 5g &
+TEST_RUNNER_YOYO_LINK_SMOKE=$TMPDIR/serve.json TEST_RUNNER_YOYO_LINK_BIND=::1 TEST_RUNNER_YOYO_LINK_OTHER_BIND=127.0.0.1 \
+  TEST_RUNNER_YOYO_LINK_FADE=$TMPDIR/fade YOYO_KIT_TESTS=1 xcodebuild test -scheme YoyoKit-Package -destination "id=<模拟器>" \
+  -collect-test-diagnostics never -only-testing:YoyoKitTests/LinkSmokeTests
 ```
 
 2026-11-01，20 s，960 px 的假桌面 30 fps（编码约 24 fps），每 100 ms 一个移动、每 300 ms 一个按键：
@@ -1331,6 +1393,8 @@ Rust 的运行时上跑，里面的 panic 变成 `LinkError.Internal`（发布�
   | `handover` | 35 ms + 0–5 ms，从第 10 s 起每 10 s 断 300 ms，之后 3 s 多 20 ms |
 
   单项可以在 `--profile` 后覆盖（`--delay`、`--jitter`、`--loss`、`--burst`、`--reorder`、`--rate`、`--queue`、`--handover-every`…）。
+  `--fade-file <路径>`：测试说什么时候变坏的网络。文件在时每个包多扣它写的毫秒数（第二个数：再丢这么多 %），空文件 = 全丢；
+  每 20 ms 看一次（「另一条路」的端到端测试掐主路用）。
   一串连续丢包最多持续 300 ms（按个数算的一串，在很慢的流上会变成几秒的全黑，那就不是「成串丢包」了）。
 - `uu-link-probe serve [--port] [--key] [--token] [--bind <ip>] [--rtc …] [--floor-mbps 40]` / `uu-link-probe dial <id> <ip:port> [--seconds 10]
   [--load-mbps 8] [--video] [--download <MiB>] [--bind <ip>]`（WebRTC：`serve-rtc` / `dial-rtc <signal url> <fingerprint>`，「WebRTC」「拿浏览器试真的服务端」）：握手时间、RPC 往返和 8 MiB 下载、控制消息往返，然后同时跑 50 Hz 的数据报 ping

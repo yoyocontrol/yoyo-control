@@ -661,6 +661,9 @@ public struct ScreenPlayoutReport: Sendable, Equatable {
     public var visitToPictureMs: Double? = nil
     /// With `visitToPictureMs`: the page started → its first status answer (ms); left out when the picture came first.
     public var visitToStatusMs: Double? = nil
+    /// With `visitToPictureMs`: the page started → its way was a link's session (ms): how long getting the session took.
+    /// Left out on another way.
+    public var visitToLinkMs: Double? = nil
 
     public init(mode: ScreenPlayoutMode, fps: Double? = nil, gapP50Ms: Double? = nil, gapP90Ms: Double? = nil,
          arrivalGapP50Ms: Double? = nil, arrivalGapP90Ms: Double? = nil, hitchesPerSec: Double? = nil,
@@ -691,7 +694,7 @@ public struct ScreenPlayoutReport: Sendable, Equatable {
         if let net = net?.json, !net.isEmpty { d["net"] = net }
         if let audio { d["audio"] = audio.json }
         for (key, value) in [("firstPictureMs", firstPictureMs), ("visitToPictureMs", visitToPictureMs),
-                             ("visitToStatusMs", visitToStatusMs)] {
+                             ("visitToStatusMs", visitToStatusMs), ("visitToLinkMs", visitToLinkMs)] {
             if let value, value.isFinite, value >= 0 { d[key] = value.rounded() }
         }
         return d

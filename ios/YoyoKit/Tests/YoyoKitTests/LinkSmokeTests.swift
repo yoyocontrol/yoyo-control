@@ -78,6 +78,22 @@ struct LinkSmokeTests {
         #expect(response.statusCode == 200 && !data.isEmpty)
         link.close()
 
+        // taken without waiting (`takeReady`): nothing before one is dialed, nothing while it dials (and it isn't lost),
+        // the session once it is up; never another credential's
+        client.cancelAhead()  // (with two roads, the one not taken above waited on)
+        #expect(client.takeReady(info.binding, fingerprint: info.fingerprint, credential: credential) == nil)
+        client.dialAhead(info.binding, fingerprint: info.fingerprint, credential: credential)
+        #expect(client.takeReady(info.binding, fingerprint: info.fingerprint, credential: credential) == nil, "still dialing")
+        #expect(client.hasAhead)
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(client.takeReady(info.binding, fingerprint: info.fingerprint, credential: "Bearer nope") == nil)
+        let ready = try #require(client.takeReady(info.binding, fingerprint: info.fingerprint, credential: credential))
+        if LinkCellularRoad.testAddresses.isEmpty { #expect(!client.hasAhead) }
+        let (readyData, readyResponse) = try await ready.data(for: URLRequest(url: URL(string: "http://link/status")!))
+        #expect(readyResponse.statusCode == 200 && !readyData.isEmpty)
+        ready.close()
+        client.cancelAhead()
+
         // another credential isn't taken; cancelled, it closes
         client.dialAhead(info.binding, fingerprint: info.fingerprint, credential: credential)
         do {

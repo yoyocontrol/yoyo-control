@@ -14,6 +14,7 @@ pub mod error;
 pub mod exit;
 mod framing;
 pub mod guard;
+mod hints;
 pub mod log;
 pub mod media;
 pub mod path;

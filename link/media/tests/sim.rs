@@ -408,6 +408,112 @@ fn a_new_path_does_not_sink_the_first_key() {
     }
 }
 
+/// Sessions one after another on the same network, each starting from what the one before saw of its first key frame
+/// (the first from nothing): first picture and what the session remembers, per session.
+fn sessions(profile: &LinkProfile, seed: u64, n: usize, first_hint: Option<u64>) -> Vec<(f64, Option<u64>, Report)> {
+    let mut hint = first_hint;
+    let mut out = Vec::new();
+    for i in 0..n {
+        let r = run(&Scenario {
+            duration: Micros::from_secs(4),
+            key_hint: hint,
+            ..Scenario::new(profile.clone(), seed * 100 + i as u64)
+        });
+        hint = r.start_hint_bps.or(hint);
+        out.push((r.first_frame_ms, r.start_hint_bps, r));
+    }
+    out
+}
+
+fn show_sessions(name: &str, seed: u64, runs: &[(f64, Option<u64>, Report)]) {
+    let line: Vec<String> =
+        runs.iter().map(|r| format!("{:.0} ms ({:.1})", r.0, r.1.unwrap_or(0) as f64 / 1e6)).collect();
+    println!("{name} seed {seed}: first picture (remembered Mbps) {}", line.join(" → "));
+}
+
+/// The first key frame starts from what the last session on the network saw: on a wide path (5g, 30 Mbps) the first
+/// picture comes sooner session after session — the frame leaves 1.5 × faster each time until it is out in ~10 ms.
+#[test]
+fn the_first_key_starts_from_the_last_session_on_a_wide_path() {
+    let mut gains = Vec::new();
+    for seed in 1..=6 {
+        let cold = sessions(&LinkProfile::five_g(), seed, 6, None);
+        show_sessions("5g", seed, &cold);
+        for r in &cold {
+            assert_eq!(r.2.chain_violations, 0, "seed {seed}");
+        }
+        // the same sessions with nothing remembered
+        let plain: Vec<f64> = (0..6)
+            .map(|i| {
+                run(&Scenario {
+                    duration: Micros::from_secs(4),
+                    ..Scenario::new(LinkProfile::five_g(), seed * 100 + i as u64)
+                })
+                .first_frame_ms
+            })
+            .collect();
+        for (i, r) in cold.iter().enumerate().skip(1) {
+            assert!(r.0 <= plain[i] + 5.0, "seed {seed} session {i}: {:.0} ms, {:.0} without", r.0, plain[i]);
+        }
+        gains.push(plain[3..].iter().sum::<f64>() / 3.0 - cold[3..].iter().map(|r| r.0).sum::<f64>() / 3.0);
+    }
+    let mean = gains.iter().sum::<f64>() / gains.len() as f64;
+    println!("5g: sessions 4–6 show the first picture {mean:.0} ms sooner");
+    assert!(mean >= 15.0, "{mean:.0} ms");
+}
+
+/// On a narrow path (4 Mbps, a 60 ms queue — where bursting the key frame as on a LAN cost 166 → 613 ms) the frame is
+/// released only as fast as it was seen to arrive, times 1.5: the excess waits in the bottleneck's queue, nothing is
+/// lost, and the first picture comes when it did before.
+#[test]
+fn the_first_key_on_a_narrow_path_is_no_later_for_what_is_remembered() {
+    for seed in 1..=6 {
+        let narrow = LinkProfile::five_g().with_rate("5g-4mbps", 4_000_000);
+        let runs = sessions(&narrow, seed, 6, None);
+        show_sessions("5g-4mbps", seed, &runs);
+        for (i, r) in runs.iter().enumerate() {
+            assert_eq!(r.2.chain_violations, 0, "seed {seed}");
+            let plain = run(&Scenario {
+                duration: Micros::from_secs(4),
+                ..Scenario::new(narrow.clone(), seed * 100 + i as u64)
+            });
+            assert!(
+                r.0 <= plain.first_frame_ms + 10.0,
+                "seed {seed} session {i}: {:.0} ms, {:.0} without",
+                r.0,
+                plain.first_frame_ms
+            );
+            // what is remembered is the bottleneck's rate, not the faster release
+            assert!(r.1.is_none_or(|h| h <= 6_000_000), "seed {seed} session {i}: remembered {:?}", r.1);
+        }
+    }
+}
+
+/// What was remembered on a wide path, met by a narrow one (the phone moved: 24 Mbps remembered, 4 Mbps now): that one
+/// session's key frame overruns the queue and is repaired; the session remembers the narrow path, and the next one is
+/// as before.
+#[test]
+fn a_stale_memory_costs_one_session() {
+    let mut worst: f64 = 0.0;
+    for seed in 1..=6 {
+        let narrow = LinkProfile::five_g().with_rate("5g-4mbps", 4_000_000);
+        let runs = sessions(&narrow, seed, 3, Some(24_000_000));
+        show_sessions("5g-4mbps after 24 Mbps", seed, &runs);
+        let plain = run(&Scenario { duration: Micros::from_secs(4), ..Scenario::new(narrow.clone(), seed * 100) });
+        println!("  (without: {:.0} ms)", plain.first_frame_ms);
+        worst = worst.max(runs[0].0 - plain.first_frame_ms);
+        assert!(runs[0].1.is_some_and(|h| h <= 6_000_000), "seed {seed}: remembered {:?}", runs[0].1);
+        let again = run(&Scenario { duration: Micros::from_secs(4), ..Scenario::new(narrow.clone(), seed * 100 + 1) });
+        assert!(
+            runs[1].0 <= again.first_frame_ms + 10.0,
+            "seed {seed}: {:.0} ms, {:.0} without",
+            runs[1].0,
+            again.first_frame_ms
+        );
+    }
+    println!("stale memory: the first picture at most {worst:.0} ms later, once");
+}
+
 /// The same phone, the other sessions: the new path came up ~400 ms in, after the first key, while deltas flowed; the
 /// deltas cut for the old size were refused (3 lost, a ~65 ms gap until the recovery frame). Frames of every kind cut
 /// to fit any path for the first 3 s (`safe_all_frames`) against key and recovery frames only.

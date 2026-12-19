@@ -35,6 +35,14 @@ struct ConnectTests {
 
         func supply(_ s: @escaping @Sendable (ConnectRefresh) throws -> ConnectSupply?) { lock.withLock { _supply = s } }
 
+        /// A counter a `@Sendable` closure may bump.
+        final class Count: @unchecked Sendable {
+            private let lock = NSLock()
+            private var n = 0
+            func next() -> Int { lock.withLock { n += 1; return n } }
+            var value: Int { lock.withLock { n } }
+        }
+
         var asked: [ConnectRefresh] { lock.withLock { _asked } }
         var probed: [String] { lock.withLock { _probed } }
         var released: [String] { lock.withLock { _released } }
@@ -84,10 +92,10 @@ struct ConnectTests {
         return p
     }
 
-    private func connector(_ net: Net, initial: ConnectCandidate = tunnel, fallbacks: [ConnectCandidate] = [],
-                           path: ConnectPath = wifi) -> YoyoConnector<String> {
+    private func connector(_ net: Net, source: ConnectSource<String>? = nil, initial: ConnectCandidate = tunnel,
+                           fallbacks: [ConnectCandidate] = [], path: ConnectPath = wifi) -> YoyoConnector<String> {
         let ways = ConnectWays(initial: initial, link: "L-\(initial.id)", fallbacks: fallbacks)
-        let c = YoyoConnector(ways: ways, source: net.source, policy: Self.policy)
+        let c = YoyoConnector(ways: ways, source: source ?? net.source, policy: Self.policy)
         c.watchesPath = false
         c.pathUpdated(path)
         return c
@@ -211,6 +219,39 @@ struct ConnectTests {
         #expect(c.ways.link(for: c.current) == "L-\(Self.pub.id)-A")
         c.leave()
         #expect(c.current.id == "tunnel", "left: back on the fallback, chosen afresh next time")
+    }
+
+    /// A way the source has ready (`ConnectSource.ready`) is the way when `activate` returns: no race, nothing asked or
+    /// probed, a stream about to open doesn't wait. One that can't be used here is let go, and the race runs.
+    @Test func aReadyWayIsTakenInTheCallThatWouldRace() async {
+        let net = Net { _ in Self.both() }
+        net.reachable(Self.pub)
+        var source = net.source
+        let gave = Net.Count()
+        source.ready = {
+            guard gave.next() == 1 else { return nil }
+            return ConnectReady(candidate: Self.pub, link: "L-ready", supply: Self.both(fresh: false))
+        }
+        let c = connector(net, source: source, path: Self.cellular)
+        c.newVisit()
+        c.activate()
+        #expect(c.current.id == Self.pub.id && c.current.isShortcut, "the way before `activate` returned")
+        #expect(!c.isDeciding && c.ways.link(for: c.current) == "L-ready")
+        #expect(net.asked.isEmpty && net.probed.isEmpty)
+        c.streamWillOpen()
+        #expect(gave.value == 1, "on the way it gave: not asked again")
+        c.leave()
+
+        // a LAN way ready on cellular: not usable here
+        var other = net.source
+        other.ready = { ConnectReady(candidate: Self.lan, link: "L-ready-lan", supply: Self.both(fresh: false)) }
+        let d = connector(net, source: other, path: Self.cellular)
+        d.activate()
+        #expect(d.current.id == "tunnel" && d.isDeciding)
+        #expect(net.released.contains("L-ready-lan"))
+        await settle { d.current.id != "tunnel" }
+        #expect(d.current.id == Self.pub.id, "the race went on without it")
+        d.leave()
     }
 
     @Test func allFailingStaysOnTheLastResortAndTriesAgainLater() async {

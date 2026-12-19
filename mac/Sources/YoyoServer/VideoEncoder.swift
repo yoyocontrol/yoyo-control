@@ -150,15 +150,25 @@ public final class VideoEncoder {
     /// session's first picture takes ~40–50 ms more than the ones after it (M1 Pro, HEVC and H.264 alike); warmed while
     /// the capture starts, the stream's first real picture (a forced key frame) doesn't pay that. A first picture of
     /// another size makes a new session as before.
+    /// The black picture is encoded at `warmUpBitrate` when the session's rate is below it: after a warm-up at a low
+    /// rate VideoToolbox's rate control skips the next key (the stream's first picture, every time at 3.5 Mbps), and
+    /// the stream loop's immediate second try costs that picture 8–11 ms (a phone's four opens, 2026-12-18); warmed
+    /// at the higher rate the same key comes at the first try, byte for byte the same size.
     func warmUp(width: Int, height: Int) {
         guard let buffer = makeInputBuffer(width: width, height: height) else { return }
         if CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess {
             if let base = CVPixelBufferGetBaseAddress(buffer) { memset(base, 0, CVPixelBufferGetDataSize(buffer)) }
             CVPixelBufferUnlockBaseAddress(buffer, [])
         }
+        let rate = bitrate
+        if rate < Self.warmUpBitrate { setBitrate(Self.warmUpBitrate) }
         _ = encodeFrame(buffer, time: StreamClock.now(), forceKey: true)
+        setBitrate(rate)
         warmedUp = true
     }
+
+    /// The rate a warm-up's black picture is encoded at (the session's own when that is higher).
+    static let warmUpBitrate = 12_000_000
 
     /// `warmUp` ran on this encoder (its first real picture is not a new session's).
     private(set) var warmedUp = false

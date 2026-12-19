@@ -41,6 +41,19 @@ public struct ConnectSupply: Sendable {
     }
 }
 
+/// A way a source has ready (`ConnectSource.ready`): the candidate, its link, and the supply it is of.
+public struct ConnectReady<Link: Sendable>: Sendable {
+    public var candidate: ConnectCandidate
+    public var link: Link
+    public var supply: ConnectSupply
+
+    public init(candidate: ConnectCandidate, link: Link, supply: ConnectSupply) {
+        self.candidate = candidate
+        self.link = link
+        self.supply = supply
+    }
+}
+
 /// What a `YoyoConnector` does on the network, from its host.
 public struct ConnectSource<Link: Sendable>: Sendable {
     /// The candidates now. nil: the computer has no other way (no more races this visit); a throw: couldn't ask now
@@ -54,15 +67,22 @@ public struct ConnectSource<Link: Sendable>: Sendable {
     /// connector then leaves its way and races again. false at once: this link doesn't end by itself (requests on it
     /// fail instead). nil: none do.
     public var ended: (@Sendable (_ link: Link) async -> Bool)?
+    /// A way that is there to take this moment, without asking or waiting (a session already up for what the source
+    /// holds), or nil. Asked first whenever a race would start: taken, there is no race, and a stream opening in the
+    /// same call goes on it — a race's steps each wait their turn on the main thread, which a page that is just being
+    /// shown keeps busy. nil (the default): no such ways.
+    public var ready: (@Sendable () -> ConnectReady<Link>?)?
 
     public init(candidates: @escaping @Sendable (_ why: ConnectRefresh) async throws -> ConnectSupply?,
                 probe: @escaping @Sendable (_ candidate: ConnectCandidate) async -> ConnectProbe<Link>,
                 release: @escaping @Sendable (_ link: Link) -> Void = { _ in },
-                ended: (@Sendable (_ link: Link) async -> Bool)? = nil) {
+                ended: (@Sendable (_ link: Link) async -> Bool)? = nil,
+                ready: (@Sendable () -> ConnectReady<Link>?)? = nil) {
         self.candidates = candidates
         self.probe = probe
         self.release = release
         self.ended = ended
+        self.ready = ready
     }
 }
 

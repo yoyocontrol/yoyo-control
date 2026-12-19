@@ -281,10 +281,26 @@ public final class YoyoConnector<Link: Sendable>: YoyoRouting {
         settling?.cancel()
         settling = nil
         attempt += 1
+        if takeReady(anyRank: anyRank) { return }
         let a = attempt
         raceWaits = wait
         racing = Task { [weak self] in await self?.race(a, reason: reason, anyRank: anyRank) }
         changed()
+    }
+
+    /// What the source has ready (`ConnectSource.ready`) becomes the way in this very call, when it is worth a race
+    /// now; this try is then over, like a race that reached it.
+    private func takeReady(anyRank: Bool) -> Bool {
+        guard let ready = source.ready?() else { return false }
+        let expiring = ready.supply.expires.map { $0.timeIntervalSinceNow < policy.renewBeforeSeconds } ?? false
+        guard !expiring, !raceable([ready.candidate], anyRank: anyRank).isEmpty else {
+            source.release(ready.link)
+            return false
+        }
+        take(ready.candidate, link: ready.link, supply: ready.supply)
+        nextTry = KitClock.now + policy.retryIntervalSeconds
+        schedule()
+        return true
     }
 
     private func race(_ a: Int, reason first: ConnectRefresh, anyRank: Bool) async {

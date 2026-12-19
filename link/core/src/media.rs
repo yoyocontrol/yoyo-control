@@ -187,6 +187,23 @@ impl Driver {
         }
     }
 
+    /// What an earlier session's first key frame showed on this network (server side; `ServerMedia::set_key_hint`).
+    pub(crate) fn set_key_hint(&self, bps: u64) {
+        self.with(|e, _| {
+            if let Engine::Server(s) = e {
+                s.set_key_hint(bps);
+            }
+        });
+    }
+
+    /// What this session's first key frame showed of the path (server side; `ServerMedia::start_hint_bps`).
+    pub(crate) fn start_hint_bps(&self) -> Option<u64> {
+        match &*self.engine.lock().unwrap() {
+            Engine::Server(s) => s.start_hint_bps(),
+            Engine::Client(_) => None,
+        }
+    }
+
     /// The client's network as the rate rules see it (server side, from the client's `link.stats`).
     pub(crate) fn set_network(&self, path: PathKind, iface: Iface) {
         let profile = match (path, iface) {

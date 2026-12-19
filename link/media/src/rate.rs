@@ -18,20 +18,31 @@ use crate::time::Micros;
 /// The current target bit rate, shared with the transport's congestion controller
 /// (`cwnd = max(2 × target × srtt, 16 × MTU)`). Clone it freely; reads are one relaxed atomic load.
 #[derive(Clone, Debug)]
-pub struct TargetRate(Arc<AtomicU64>);
+pub struct TargetRate(Arc<(AtomicU64, AtomicU64)>);
 
 impl TargetRate {
     pub fn new(bps: u64) -> TargetRate {
-        TargetRate(Arc::new(AtomicU64::new(bps)))
+        TargetRate(Arc::new((AtomicU64::new(bps), AtomicU64::new(0))))
     }
 
     /// Target in bits per second.
     pub fn bps(&self) -> u64 {
-        self.0.load(Ordering::Relaxed)
+        self.0.0.load(Ordering::Relaxed)
+    }
+
+    /// What the transport's window is sized for (bits/s): the target, or more while the session's first key frame
+    /// is released faster than the target's pacing ([`RateConfig::key_hint_growth`]) — a transport that paces at
+    /// `1.25 × cwnd / srtt` (2.5 × this) would hold that frame back otherwise.
+    pub fn window_bps(&self) -> u64 {
+        self.bps().max(self.0.1.load(Ordering::Relaxed))
     }
 
     pub(crate) fn set(&self, bps: u64) {
-        self.0.store(bps, Ordering::Relaxed);
+        self.0.0.store(bps, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_burst(&self, bps: u64) {
+        self.0.1.store(bps, Ordering::Relaxed);
     }
 }
 
@@ -145,6 +156,20 @@ pub struct RateConfig {
     /// frame takes ~100 ms to leave. A LAN's queue (an access point's) holds the burst; its delay is the key-frame
     /// grace's. Not above the capacity measured at the last congestion decrease (the bottleneck pacing).
     pub lan_key_pacing_bps: u64,
+    /// Off a LAN, a session's first key frame goes out at `key_hint_growth ×` the rate an earlier session's first key
+    /// frame was seen to arrive at on the same network ([`RateController::set_key_hint`], like a TCP metrics cache),
+    /// at most `key_hint_max_bps`: a little more each time, so the next session learns whether the path takes it.
+    /// The frame is released no slower than the pacing above; over a bottleneck slower than the release, the excess
+    /// (`1 − 1 / key_hint_growth` of the frame) waits in its queue and the frame arrives when it would have anyway.
+    pub key_hint_growth: f64,
+    pub key_hint_max_bps: u64,
+    /// The first key frame is measured as a packet train when it is at least this many bytes in this many datagrams.
+    pub train_min_bytes: u32,
+    pub train_min_packets: u32,
+    /// A train that lost at least two datagrams and more than this share of them overran something (a queue, a
+    /// policer): what is remembered is `train_loss_cut ×` the rate it was sent or arrived at, whichever is lower.
+    pub train_loss_max: f64,
+    pub train_loss_cut: f64,
     pub bottleneck_pacing: f64,
     pub bottleneck_hold: Micros,
     /// A delay-based decrease also needs a standing queue: the lowest one-way delay of the last `queue_window`
@@ -219,6 +244,12 @@ impl Default for RateConfig {
             capacity_window: Micros::from_secs(3),
             pacing_factor: 1.8,
             lan_key_pacing_bps: 60_000_000,
+            key_hint_growth: 1.5,
+            key_hint_max_bps: 24_000_000,
+            train_min_bytes: 12_000,
+            train_min_packets: 8,
+            train_loss_max: 0.05,
+            train_loss_cut: 0.7,
             bottleneck_pacing: 1.1,
             bottleneck_hold: Micros::from_secs(30),
             queue_window: Micros::from_millis(200),
@@ -231,6 +262,63 @@ impl Default for RateConfig {
             rtt_queue_margin: Micros::from_millis(10),
             rtt_queue_window: Micros::from_millis(100),
         }
+    }
+}
+
+/// A session's first key frame as a packet train: the datagrams sent in `[from, to]`, as the receiver reports them.
+#[derive(Clone, Debug)]
+struct Train {
+    from: Micros,
+    to: Micros,
+    /// The frame's last datagram went out: `to` is final.
+    closed: bool,
+    packets: u32,
+    lost: u32,
+    sent_bytes: u64,
+    /// The size of the datagram reported first (it opens the interval the others were sent in).
+    first_size: u32,
+    received_bytes: u64,
+    /// (first arrival, the size of what arrived then, last arrival), receiver clock.
+    arrivals: Option<(Micros, u32, Micros)>,
+}
+
+impl Train {
+    fn new(now: Micros) -> Train {
+        Train {
+            from: now,
+            to: now,
+            closed: false,
+            packets: 0,
+            lost: 0,
+            sent_bytes: 0,
+            first_size: 0,
+            received_bytes: 0,
+            arrivals: None,
+        }
+    }
+
+    /// The rate the train showed (bits/s): see [`RateController::start_hint_bps`].
+    fn rate(&self, cfg: &RateConfig) -> Option<u64> {
+        if self.packets < cfg.train_min_packets || self.sent_bytes < cfg.train_min_bytes as u64 {
+            return None;
+        }
+        let (first, first_size, last) = self.arrivals?;
+        let arrival_span = (last - first).as_secs_f64();
+        if arrival_span <= 0.0 {
+            return None;
+        }
+        let arrived = self.received_bytes.saturating_sub(first_size as u64) as f64 * 8.0 / arrival_span;
+        let send_span = (self.to - self.from).as_secs_f64();
+        let sent = if send_span > 0.0 {
+            self.sent_bytes.saturating_sub(self.first_size as u64) as f64 * 8.0 / send_span
+        } else {
+            f64::INFINITY
+        };
+        let mut rate = arrived.min(sent);
+        if self.lost >= 2 && self.lost as f64 > cfg.train_loss_max * self.packets as f64 {
+            rate *= cfg.train_loss_cut;
+        }
+        Some(rate.clamp(cfg.min_bps as f64, cfg.key_hint_max_bps as f64) as u64)
     }
 }
 
@@ -534,6 +622,11 @@ pub struct RateController {
     bottleneck: Option<(f64, Micros)>,
     /// A delay-based decrease answered the current overuse verdict.
     overuse_answered: bool,
+    /// The rate an earlier session's first key frame arrived at on this network ([`RateController::set_key_hint`]).
+    key_hint: Option<f64>,
+    /// This session's first key frame as a packet train, while it is measured, and what it showed.
+    train: Option<Train>,
+    train_bps: Option<u64>,
     last_change: Option<RateChange>,
     decreases: u64,
     loss_decreases: u64,
@@ -577,6 +670,9 @@ impl RateController {
             capacity_buckets: VecDeque::new(),
             bottleneck: None,
             overuse_answered: false,
+            key_hint: None,
+            train: None,
+            train_bps: None,
             last_change: None,
             decreases: 0,
             loss_decreases: 0,
@@ -925,6 +1021,98 @@ impl RateController {
         rate.max(1.1 * self.target) as u64
     }
 
+    /// The rate an earlier session's first key frame arrived at on the network this session is on (the caller keeps
+    /// it between sessions): this session's first key frame goes out faster for it
+    /// ([`RateController::hinted_key_pacing_bps`]).
+    pub fn set_key_hint(&mut self, bps: u64) {
+        self.key_hint = Some(bps as f64);
+    }
+
+    pub fn key_hint_bps(&self) -> Option<u64> {
+        self.key_hint.map(|h| h as u64)
+    }
+
+    /// How fast the session's first key frame is released with a hint ([`RateConfig::key_hint_growth`]); the usual
+    /// pacing without one.
+    pub fn hinted_key_pacing_bps(&self, now: Micros) -> u64 {
+        let Some(hint) = self.key_hint else { return self.pacing_bps(now) };
+        let hinted = (hint * self.cfg.key_hint_growth).min(self.cfg.key_hint_max_bps as f64);
+        let mut rate = hinted.max(self.cfg.pacing_factor * self.target);
+        if let Some((cap, until)) = self.bottleneck
+            && now < until
+        {
+            rate = rate.min(self.cfg.bottleneck_pacing * cap);
+        }
+        rate.max(1.1 * self.target) as u64
+    }
+
+    /// The session's first key frame is on its way out at the hinted rate (`on`), or left: the transport's window is
+    /// sized for that rate meanwhile ([`TargetRate::window_bps`]; its pacing is 2.5 × what the window is sized for).
+    pub fn set_key_burst(&mut self, now: Micros, on: bool) {
+        let bps = if on { (self.hinted_key_pacing_bps(now) as f64 * 1.1 / 2.5) as u64 } else { 0 };
+        self.handle.set_burst(bps);
+    }
+
+    /// A datagram of the session's first key frame was handed to the transport at `now` (not a retransmit).
+    pub fn train_sent(&mut self, now: Micros) {
+        if self.train_bps.is_some() {
+            return;
+        }
+        let t = self.train.get_or_insert_with(|| Train::new(now));
+        if !t.closed {
+            t.to = now;
+        }
+    }
+
+    /// The last datagram of the first key frame went out: what is sent after it isn't of the train.
+    pub fn train_ended(&mut self) {
+        if let Some(t) = &mut self.train {
+            t.closed = true;
+        }
+    }
+
+    /// What this session's first key frame showed of the path, for the next session on the same network
+    /// ([`RateController::set_key_hint`]): the rate its datagrams arrived at — the bottleneck's when they were sent
+    /// faster than it carries, else the rate they were sent at — cut when the train lost datagrams. None until the
+    /// receiver reported the whole train, or when the frame was too small to tell.
+    pub fn start_hint_bps(&self) -> Option<u64> {
+        self.train_bps
+    }
+
+    fn note_train(&mut self, r: &PacketResult) {
+        let Some(t) = &mut self.train else { return };
+        if r.send_time < t.from {
+            return;
+        }
+        if r.send_time > t.to {
+            // feedback is in send order: the train is reported
+            if t.closed {
+                self.train_bps = t.rate(&self.cfg);
+                self.train = None;
+            }
+            return;
+        }
+        t.packets += 1;
+        t.sent_bytes += r.size as u64;
+        if t.first_size == 0 {
+            t.first_size = r.size;
+        }
+        let Some(arrival) = r.arrival else {
+            t.lost += 1;
+            return;
+        };
+        t.received_bytes += r.size as u64;
+        match &mut t.arrivals {
+            None => t.arrivals = Some((arrival, r.size, arrival)),
+            Some((first, first_size, last)) => {
+                if arrival < *first {
+                    (*first, *first_size) = (arrival, r.size);
+                }
+                *last = (*last).max(arrival);
+            }
+        }
+    }
+
     /// The standing queue: lowest one-way delay over the last `queue_window` − lowest over `base_window`; what the
     /// round trip has room for instead, when the one-way delays claim clearly more ([`RateConfig::rtt_queue_slack`]).
     pub fn queue_delay(&self) -> Option<Micros> {
@@ -987,6 +1175,7 @@ impl RateController {
                 }
             }
             self.prev_result = Some((r.tseq, r.send_time));
+            self.note_train(r);
             let Some(arrival) = r.arrival else {
                 lost += 1;
                 self.loss_bin_mut(r.send_time).3 += 1;
@@ -1281,6 +1470,85 @@ mod tests {
 
     fn ms(v: u64) -> Micros {
         Micros::from_millis(v)
+    }
+
+    /// A train of `n` 1200-byte datagrams sent every `send_gap_us`, arriving every `arrival_gap_us` (`lost`: which
+    /// ones don't), then one more datagram after it: what the controller remembers.
+    fn train(ctl: &mut RateController, n: u64, send_gap_us: u64, arrival_gap_us: u64, lost: &[u64]) -> Option<u64> {
+        let t0 = ms(1000);
+        let mut results = Vec::new();
+        for i in 0..n {
+            let at = t0 + Micros(i * send_gap_us);
+            ctl.train_sent(at);
+            ctl.on_sent(at, 1200);
+            results.push(PacketResult {
+                tseq: i,
+                send_time: at,
+                size: 1200,
+                arrival: (!lost.contains(&i)).then_some(t0 + ms(40) + Micros(i * arrival_gap_us)),
+            });
+        }
+        ctl.train_ended();
+        // not reported yet: nothing is known
+        ctl.on_feedback(t0 + ms(100), &results);
+        assert_eq!(ctl.start_hint_bps(), None);
+        let after = t0 + ms(150);
+        ctl.on_sent(after, 1200);
+        ctl.on_feedback(
+            t0 + ms(250),
+            &[PacketResult { tseq: n, send_time: after, size: 1200, arrival: Some(after + ms(40)) }],
+        );
+        ctl.start_hint_bps()
+    }
+
+    #[test]
+    fn the_first_key_frame_is_measured_as_a_train() {
+        // sent at 9.6 Mbps (1200 bytes a ms), arriving as sent: the rate it was sent at
+        let got = train(&mut RateController::new(RateConfig::default()), 30, 1000, 1000, &[]).unwrap();
+        assert!((9_400_000..=9_800_000).contains(&got), "{got}");
+        // arriving at 4.8 Mbps: a bottleneck's rate
+        let got = train(&mut RateController::new(RateConfig::default()), 30, 1000, 2000, &[]).unwrap();
+        assert!((4_700_000..=4_900_000).contains(&got), "{got}");
+        // arriving bunched up (held, then released together): not more than it was sent at
+        let got = train(&mut RateController::new(RateConfig::default()), 30, 1000, 100, &[]).unwrap();
+        assert!((9_400_000..=9_800_000).contains(&got), "{got}");
+        // one datagram lost of 30: random loss, nothing cut; a run of them: the train overran something
+        let one = train(&mut RateController::new(RateConfig::default()), 30, 1000, 1000, &[7]).unwrap();
+        assert!(one >= 9_000_000, "{one}");
+        let run = train(&mut RateController::new(RateConfig::default()), 30, 1000, 1000, &[20, 21, 22, 23]).unwrap();
+        assert!(run <= 6_800_000, "{run}");
+        // too small to tell
+        assert_eq!(train(&mut RateController::new(RateConfig::default()), 6, 1000, 1000, &[]), None);
+        // never above the cap, however fast it went
+        let cfg = RateConfig::default();
+        let got = train(&mut RateController::new(cfg.clone()), 30, 100, 100, &[]).unwrap();
+        assert_eq!(got, cfg.key_hint_max_bps);
+    }
+
+    #[test]
+    fn a_hint_releases_the_first_key_frame_faster_and_sizes_the_window_for_it() {
+        let cfg = RateConfig::default();
+        let mut ctl = RateController::new(cfg.clone());
+        let usual = ctl.pacing_bps(ms(0));
+        assert_eq!(ctl.hinted_key_pacing_bps(ms(0)), usual, "no hint: the usual pacing");
+        ctl.set_key_hint(10_000_000);
+        assert_eq!(ctl.hinted_key_pacing_bps(ms(0)), 15_000_000);
+        // what a narrow path showed never slows the frame down
+        let mut narrow = RateController::new(cfg.clone());
+        narrow.set_key_hint(1_000_000);
+        assert_eq!(narrow.hinted_key_pacing_bps(ms(0)), usual);
+        // growth stops at the cap
+        let mut wide = RateController::new(cfg.clone());
+        wide.set_key_hint(cfg.key_hint_max_bps);
+        assert_eq!(wide.hinted_key_pacing_bps(ms(0)), cfg.key_hint_max_bps);
+        // the transport's window: sized for the burst while it lasts (its pacing is 2.5 × what the window is for)
+        let handle = ctl.handle();
+        assert_eq!(handle.window_bps(), handle.bps());
+        ctl.set_key_burst(ms(0), true);
+        assert_eq!(handle.window_bps(), 6_600_000);
+        assert_eq!(handle.bps(), cfg.start_bps, "the encoder's target is not the window's");
+        ctl.set_key_burst(ms(0), false);
+        assert_eq!(handle.window_bps(), handle.bps());
     }
 
     /// Feeds a constant-rate stream through a bottleneck of `cap_bps` with an unbounded queue, feedback every 25 ms.

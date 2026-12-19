@@ -737,6 +737,8 @@ pub struct Scenario {
     pub drop_given_up: bool,
     /// [`ServerConfig::safe_all_frames`].
     pub safe_all_frames: bool,
+    /// What an earlier session's first key frame showed on this network ([`ServerMedia::set_key_hint`]).
+    pub key_hint: Option<u64>,
 }
 
 impl Scenario {
@@ -761,6 +763,7 @@ impl Scenario {
             safe_keys: true,
             drop_given_up: true,
             safe_all_frames: true,
+            key_hint: None,
         }
     }
 }
@@ -837,6 +840,8 @@ pub struct Report {
     /// Capture → delivery (ms).
     /// The first frame delivered, from the start (ms): the stream's first picture.
     pub first_frame_ms: f64,
+    /// What the first key frame showed of the path ([`ServerMedia::start_hint_bps`]): the next session's hint.
+    pub start_hint_bps: Option<u64>,
     /// The longest gap between frames shown with frames lost or skipped in between (ms).
     pub resume_gap_max_ms: f64,
     pub latency_p50_ms: f64,
@@ -973,6 +978,9 @@ pub fn run(s: &Scenario) -> Report {
     cfg.drop_given_up = s.drop_given_up;
     cfg.safe_all_frames = s.safe_all_frames;
     let mut server = ServerMedia::new(cfg);
+    if let Some(h) = s.key_hint {
+        server.set_key_hint(h);
+    }
     let transport_max = |now: Micros| match s.new_path {
         Some((at, dur)) if now >= start + at && now < start + at + dur => crate::SAFE_DATAGRAM,
         _ => s.max_datagram,
@@ -1051,7 +1059,7 @@ pub fn run(s: &Scenario) -> Report {
 
     loop {
         // next event
-        let target = server.target_rate().bps();
+        let target = server.target_rate().window_bps();
         // the timers as armed now (sans-IO convention: fire handle_timeout when they pass)
         let server_timer = server.poll_timeout(now);
         let client_timer = client.poll_timeout(clock.now(now)).map(|t| clock.true_time(t));
@@ -1299,7 +1307,7 @@ pub fn run(s: &Scenario) -> Report {
         if server_to.is_none() && now >= enc.stop_at {
             server_to = Some(server.stats(now));
         }
-        let target = server.target_rate().bps();
+        let target = server.target_rate().window_bps();
         while let Some(d) = pacer.poll(now, target, srtt) {
             let size = d.len();
             let acked = match down.send(now, d) {
@@ -1362,6 +1370,7 @@ pub fn run(s: &Scenario) -> Report {
         key_frames: tx.key_frames,
         recovery_frames: tx.recovery_frames,
         first_frame_ms: first_frame.map_or(-1.0, |t| (t - start).as_millis_f64()),
+        start_hint_bps: server.start_hint_bps(),
         resume_gap_max_ms: gaps_ms.iter().copied().fold(0.0, f64::max),
         latency_p50_ms: percentile(latencies.iter().copied(), 0.5).unwrap_or(0.0),
         latency_p95_ms: percentile(latencies.iter().copied(), 0.95).unwrap_or(0.0),

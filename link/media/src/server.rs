@@ -49,6 +49,10 @@ pub struct ServerConfig {
 /// largest (flags 1, connection ID 20, packet number 4, AEAD tag 16) and the DATAGRAM frame's header (9).
 pub const SAFE_DATAGRAM: usize = 1200 - 41 - 9;
 
+/// How long after a hinted first key frame left the transport's window stays sized for it (its datagrams are in
+/// flight for a round trip).
+const KEY_BURST_WINDOW_HOLD: Micros = Micros::from_millis(300);
+
 impl Default for ServerConfig {
     fn default() -> ServerConfig {
         ServerConfig {
@@ -145,6 +149,12 @@ pub struct ServerMedia {
     tx_done: TraceQueue<TxTrace>,
     /// Until when a path may be new ([`ServerConfig::safe_key_datagram`]); set at the first frame.
     fresh_path_until: Option<Micros>,
+    /// The session's first key frame (stream, frame) and how many of its datagrams are still to go out: measured as
+    /// a packet train ([`RateController::start_hint_bps`]).
+    first_key: Option<(u8, u32, u16)>,
+    /// The first key frame goes out at the hinted rate: the transport's window is sized for it until this long after
+    /// its last datagram left (None while they are leaving).
+    key_burst: Option<Option<Micros>>,
 }
 
 impl ServerMedia {
@@ -165,6 +175,8 @@ impl ServerMedia {
             q_video: VecDeque::new(),
             queued_video_bytes: 0,
             burst_bytes: 0,
+            first_key: None,
+            key_burst: None,
             events: VecDeque::new(),
             emitted: None,
             pace_credit: 0.0,
@@ -211,6 +223,19 @@ impl ServerMedia {
     /// Not for a round trip probed now and then (ICE's).
     pub fn set_rtt_floor(&mut self, now: Micros, rtt: Micros) {
         self.rate.set_rtt_floor(now, rtt);
+    }
+
+    /// The rate an earlier session's first key frame arrived at on the network this one is on (what that session's
+    /// [`ServerMedia::start_hint_bps`] said; the caller keeps it per peer and network): the first key frame is
+    /// released faster for it ([`crate::rate::RateConfig::key_hint_growth`]). Before the first frame.
+    pub fn set_key_hint(&mut self, bps: u64) {
+        self.rate.set_key_hint(bps);
+    }
+
+    /// What this session's first key frame showed of the path (bits/s), for the next session's
+    /// [`ServerMedia::set_key_hint`]; None until the receiver reported it.
+    pub fn start_hint_bps(&self) -> Option<u64> {
+        self.rate.start_hint_bps()
     }
 
     /// The client's network profile (path class + interface + Low Data Mode).
@@ -282,10 +307,18 @@ impl ServerMedia {
             }
         }
         self.queued_video_bytes += wire_bytes;
-        if matches!(meta.kind, wire::FrameKind::Key | wire::FrameKind::Recovery)
-            && self.rate.profile() == crate::rate::NetworkProfile::Lan
-        {
+        let lan = self.rate.profile() == crate::rate::NetworkProfile::Lan;
+        if matches!(meta.kind, wire::FrameKind::Key | wire::FrameKind::Recovery) && lan {
             self.burst_bytes = self.queued_video_bytes;
+        }
+        if meta.kind == wire::FrameKind::Key && self.first_key.is_none() {
+            self.first_key = Some((stream, frame, datagrams));
+            // off a LAN: released at what the last session on this network saw arrive, when it is known
+            if !lan && self.rate.key_hint_bps().is_some() {
+                self.burst_bytes = self.queued_video_bytes;
+                self.key_burst = Some(None);
+                self.rate.set_key_burst(now, true);
+            }
         }
         self.tx_pending.push_back(TxTrace {
             stream,
@@ -336,7 +369,11 @@ impl ServerMedia {
     /// target; never below 1.1 ×).
     fn pacing_bps(&self, now: Micros) -> u64 {
         if self.burst_bytes > 0 {
-            return self.rate.lan_key_pacing_bps(now);
+            return if self.rate.profile() == crate::rate::NetworkProfile::Lan {
+                self.rate.lan_key_pacing_bps(now)
+            } else {
+                self.rate.hinted_key_pacing_bps(now)
+            };
         }
         let pacing = self.rate.pacing_bps(now) as f64;
         let target = self.rate.target_bps() as f64;
@@ -412,6 +449,17 @@ impl ServerMedia {
     /// A video datagram left: its frame's first / last out, or a retransmit.
     fn trace_out(&mut self, now: Micros, d: &[u8]) {
         let Ok((h, _)) = VideoHeader::parse(d) else { return };
+        if let Some((stream, frame, left)) = &mut self.first_key
+            && (*stream, *frame) == (h.stream, h.frame)
+            && h.flags & video_flags::RETRANSMIT == 0
+            && *left > 0
+        {
+            self.rate.train_sent(now);
+            *left -= 1;
+            if *left == 0 {
+                self.rate.train_ended();
+            }
+        }
         let Some(t) = self.trace_mut(h.stream, h.frame) else { return };
         if h.flags & video_flags::RETRANSMIT != 0 {
             t.retransmits = t.retransmits.saturating_add(1);
@@ -586,6 +634,15 @@ impl ServerMedia {
     /// retransmits and video — those paced (`RateConfig::pacing_factor`), so a big key frame trickles out and the
     /// audio and cursor datagrams queued meanwhile go ahead of its rest.
     pub fn poll_transmit(&mut self, now: Micros) -> Option<Vec<u8>> {
+        match self.key_burst {
+            // the frame left the queue: what is in flight still needs the window
+            Some(None) if self.burst_bytes == 0 => self.key_burst = Some(Some(now + KEY_BURST_WINDOW_HOLD)),
+            Some(Some(until)) if now >= until => {
+                self.key_burst = None;
+                self.rate.set_key_burst(now, false);
+            }
+            _ => {}
+        }
         if let Some(d) = self.q_feedback.pop_front() {
             return Some(d);
         }

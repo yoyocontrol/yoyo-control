@@ -219,6 +219,8 @@ pub(crate) struct Inner {
     udp_reassembly: Mutex<exit::Reassembly>,
     /// Keeps the sockets alive as long as the session.
     _endpoint: iroh::Endpoint,
+    /// What the first key frame showed was kept (`keep_start_hint`).
+    start_hint_kept: std::sync::atomic::AtomicBool,
 }
 
 pub(crate) struct Parts {
@@ -273,6 +275,7 @@ impl Session {
             udp_frag: Mutex::new(0),
             udp_reassembly: Mutex::new(exit::Reassembly::default()),
             _endpoint: p.endpoint,
+            start_hint_kept: Default::default(),
         });
         let handle = Arc::new(Handle { conn: p.conn });
         // A server on a LAN path knows it before the client's first `link.stats` (~1 s in): the rate rules start
@@ -476,6 +479,7 @@ impl Session {
     /// Opens video stream `stream` (server: per `video.open`, frames from 1; client: per `video.opened`).
     pub fn open_video(&self, stream: u8) {
         self.inner.target.set_video_open(stream, true);
+        self.inner.take_key_hint();
         self.inner.media.with(|e, _| match e {
             Engine::Server(s) => s.open_video(stream),
             Engine::Client(c) => c.open_video(stream),
@@ -839,6 +843,32 @@ impl Inner {
         }
     }
 
+    /// A video stream opens (server): its first key frame starts from what this device's last session on this
+    /// network saw arrive (docs/LINK.md「第一帧的起步」), when that is known.
+    fn take_key_hint(&self) {
+        if self.side != Side::Server {
+            return;
+        }
+        if let Some(key) = crate::hints::key(&self.hello.device.id, &self.path())
+            && let Some(bps) = crate::hints::get(&key, self.conn.rtt())
+        {
+            self.media.set_key_hint(bps);
+        }
+    }
+
+    /// Keeps what this session's first key frame showed of the path, once it is known (server).
+    fn keep_start_hint(&self) {
+        if self.side != Side::Server || self.start_hint_kept.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(bps) = self.media.start_hint_bps() else { return };
+        self.start_hint_kept.store(true, Ordering::Relaxed);
+        if let Some(key) = crate::hints::key(&self.hello.device.id, &self.path()) {
+            info!("link {}: the first key frame arrived at {:.1} Mbps", self.peer_name(), bps as f64 / 1e6);
+            crate::hints::put(key, bps, self.conn.rtt());
+        }
+    }
+
     fn update_path(&self) {
         let new = self.conn.path(&self.known);
         let old = self.path();
@@ -997,6 +1027,7 @@ async fn monitor(s: Arc<Inner>) {
                     let s2 = s.clone();
                     tokio::spawn(async move { let _ = s2.write_control(&msg).await; });
                 }
+                s.keep_start_hint();
                 if now.duration_since(last_log) >= LOG_EVERY {
                     last_log = now;
                     s.log_stats();
@@ -1006,6 +1037,7 @@ async fn monitor(s: Arc<Inner>) {
         }
     };
     let info = end.info(s.local_close.get());
+    s.keep_start_hint();
     s.log_stats();
     info!("link session closed {} after {} s: {}", s.peer_name(), s.started.elapsed().as_secs(), info.describe());
     let x = s.exit_counters.snapshot();

@@ -130,6 +130,11 @@
 //!   sending a quarter of it (not half) is enough to grow ([`RateConfig::startup_increase_per_sec`]); loss above
 //!   the loss threshold pauses it. A screen sends in bursts: at 8 %/s a 5g session took ~100 s from 3.5 Mbps to its
 //!   20 Mbps cap. In the simulator the 5g rate averages 15–18 Mbps over 30 s instead of 5–12.
+//! - The session's first key frame, off a LAN, is released at 1.5 × the rate an earlier session's first key frame
+//!   was seen to arrive at on the same network ([`ServerMedia::set_key_hint`]; this session's measurement is
+//!   [`ServerMedia::start_hint_bps`], kept by the caller per peer and network), and the transport's window is sized
+//!   for it meanwhile ([`TargetRate::window_bps`]). In the simulator the first picture on 5g comes 61 ms sooner
+//!   from the fourth session on; on a 4 Mbps path it comes when it did before.
 //! - A delay-based decrease also needs a standing queue: the lowest one-way delay of the last 200 ms more than
 //!   15 ms above the 10 s minimum (jitter spikes don't lift a window's minimum; the old flow control's rule).
 //!   Without it 40 ms of jitter walked the rate to the floor.

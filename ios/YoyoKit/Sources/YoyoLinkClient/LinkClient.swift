@@ -275,6 +275,41 @@ public final class YoyoLinkClient: Sendable {
         }
     }
 
+    /// The session dialed ahead for this computer and credential (`dialAhead`), when a road of it can be taken this
+    /// moment: what `dial` would hand out without waiting. nil otherwise — nothing is dialed and what waits stays as it
+    /// is (`dial` then). For a caller that can't wait a turn of its executor: a page that opens on a busy main thread
+    /// takes the session in the call that shows it (docs/LINK.md「提前拨号」).
+    public func takeReady(_ binding: ConnectLinkBinding, fingerprint: String, hints: [String] = [], credential: String,
+                          device: ScreenControlDevice? = nil) -> YoyoLinkConnection? {
+        guard let id = try? binding.verified(fingerprint: fingerprint) else { return nil }
+        let spec = DialSpec(binding: binding, id: id, hints: hints, credential: credential, device: device)
+        let policy = roadPolicy
+        let taken = state.withLock { s -> (Ahead, LinkRoadPolicy.State, Bool)? in
+            guard let a = s.ahead, a.spec.key == spec.key else { return nil }
+            let (m, o) = (a.main?.state ?? .none, a.other?.state ?? .none)
+            // (`choose` gives a road only when that road is up)
+            switch policy.choose(main: m, other: o, waitedMs: 0, otherUpMs: a.other?.upMs ?? 0) {
+            case .main: s.ahead = nil; return (a, m, true)
+            case .other: s.ahead = nil; return (a, m, false)
+            case .wait, .fail: return nil
+            }
+        }
+        guard let (a, m, onMain) = taken else { return nil }
+        let (chosen, beside) = onMain ? (a.main, a.other) : (a.other, a.main)
+        let why = left(spec) ?? (onMain ? nil : Self.why(main: m, since: KitClock.now))
+        if let chosen, let c = use(chosen, beside: beside, spec: spec, expires: a.expires, ahead: true, why: why) { return c }
+        // it ended this very moment: what is left of it waits on for `dial`
+        let live = a.roads.filter { !$0.isDead }
+        if !live.isEmpty {
+            state.withLock { s in
+                guard s.ahead == nil else { return }
+                s.ahead = Ahead(spec: a.spec, number: a.number, expires: a.expires,
+                                main: live.first { $0.road == .main }, other: live.first { $0.road == .cellular })
+            }
+        }
+        return nil
+    }
+
     /// The road of the session the last `dial` handed out, while it lives (logs, tests).
     public var roadInUse: LinkRoad? {
         state.withLock { s in s.inUse.flatMap { $0.connection.isClosed ? nil : $0.connection.road } }

@@ -105,7 +105,7 @@ impl TargetBitrate {
     pub fn get(&self) -> u64 {
         let own = self.0.bps.load(Ordering::Relaxed);
         match &self.0.media {
-            Some(m) => own.max(m.bps()).max(1),
+            Some(m) => own.max(m.window_bps()).max(1),
             None => own.max(1),
         }
     }

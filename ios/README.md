@@ -148,7 +148,9 @@ kit 有改动就升 patch，不挪 tag。
   `ways.trust(for: route)`；`makeRouting()` 返回 `YoyoConnector(ways:source:policy:)`。`ConnectSource` 三件事：
   `candidates(why)`（捷径候选；`nil` = 这台电脑没有别的路，本次不再试；抛错 = 一会儿再问；`ConnectSupply.fresh` /
   `expires` 说是不是刚要来的、凭证什么时候过期）、`probe(candidate)`（`.reached(link, as:)`：一个候选代表多个地址时
-  `as` 是真正答应的那个；`.unauthorized`；`.unreachable`）、`release(link)`。
+  `as` 是真正答应的那个；`.unauthorized`；`.unreachable`）、`release(link)`。可选的 `ready()`（同步）：手里现成就能用的一条路
+  （一个已经连好的会话）——每次要起竞速前先问它，有就当场换上、不竞速（竞速的每一步都要回主线程排队，页面刚出现时
+  主线程正忙）；现在用不上的（这个网络到不了、凭证快过期）被 `release`，竞速照常。
 - **竞速**（`ConnectPolicy.offsets`，可改）：`lan` 立即、`direct` 150 ms 后、`relay` / `tunnel` 300 ms 后，相对于在场最好的一种
   （没有 `lan` 候选时 `direct` 立即开始）；先探到的胜出，其余取消，晚到的链接释放。只有比当前更好的候选参赛。
 - **Link**（候选种类 `.link`，排最前）：它先跑，别的 250 ms 后才起（它先连上就不起）；别的先连上就先用着，`linkGrace` 1.5 s

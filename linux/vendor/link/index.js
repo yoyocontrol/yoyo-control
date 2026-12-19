@@ -155,6 +155,7 @@ export class Endpoint {
             maxRequestBody: options.maxRequestBody,
             recoveryOnNack: options.recoveryOnNack,
             identityKey: options.identityKey,
+            exit: options.exit,
         };
         return new Listener(sync(() => this.ep.listen(settings, authenticate, rpc)));
     }

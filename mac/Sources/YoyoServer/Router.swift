@@ -16,6 +16,7 @@ enum Router {
         case ("GET", "/focus"): try focus(req, conn)
         case ("GET", "/audio"): try audio(req, conn)
         case ("GET", "/audio/stats"): audioStats(conn)
+        case ("GET", "/voice-line"): try voiceLine(req, conn)
         case ("GET", "/clipboard"): try clipboard(req, conn)
         case ("POST", "/clipboard"): try clipboardWrite(req, conn)
         case ("GET", "/clipboard/image"): try clipboardImage(conn)
@@ -58,7 +59,7 @@ enum Router {
         case (_, "/link/authority"), (_, "/link/authority/answer"), (_, "/link/control"):
             guard req.remote == nil, LinkAuthority.current != nil else { throw HTTPError(404, "no such endpoint \(req.path)") }
             throw HTTPError(405, "method \(req.method) not allowed on \(req.path)")
-        case (_, "/console/unlock"), (_, "/console/lock"):
+        case (_, "/console/unlock"), (_, "/console/lock"), (_, "/voice-line"):
             guard req.remote == nil else { throw HTTPError(404, "no such endpoint \(req.path)") }
             throw HTTPError(405, "method \(req.method) not allowed on \(req.path)")
         case (_, "/control"), (_, "/remote"), (_, "/remote/pairing"), (_, "/remote/pairing/stop"), (_, "/remote/enabled"),
@@ -104,6 +105,7 @@ enum Router {
         let link = LinkStatus.current?()
         if let link { body["link"] = link }
         features["link"] = link != nil
+        features.merge(voiceLineFeatures) { _, v in v }
         body["features"] = features
         body.merge(ServerIdentity.json) { _, identity in identity }
         conn.json(200, body)

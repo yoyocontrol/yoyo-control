@@ -131,6 +131,8 @@ public final class ScreenService: @unchecked Sendable {
             self.lock.unlock()
             self.onFatal?(why)
         }
+        // a default input a crashed run left on the voice microphone goes back (VoiceLine.swift)
+        VoiceLines.shared.configure(stateDirectory: (socketPath as NSString).deletingLastPathComponent)
         consoleWatcher.start()
         ConsoleWatcher.current = consoleWatcher
         stateTracker.start()
@@ -161,6 +163,7 @@ public final class ScreenService: @unchecked Sendable {
         LinkAuthority.current = nil
         #endif
         inputElsewhere?.stop()
+        VoiceLines.shared.endAll(reason: "the service stops")
         consoleWatcher.stop()
         if ConsoleWatcher.current === consoleWatcher { ConsoleWatcher.current = nil }
         clipboard.stop()

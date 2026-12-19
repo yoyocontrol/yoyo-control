@@ -264,6 +264,7 @@ gh release create linux-v0.8.0 --prerelease --target <commit> --title "yoyo-linu
 | `GET /clipboard/file?index=N` | 文件项的第 N 个文件，流式；`Content-Length`、`Content-Disposition: attachment; filename*=UTF-8''<名>`、`Content-Type` 按扩展名；文件夹 400，不是文件项 / 越界 / 没了 404，没有 `index` 400 |
 | `POST /clipboard` | `{ text }` 或 `{ files: ["/绝对路径"…], source?: "phone" \| "agent" }`（缺省 phone）→ 剪贴板换成它（CLIPBOARD 与 PRIMARY 都是），记下这个 changeCount 的 `source`，`/events` 立刻出一行；回答同 `GET /clipboard`。文字空 400、超过 1 MiB 413；路径不是存在的文件或文件夹 400；至多 20 个；别的程序抢着不放 503 |
 | `POST /control` | 只给配对的手机（`--remote`，见「远程访问」）：`{ controller: "user" \| "none" }` → `{ ok: true, control }`；令牌监听上 404 |
+| `GET /voice-line`（升级到 `yoyo-voice-line`） | 语音线路（`docs/LOCAL-API.md`「语音线路」）：**Linux 还没有**，503 `{ error }`（不升级的请求也是）；Windows 上有（「语音线路」的「Windows 上怎么做的」）。对手机 404 |
 | 其他：`/focus`、`/app/windows`、`/app/screenshot`、`/app/ax`、`/permissions/request`、`/remote*` | 404 `{ error: "not found" }`：这些 Mac 版有、这里还没有（客户端按 404 / `features` 关掉对应的功能） |
 
 ## 视频流

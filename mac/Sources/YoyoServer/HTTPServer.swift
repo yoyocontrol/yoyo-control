@@ -218,6 +218,12 @@ final class Connection {
         return request
     }
 
+    /// The bytes read past the request so far (an upgraded connection's first frames, `GET /voice-line`), taken.
+    func takeBuffered() -> Data {
+        defer { pending = Data() }
+        return pending
+    }
+
     /// Writes everything or returns false (client gone).
     @discardableResult
     func write(_ data: Data) -> Bool {
@@ -262,6 +268,7 @@ final class Connection {
 
     static func reason(_ status: Int) -> String {
         switch status {
+        case 101: "Switching Protocols"
         case 200: "OK"
         case 400: "Bad Request"
         case 401: "Unauthorized"
@@ -270,6 +277,7 @@ final class Connection {
         case 405: "Method Not Allowed"
         case 409: "Conflict"
         case 413: "Payload Too Large"
+        case 426: "Upgrade Required"
         case 429: "Too Many Requests"
         case 431: "Request Header Fields Too Large"
         case 500: "Internal Server Error"

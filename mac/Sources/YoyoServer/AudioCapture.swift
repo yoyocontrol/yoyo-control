@@ -28,6 +28,8 @@ import Foundation
 //   (X-Audio-Time ~2.3 ms before the speaker instead of ~19, avsync clicks): the real gain is ~1–5 ms, the jitter gain
 //   doesn't matter behind the phone's playout floor, it costs ~+0.8 % CPU, and AudioOutputLatency (X-Audio-Video-
 //   Offset) would no longer describe X-Audio-Time → speaker. Hence the default.
+// - Voice lines (VoiceLine.swift) add their voice to the PCM right before it is encoded (VoiceMixBus): this process is
+//   not in the tap, and nothing of it is played to be heard.
 // - Stats in `GET /audio/stats`; a log line every 10 s while clients are connected.
 // - A coreaudiod restart is the host's call (AudioServiceWatch: yoyo-control exits, a host without the hook rebuilds the capture);
 //   while it runs, AudioDeafWatchdog (AudioWatchdog.swift, both) notices when this process's taps hear nothing at all (exact zeros while
@@ -252,6 +254,7 @@ final class AudioCapture: @unchecked Sendable {
                 ?? String(format: "%.0f ms (default: no real display captured yet)", VideoCaptureLatency.fallbackMs)))
         AudioTapCheckCache.shared.reset()  // a new capture's taps are checked afresh
         AudioDeafWatchdog.shared.start(for: ObjectIdentifier(self)) { [weak self] in self?.zeroSince }
+        VoiceMixBus.shared.attach(ObjectIdentifier(self), rate: inputRate)
         let thread = Thread { [self] in encodeLoop() }
         thread.name = "yoyo-audio-encode"
         thread.qualityOfService = .userInteractive
@@ -306,6 +309,7 @@ final class AudioCapture: @unchecked Sendable {
         lock.unlock()
         guard wasRunning else { return }
         AudioDeafWatchdog.shared.stop(for: ObjectIdentifier(self))
+        VoiceMixBus.shared.detach(ObjectIdentifier(self))
         wake.signal()
         if let procID { AudioDeviceStop(aggregateID, procID) }
         Self.destroy(tap: tapID, aggregate: aggregateID, proc: procID)
@@ -350,11 +354,16 @@ final class AudioCapture: @unchecked Sendable {
             while ring.read(left: &left, right: &right, frames: chunk) {
                 var peak: Float = 0
                 for i in 0..<chunk { peak = max(peak, abs(left[i]), abs(right[i])) }
+                // the voice lines' sound (VoiceMixBus): in the packet, not in the tap's level (the deaf watchdog's)
+                var mixed = peak
+                if VoiceMixBus.shared.mix(left: &left, right: &right, frames: chunk) {
+                    for i in 0..<chunk { mixed = max(mixed, abs(left[i]), abs(right[i])) }
+                }
                 for data in encoder.encode(left: left, right: right) {
                     guard let timeMs = timeline.packetTimeMs(index: packetIndex, framesPerPacket: AudioWire.framesPerPacket,
                                                              primingFrames: encoder.primingFrames,
                                                              outputRate: Double(AudioWire.sampleRate)) else { continue }
-                    let packet = AudioPacket(index: packetIndex, timeMs: timeMs, data: data, silent: peak == 0)
+                    let packet = AudioPacket(index: packetIndex, timeMs: timeMs, data: data, silent: mixed == 0)
                     packetIndex += 1
                     deliver(packet, peak: peak)
                 }

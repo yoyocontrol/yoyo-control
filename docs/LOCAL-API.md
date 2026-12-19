@@ -239,6 +239,122 @@ uu Link 的 WebRTC 那一路（`LINK.md`「WebRTC」）：浏览器拨不了 QUI
 
 Linux / Windows 版没有这个能力。
 
+## 语音线路：`GET /voice-line`
+
+本机程序要在另一个 App 的语音通话里说话、听对方（聊天 App 的语音通话、浏览器里的会议、网页上的语音助手）：听**这一个 App** 放出的
+声音，把合成的语音放进**一个它录的麦克风**，让远程看画面的人也听得见这个语音，并且知道这个 App 什么时候开始 / 停止录麦克风
+（= 电话接起 / 挂断）。一条连接就是一条线路。只在本机 socket 上（配对的手机经 Link 来是 404）。Mac 版，macOS 14.2 起（process tap）；
+Windows 服务端做同一套线路（下面「Windows 上怎么做的」），Linux 没有。
+
+**打开**：`GET /voice-line?app=<bundle id>&mic=1&hear=16000`，带 `Connection: Upgrade`、`Upgrade: yoyo-voice-line` →
+`101 Switching Protocols`，之后这条连接上两个方向都是帧：`[u8 类型][u32 大端长度][载荷]`。哪一边关连接，线路就结束。
+
+- `app=`（可选）：要听的 App 的 bundle id（不分大小写）；没有它就不听、也不报录音状态。`pid=<n>`（代替 `app=`）：一个不是 App 的
+  进程（命令行程序、测试用），它和它的子进程 / 助手进程同样算。
+- `mic=1`：占用语音麦克风。线路开着时系统的**默认输入**就是它，关掉时放回原来的（见下）。同一时间只能有一条 `mic=1` 的线路；
+  没有 `mic` 的线路（只发类型 3）可以有多条。
+- `hear=`：上行 PCM 的采样率，8000–48000、50 的倍数（20 ms 一帧是整数个采样），默认 16000。
+- 升级之前的错误（JSON `{ error }`）：400 参数不对；426 没带升级头；404 没有这个 App / 进程（或经 Link 来）；409 麦克风已被另一条
+  线路占着；503 没有语音麦克风（`mic=1` 时）/ 没有 process tap（macOS 14.2 之前）/ 默认输入切不过去。
+
+**帧**：
+
+| 类型 | 方向 | 内容 |
+| --- | --- | --- |
+| 1 | 双向 | JSON（UTF-8，一帧一个对象，`t` 说是什么） |
+| 2 | 下行 | PCM s16le 单声道：要说的话。放进语音麦克风（`mic=1` 时），**同时**混进 `/audio` 看画面的人听到的声音 |
+| 2 | 上行 | PCM s16le 单声道（只在有 `app=` / `pid=` 时）：这个 App 放出的声音，`hear` Hz，每帧 20 ms，实时；它什么都不放时补静音帧 |
+| 3 | 下行 | PCM s16le 单声道：只混进 `/audio` 看画面的人听到的声音，不进麦克风（声音不在这台电脑上放的电话：对方的声音） |
+
+不认识的类型、不认识的 `t` 跳过（新版本的客户端）。下行 JSON：
+
+- `{"t":"rate","hz":24000}`：之后的下行 PCM（类型 2 和 3）的采样率，8000–48000；还没发过时按 **16000**。不在范围内 → `error`，线路照常。
+- `{"t":"mark","id":N}`：在它之前发的**每个采样**都已经放进麦克风 / 看画面的人的混音里时，回 `{"t":"marked","id":N}`（`id` 是数字或
+  字符串，原样回）。按发来的顺序回。
+- `{"t":"clear"}`：丢掉排着队、还没放出去的采样（麦克风驱动里提前放好的那 20 ms 也丢）。之前发的 `mark` 随即都回 `marked`（它们前面的
+  采样不会再放了）。
+
+上行 JSON：
+
+- `{"t":"ready","app":{"id":"<bundle id>","pids":[…]}|null,"mic":{"device":"<名字>","uid":"…","fed":true}|null}`：线路开好了（升级后的第一帧）。
+  `app.pids`：这个 App 正在运行的进程；`mic.fed`：语音是交给驱动的（`true`，见下），`false` 是放进一个回环设备的（`YOYO_VOICE_MIC` 指定的
+  BlackHole 之类：用苹果语音处理的 App 会把它当回声消掉）。
+- `{"t":"recording","on":bool,"device":"<名字>"|null,"ours":bool}`：开线路时一次，之后每次变化（至多 0.5 s 看一次）。`on`：这个 App 的任何
+  一个进程正在录输入（`kAudioProcessPropertyIsRunningInput`）；`device`：它录的输入设备（语音处理的私有 aggregate 里面那个真正的输入；
+  没在录时 `null`）；`ours`：那就是语音麦克风。App 往往在电话接通时才打开麦克风、挂断时关掉；`on` 但不是 `ours`：它录的是别的麦克风
+  （在线路打开之前就开了麦克风的 App 可能一直用旧的），对方听不到。
+- `{"t":"marked","id":N}`；`{"t":"gone"}`：这个 App 一个进程都没有了（退出了；线路不关，App 再启动又会听它，再退出再发一次）；
+  `{"t":"error","error":"…"}`：线路照常（听不到 App：tap 建不出来；下行 JSON 不对）。帧长超过 4 MiB 时发完 `error` 关线路。
+
+**Mac 上怎么做的**（`mac/Sources/YoyoServer/VoiceLine*.swift`）：
+
+- **听**：这个 App 的音频客户端的 Core Audio process tap——它的进程、子进程、它负责的助手进程（浏览器的音频服务、WebKit 的 GPU 进程：
+  `responsibility_get_pid_responsible_for_pid`）——每 0.5 s 重新找一次（通话中才起来的助手半秒内跟上）。`CATapDescription` 混成立体声、
+  不静音，放进只有它的私有 aggregate（同 `/audio`，同一个「录制系统声音」授权），再混成单声道、降到 `hear`。macOS 只在有声音时跑 tap 的
+  IO，其间按主机时钟补静音（比墙钟晚 25 ms，同 `/audio`）：上行永远是每秒 50 帧，对方的引擎不会停钟。
+- **录音状态**：同一批进程的 `kAudioProcessPropertyIsRunningInput`、`kAudioProcessPropertyDevices`（输入方向）。
+- **说**：下行 PCM 先换成 48 kHz 排队，按主机时钟每 10 ms 取到期的那么多（客户端发得比实时快也只按实时放；队列空了之后，下一个采样到来时
+  重新起钟）。取出来的 10 ms 交给麦克风驱动，同时推进看画面的人的混音。
+- **语音麦克风 = 驱动**：`mac/YoyoMic`（「Yoyo Mic」，一个只有输入的 AudioServerPlugIn，单声道 Float32 48 kHz，`mac/YoyoMic/README.md`）。
+  不用 BlackHole 这类回环设备：用苹果语音处理（VoiceProcessingIO：多数聊天 App 的通话、FaceTime）的 App 把这台 Mac 正在放的**所有**声音
+  当回声消掉，所以靠「放出来」进麦克风的声音永远到不了对方（实测 2026-11-12：同一段语音直接读 0.6–0.8，经语音处理 0.0001–0.0002）。
+  语音从不播放：服务把采样作为设备的自定义属性 `'nvpc'`（CFData，单声道 Float32 48 kHz，每次 10 ms）交给驱动，驱动把它们放在自己时钟前
+  20 ms 处，录它的每个 App 在同样的采样时刻读到同样的采样（经语音处理读到 0.45–0.74，真实通话里对方立刻听到）。`'nvcl'` 清空（`clear`、
+  线路结束），`'nvfl'` 读出提前放了多少帧。服务认的是这个协议，不是驱动的名字：`YOYO_VOICE_MIC=<设备 UID>` 指定另一个设备（有 `'nvpc'`
+  就照样喂；没有而它有输出，就是回环设备，播放进去，`fed: false`），不设时找 Yoyo Mic（UID `ca.sarria.yoyocontrol.mic.device`）。
+- **默认输入**：`mic=1` 的线路打开时，原来的默认输入先记进服务状态目录（socket 所在目录）的 `voice-line-input.json`
+  （`{ previous, mic }`），再把默认输入换成语音麦克风；线路关掉、服务退出（SIGTERM、`cleanupAndExit`）时放回去；服务崩了，下次启动时
+  放回去。只在默认输入**仍是**语音麦克风时才放回（中途有人选了别的输入就不动）；原来的设备不在了（耳机拔了）就放回内建麦克风。默认输入
+  本来就是语音麦克风时什么都不记、不放。两个服务进程（Yoyo Control 的和另一个嵌入了 YoyoServer 的 App 的）各管各的，不互相知道。
+- **看画面的人听到**：全局 tap 排除了服务自己，所以语音不靠播放：`/audio` 的编码线程在编码前把每条线路的声音加进 PCM（`VoiceMixBus`：
+  每个来源一个按采集采样率的短队列，攒够 40 ms 才开始放、放空就停，最多留 250 ms，多了丢最早的：两个时钟会慢慢错开）。时间模型不变
+  （`X-Audio-Time` 还是 tap 的），语音落在混进去那一刻的包里，比它送进麦克风晚约 40–60 ms。没有 `/audio` 客户端（也没有 Link 会话听声音）时
+  直接丢掉。看门狗看的电平只算 tap 的，不算混进去的。
+- **Core Audio 重启**：线路一律结束（tap 和麦克风的设备号都没了），客户端重开；`ServiceHost` 本来就会以 75 退出。
+- `/status.features`：`voiceLine`（能听 App：有 process tap）、`voiceMic`（语音麦克风在：`mic=1` 能用）。
+
+**Windows 上怎么做的**（`windows/winvoice.c` → `yoyo-winvoice.exe`、`linux/voiceline.mjs`）：同样的请求、帧和消息，在 Windows 服务端的令牌端口上
+（`Authorization: Bearer <令牌>`；配对的手机经 Link 来是 404，那里没有升级）。`app=` 是程序名（带不带 `.exe`、不分大小写）或可执行文件的
+文件说明（「Google Chrome」），`ready.app.id` 是程序名（不带 `.exe`，同 `/windows` 的 App 身份），`pids` 是 App 的根进程（父进程不是它的那些）。
+**Linux 还没有**：升级回 503（不升级的请求也是），`features.voiceLine` / `voiceMic` 是 false。
+
+- **谁做**：每条带 `app=` / `pid=` 或 `mic=1` 的线路一个 `yoyo-winvoice.exe`，它的 stdin / stdout 就是这条线路的帧，服务转发（`mark` 换成它
+  自己的编号，回来时换回客户端的 `id`）；它先说 `ready` 或 `error`，服务这才回 101 或那个状态（10 s 不说话：503）。三样都不带的线路没有辅助程序：
+  只往 `/audio` 里混，`mark` 按它的声音送出去的时刻回。连接一断它的 stdin 就关了，它收尾退出（3 s 不退就杀掉）；`mic=1` 的 409 一直到它退出。
+- **听**：WASAPI 的进程回环（Windows build 20348 起；更早的 503），App 的每个根进程连同子进程，每秒重找一次。**进程回环听不到通信类的流**
+  （`AudioCategory_Communications`：按进程、按「全部」都没有，实测），通话 App 的声音多半是这种，所以另听「房间」：默认的通信播放设备的端点回环，
+  在 App 自己的流静了 1.5 s 时送它（连同那台设备上别的声音）。从不听虚拟线缆的扬声器那一端（装 VB-CABLE 会让它成为默认的通信播放设备，听它就是
+  线路自己的声音：回声）：那时房间是默认播放设备，它也是线缆就没有房间。按墙钟每 20 ms 一帧，静音补齐。
+- **录音状态**：App 的进程（根和子进程）里有一个在任何录音设备上有活动的采集会话，每 0.5 s 看一次；`ours`：录的是线缆的录音端。
+- **说**：Windows 不装签名的内核驱动就做不出录音设备，语音放进 **VB-CABLE**（「CABLE Input」，App 录的是「CABLE Output」）：电脑的主人自己从
+  vb-audio.com 装（捐赠软件、已签名；它的许可不允许打进别人的安装包，发布包不带它）。没有线缆：`mic=1` 503。放进去的是通信类的流、不让系统压低
+  （ducking）。`ready.mic`：`device` 是线缆录音端的名字、`uid` 是它的端点 id、`fed: true`；Windows 的回声消除只拿通话的扬声器作参考，放进线缆的
+  声音不会被当回声。`mark` 按线缆真正放完的时刻回。`YOYO_VOICE_MIC` / `YOYO_VOICE_SPEAKER`（名字的一部分）换别的虚拟线缆。
+- **默认输入**：线路开着时默认录音设备（三个角色）是线缆的录音端（未公开的 `IPolicyConfig`），原来的先记进状态目录（`--remote` 的目录，没有时
+  是令牌文件的目录）的 `voice-line-input.txt`；关线路时还原，线路死了没还原的，下一条 `mic=1` 线路开始时、服务启动时还原。
+- **看画面的人听到**：每条线路的类型 2、3 按它的 `rate` 重采样到 48 kHz、相加，比实时提前 60 ms 交给声音辅助程序（`yoyo-winaudio.exe` 的
+  stdin：`'M'` 记录，48 kHz 单声道 s16le），它加进下一包的两个声道再编码，最多排 300 ms。没有 `/audio` 客户端时丢掉。`clear` 清掉排着的类型 2，
+  不动类型 3。
+- `/status.features`：`voiceLine`（能听 App：build 20348 起）、`voiceMic`（有线缆），来自 `yoyo-winvoice.exe --probe`（成功记 60 s，失败 10 s）。
+- **注意**：装 VB-CABLE 也会让它成为默认的播放设备：那时 `/audio` 录的就是线缆，看画面的人会听到两遍。装完在「声音」设置里把播放设备改回
+  扬声器 / 耳机（录音设备线路自己会管）。手动查看：`yoyo-winvoice.exe --list`（设备、默认、线缆、进程回环、有没有没还原的状态文件）、`--restore`、
+  `--tone`（往线缆里放 5 s 的 440 Hz）、`--record`（线缆录音端的峰值）。
+- **实测**（Windows 11 build 26300，2026-12-19，服务从 ssh 的会话里起，测试用的 App 是一个放提示音的进程加一个录线缆的进程）：`ready` 0.2 s 内到；
+  App 0.03 的声音上行是 0.0299（App 的流还没找到的那 1 s 里房间给的是 0.0137：房间在系统音量之后）；线缆录音端听到线路 0.3 的声音是 0.2685
+  （VB-CABLE 自己低约 1 dB），2 s 声音的 `mark` 在 2.01–2.02 s 后回；`clear` 之后线缆和 `/audio` 约 0.1 s 内静下来；`/audio` 解码出来：类型 2 是 0.31、
+  类型 3 是 0.30，和电脑自己放的声音叠在一起；录音进程退出时 `recording` off 和 `gone` 同时到；关线路后默认录音设备回到原来那个、状态文件删掉。
+
+试用（`mac/README.md`「Manual test」有完整的一段）：
+
+```sh
+python3 - <<'PY'
+import socket, struct, json
+s = socket.socket(socket.AF_UNIX); s.connect("/path/screen.sock")
+s.sendall(b"GET /voice-line?app=com.example.chat&hear=16000 HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: yoyo-voice-line\r\n\r\n")
+print(s.recv(4096))   # HTTP/1.1 101 …, then frames: [type][u32 BE length][payload]
+PY
+```
+
 ## 流的媒体类型
 
 `GET /stream` 和 `GET /audio` 的回答是同一种 multipart 分段格式（`PROTOCOL.md`「媒体类型」），只有一套名字：

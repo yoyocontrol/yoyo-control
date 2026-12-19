@@ -23,6 +23,7 @@
 +mac/Sources/YoyoServer/
 +mac/Sources/yoyo-server/
 +mac/Tests/YoyoServerTests/
++mac/YoyoMic/
 +docs/
 +scripts/check-private.mjs
 +scripts/git-dist.sh

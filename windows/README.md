@@ -4,7 +4,7 @@
 只露某些 App 的单帧。手机经 uu Link 连（局域网直连、路由器的端口映射、中继），配对、控制权、账号都和 Mac 一样。
 
 它和 Linux 服务端是**同一个服务**：`linux/` 里的 `server.mjs` 等 `.mjs` 一字不差地在 Windows 上跑，`linux/platform.mjs` 按系统选辅助程序。
-这里是 Windows 自己的部分：五个辅助程序（C，说和 Linux 辅助程序一样的记录格式）、托盘程序、安装脚本和发布。协议上和别的平台的差别写在
+这里是 Windows 自己的部分：六个辅助程序（C，说和 Linux 辅助程序一样的记录格式）、托盘程序、安装脚本和发布。协议上和别的平台的差别写在
 `docs/PROTOCOL.md`「Windows 服务端」。
 
 | 文件 | 内容 |
@@ -14,7 +14,8 @@
 | `wininput.c` | `yoyo-wininput.exe`：读 `linux/input.mjs` 写给 xdotool 的那些行（`mousemove`、`click`、`key`、`keydown`…），用 SendInput 放出来；`U<hex>` 的字符按 Unicode 直接打；`console` / `unlock`：锁屏的状态、在登录界面输密码（`docs/LOCAL-API.md`「锁屏与解锁」） |
 | `winwindows.c` | `yoyo-winwindows.exe`：一次性列出顶层窗口（同 `x11windows.c` 的 JSON：程序名、窗口类、pid、类型、外框）；`--esc`：低级键盘钩子，用户按的 Esc 报一行；`--session`：这个会话锁没锁，现在一行、每次变化一行（`console.locked`） |
 | `winclip.c` | `yoyo-winclip.exe`：剪贴板（格式监听，60 ms 去抖）：文件（CF_HDROP → file: URI）、PNG（"PNG" 或位图经 WIC 编）、文字（CF_UNICODETEXT）；写入文字、文件（+ 一张图） |
-| `winaudio.c` | `yoyo-winaudio.exe`：默认输出设备的 WASAPI 回环，重采样到 48 kHz 立体声，libopus 20 ms 一包（同 `pa-opus.c` 的记录） |
+| `winaudio.c` | `yoyo-winaudio.exe`：默认输出设备的 WASAPI 回环，重采样到 48 kHz 立体声，libopus 20 ms 一包（同 `pa-opus.c` 的记录）；stdin 的 `'M'` 记录（语音线路的声音，48 kHz 单声道）混进去再编码 |
+| `winvoice.c` | `yoyo-winvoice.exe`：语音线路（`GET /voice-line`，`docs/LOCAL-API.md`「语音线路」的「Windows 上怎么做的」）：一个 App 的声音（进程回环 + 房间）、往 VB-CABLE 里说话并借用默认录音设备、App 录不录麦克风；一条线路一个，stdin / stdout 是线路的帧 |
 | `common.h` | 辅助程序共用：墙钟、记录、stdin 的读线程、DPI 感知 |
 | `launcher.c` | `yoyo-control.exe`：登录用户的托盘程序（通知区域的图标：Pair iPhone… / Open Log / Quit），隐藏地跑并看着服务（`node server.mjs`），日志 `<home>\yoyo-control.log` |
 | `install.ps1` / `uninstall.ps1` | 安装：程序目录、登录时启动的计划任务、uu Link 的防火墙规则（管理员时）；卸载 |
@@ -57,7 +58,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1           # 给自己装：
 ```
 
 `server.mjs` 的参数、环境变量、HTTP API 都同 `linux/README.md`；辅助程序的路径另可用 `YOYO_VIDEO_HELPER` / `YOYO_AUDIO_HELPER` /
-`YOYO_CLIPBOARD_HELPER` / `YOYO_WINDOWS_HELPER` / `YOYO_INPUT_HELPER` 换（缺省是 `server.mjs` 旁边的 `.exe`），`YOYO_MAX_FPS` 同
+`YOYO_CLIPBOARD_HELPER` / `YOYO_WINDOWS_HELPER` / `YOYO_INPUT_HELPER` / `YOYO_VOICE_HELPER` 换（缺省是 `server.mjs` 旁边的 `.exe`），`YOYO_MAX_FPS` 同
 `YOYO_LINUX_MAX_FPS`（Windows 上缺省 60：显卡编码一帧只要几毫秒）；`YOYO_VIDEO_ENCODER`：`gpu`（只用显卡的编码器，没有就不出画面）、
 `x264`（只用 CPU），缺省有显卡编码器就用、没有或中途坏了用 x264。
 
@@ -90,6 +91,10 @@ powershell -ExecutionPolicy Bypass -File install.ps1           # 给自己装：
   GDI 给的合成后的桌面（从屏幕 `BitBlt`，指针用 `DrawIconEx` 画上），不走桌面复制：新开的复制要等有东西呈现到显示器才有画面，静止的
   桌面上什么都不呈现，它的第一帧是黑的（0.10.1：没人在用的电脑上每张 `/frame` 都是黑底加一个指针，旁边开着的流却有画面）。`BitBlt`
   不成时才退回桌面复制。
+- 语音线路（`yoyo-winvoice.exe`）：只在令牌端口上（`GET /voice-line` 的升级）。要 Windows build 20348 起（进程回环）听一个 App，
+  要电脑的主人自己装的 VB-CABLE 才能说（发布包不带它）；线路开着时默认录音设备是线缆，原来的记在状态目录（没有状态目录时是令牌文件的目录）
+  的 `voice-line-input.txt`，关时、下一条线路开始时、服务启动时还原。混进 `/audio` 的声音经声音辅助程序的 stdin（`'M'` 记录）。
+  详见 `docs/LOCAL-API.md`「语音线路」的「Windows 上怎么做的」。
 - 窗口的身份是程序名（`chrome`），不是窗口类；见 `docs/PROTOCOL.md`「Windows 服务端」。
 - 指针穿得过去的窗口不列：带 `WS_EX_TRANSPARENT` 的，以及样式上没说、但系统自己的命中测试（`WindowFromPoint`）在它身上哪儿都找不到它的
   ——在窗口外框里取 8×8 个点，每个点的回答是「这个窗口」（实的，留下）、「它后面的窗口或没有」（这里穿过去了）或「它前面的窗口」（被挡着，
@@ -117,4 +122,6 @@ gh release create windows-v0.9.0 --prerelease --target <commit> --title "yoyo-wi
 
 `cd linux && node --test test/` 包括 `test/platform.test.mjs`：Windows 平台下的同一个服务（辅助程序是 Linux 的假进程换了名字）——
 `/status` 的 `app` / `platform`、`/frame` 经 `--jpeg`、输入到 `yoyo-wininput.exe`、窗口、剪贴板的 Windows 路径与 `concealed`、管理管道的名字。
-辅助程序本身要在一台登录着的 Windows 上试（`/status`、`/frame`、`/stream`、`/audio`、`/windows`、`/clipboard`，以及 `yoyo pair` 后用 iPhone 连）。
+`test/voiceline.test.mjs`：语音线路的帧、查询、混音，以及 Windows 平台下的路由（假的 `yoyo-winvoice.exe` / `yoyo-winaudio.exe`）。
+辅助程序本身要在一台登录着的 Windows 上试（`/status`、`/frame`、`/stream`、`/audio`、`/windows`、`/clipboard`，以及 `yoyo pair` 后用 iPhone 连；
+语音线路：`yoyo-winvoice.exe --list`、`--tone` 配 `--record`，再开一条线路）。

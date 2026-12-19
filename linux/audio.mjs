@@ -118,7 +118,7 @@ export class AudioError extends Error {
  * `unsubscribe(client)` (the last one out stops it `lingerMs` later), `available()` (can it start: a probe, cached).
  */
 export class AudioCapture {
-  constructor({ path, env, log, spawnFn = spawn, enabled = audioEnabled(env), now = () => Date.now(), lingerMs = AUDIO.lingerMs, statsEveryMs = AUDIO.statsEveryMs, startTimeoutMs = AUDIO.startTimeoutMs }) {
+  constructor({ path, env, log, spawnFn = spawn, enabled = audioEnabled(env), now = () => Date.now(), lingerMs = AUDIO.lingerMs, statsEveryMs = AUDIO.statsEveryMs, startTimeoutMs = AUDIO.startTimeoutMs, mixing = false }) {
     this.path = path;
     this.env = env;
     this.log = log;
@@ -128,6 +128,8 @@ export class AudioCapture {
     this.lingerMs = lingerMs;
     this.statsEveryMs = statsEveryMs;
     this.startTimeoutMs = startTimeoutMs;
+    /** The helper mixes the voice lines' 'M' records into what it encodes (Windows' yoyo-winaudio; `mix()`). */
+    this.mixing = mixing;
     this.clients = new Set();
     this.helper = null;
     this.starting = null;
@@ -290,6 +292,20 @@ export class AudioCapture {
       this.log(`audio: last ${(ms / 1000).toFixed(1)} s ${w.packets} packets (${w.fills} silence filled), ${Math.round((w.bytes * 8) / ms)} kbit/s Opus, ${this.clients.size} client(s), dropped ${dropped} so far`);
       this.window = { at: this.now(), packets: 0, fills: 0, bytes: 0 };
     }
+  }
+
+  /**
+   * The voice lines' sound (voiceline.mjs: s16le mono 48 kHz, paced in real time) into what the running capture
+   * encodes, as an 'M' record on the helper's stdin; false (dropped) when no capture runs or the helper can't mix.
+   */
+  mix(pcm) {
+    const h = this.helper;
+    if (!h || !this.mixing || h.stdin.destroyed) return false;
+    const head = Buffer.alloc(5);
+    head[0] = 0x4d; // 'M'
+    head.writeUInt32BE(pcm.length, 1);
+    h.stdin.write(Buffer.concat([head, pcm]));
+    return true;
   }
 
   stop(why) {

@@ -202,6 +202,8 @@ enum Lifecycle {
             if let p = socketPathC { unlink(p) }
             _exit(code)
         }
+        // a voice line's borrowed default input goes back (VoiceLine.swift)
+        VoiceLines.shared.restoreForExit()
         #if canImport(YoyoLink)
         // the link's UDP mappings go first (within 2 s)
         LinkServer.current?.prepareForExit(timeout: 2)

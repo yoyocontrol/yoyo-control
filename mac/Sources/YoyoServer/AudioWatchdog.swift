@@ -591,6 +591,8 @@ enum AudioServiceWatch {
         lock.lock()
         _restarts += 1
         lock.unlock()
+        // the voice lines' taps and microphone went with the old server: their clients open new ones
+        VoiceLines.shared.endAll(reason: "a Core Audio restart")
         if let hook {
             log("audio: Core Audio restarted; this process's taps would read silence from now on, handing over to the host")
             hook()

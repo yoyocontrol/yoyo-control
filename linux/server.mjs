@@ -24,9 +24,9 @@
 import { spawn } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import { availableParallelism, networkInterfaces } from "node:os";
-import { join } from "node:path";
+import { STATUS_CODES, createServer } from "node:http";
+import { availableParallelism, networkInterfaces, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { besideServer, hostPlatform, maxFpsFor } from "./platform.mjs";
 import { AUDIO, AudioCapture, audioCookie, audioPart } from "./audio.mjs";
@@ -39,12 +39,13 @@ import { TUNING, limitedTuning, parsePlayoutReport } from "./flow.mjs";
 import { InputDriver, InputError, parseInput, positionAfter } from "./input.mjs";
 import { VideoHelper, flows, streamLoop } from "./video.mjs";
 import { authorityDevice } from "./link.mjs";
+import { VoiceLineError, VoiceLines, VoiceMixer, voiceLineParams } from "./voiceline.mjs";
 import { negotiate } from "./wire.mjs";
 import { drawboxes, hitAnswer, maskBoxes, parseCrop, parseHide, parseVisible, pixelRect, readWindows, unitParameter, windowCatalog, windowsAnswer } from "./windows.mjs";
 
 /** `/status.app` of this process: "yoyo-linux", or "yoyo-windows" on Windows (platform.mjs). */
 export const APP = hostPlatform().app;
-export const VERSION = "0.14.2";
+export const VERSION = "0.14.3";
 /** The Yoyo Control HTTP API version this speaks (`/status` `api`; +1 only on an incompatible change). */
 export const API = 2;
 /** The one display's id (`/status` displays, `/stream`, `/input`). */
@@ -114,7 +115,7 @@ async function readBody(req, max) {
  * stream. Exported for the tests (the server's own entry is at the bottom).
  */
 export class YoyoLinux {
-  constructor({ token, platform = hostPlatform(), name = platform.name, env = process.env, videoHelper, audioHelper, clipboardHelper, windowsHelper, xdotool, ffmpeg, maxKbps, maxFps, logLine = log, spawnFn = spawn, audioLingerMs, brokerConnect, brokerDir }) {
+  constructor({ token, platform = hostPlatform(), name = platform.name, env = process.env, videoHelper, audioHelper, clipboardHelper, windowsHelper, voiceHelper, xdotool, ffmpeg, maxKbps, maxFps, logLine = log, spawnFn = spawn, audioLingerMs, brokerConnect, brokerDir, stateDir }) {
     // null: no token listener (remote access only)
     if (token !== null && (typeof token !== "string" || token.length < 16)) throw new Error("a token of at least 16 characters is needed");
     this.token = token === null ? null : Buffer.from(token);
@@ -161,7 +162,21 @@ export class YoyoLinux {
     this.pointerFeeds = new Set();
     this.cursorShapes = new CursorShapes({ log: this.log });
     this.events = new Set();
-    this.audio = new AudioCapture({ path: audioHelper ?? besideServer(platform.helpers.audio), env, log: this.log, spawnFn: this.spawn, ...(audioLingerMs != null ? { lingerMs: audioLingerMs } : {}) });
+    this.audio = new AudioCapture({ path: audioHelper ?? besideServer(platform.helpers.audio), env, log: this.log, spawnFn: this.spawn, mixing: platform.id === "windows", ...(audioLingerMs != null ? { lingerMs: audioLingerMs } : {}) });
+    /**
+     * GET /voice-line (voiceline.mjs; the token listener only): Windows' voice line helper, every line's voice mixed into
+     * `/audio`. The default recording device a line borrows is remembered in `<stateDir>/voice-line-input.txt`.
+     */
+    this.voiceMixer = new VoiceMixer({ sink: (pcm) => this.audio.mix(pcm) });
+    this.voiceLines = new VoiceLines({
+      platform,
+      path: voiceHelper ?? (platform.helpers.voice ? besideServer(platform.helpers.voice) : null),
+      stateFile: join(stateDir ?? (env.LOCALAPPDATA ? join(env.LOCALAPPDATA, "YoyoControl") : tmpdir()), "voice-line-input.txt"),
+      env,
+      log: this.log,
+      spawnFn: this.spawn,
+      mixer: this.voiceMixer,
+    });
     this.clipboard = new Clipboard({
       path: clipboardHelper ?? besideServer(platform.helpers.clipboard),
       env,
@@ -203,6 +218,12 @@ export class YoyoLinux {
       if (!this.authorized(req)) return json(res, 401, { error: "unauthorized" });
       this.handle(req, res, LOCAL).catch((err) => this.fail(res, err));
     });
+    this.server.on("upgrade", (req, socket, head) => {
+      this.upgrade(req, socket, head).catch((err) => {
+        this.log(`error: ${err?.stack ?? err}`);
+        socket.destroy();
+      });
+    });
     this.server.keepAliveTimeout = 5000;
   }
 
@@ -210,6 +231,7 @@ export class YoyoLinux {
     this.clipboard.start();
     void this.broker?.probe(true);
     this.winConsole?.start();
+    this.voiceLines.restore();
     return new Promise((resolve, reject) => {
       this.server.once("error", reject);
       this.server.listen(port, host, () => resolve(this.server.address()));
@@ -223,6 +245,8 @@ export class YoyoLinux {
     this.linkAuthority?.detach();
     for (const s of this.streams) s.stop();
     for (const e of this.events) e.end();
+    this.voiceLines.close();
+    this.voiceMixer.close();
     this.audio.close();
     this.clipboard.stop();
     this.automation.stop();
@@ -238,6 +262,35 @@ export class YoyoLinux {
     if (!m) return false;
     const got = Buffer.from(m[1]);
     return got.length === this.token.length && timingSafeEqual(got, this.token);
+  }
+
+  /**
+   * An HTTP upgrade on the token listener: `GET /voice-line` with `Upgrade: yoyo-voice-line` (voiceline.mjs) → 101 and
+   * the line's frames on the socket; else an HTTP error and the socket closed.
+   */
+  async upgrade(req, socket, head) {
+    socket.on("error", () => {});
+    // nothing is read until the line is attached (it may take its helper a few seconds to open)
+    socket.pause();
+    const reply = (status, body) => {
+      const b = Buffer.from(JSON.stringify(body));
+      socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nContent-Type: application/json\r\nContent-Length: ${b.length}\r\nConnection: close\r\n\r\n${b}`);
+    };
+    if (!this.authorized(req)) return reply(401, { error: "unauthorized" });
+    const url = new URL(req.url ?? "/", "http://x");
+    if (url.pathname !== "/voice-line") return reply(404, { error: "not found" });
+    if (req.method !== "GET" || String(req.headers.upgrade ?? "").toLowerCase() !== "yoyo-voice-line") return reply(400, { error: "GET /voice-line with Upgrade: yoyo-voice-line" });
+    let line;
+    try {
+      line = await this.voiceLines.open(voiceLineParams(url));
+    } catch (err) {
+      if (!(err instanceof VoiceLineError)) throw err;
+      this.log(`voice line: refused (${err.status}): ${err.message}`);
+      return reply(err.status, { error: err.message });
+    }
+    if (socket.destroyed) return line.close();
+    socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: yoyo-voice-line\r\n\r\n");
+    line.attach(socket, head);
   }
 
   fail(res, err) {
@@ -326,10 +379,12 @@ export class YoyoLinux {
    * `/status.features` (a Linux extension; an open set, readers ignore keys they don't know): what works right now —
    * the clipboard (its X helper is running), sound (PulseAudio answers and the encoder starts, `YOYO_AUDIO` not off),
    * the client-drawn pointer (always), focus (never: no accessibility tree here), uu Link (its listener runs), the
-   * window list (/windows, /hit, /frame?visible=: its helper could be started last time), automation (always).
+   * window list (/windows, /hit, /frame?visible=: its helper could be started last time), automation (always), voice
+   * lines (`voiceLine`: an app can be heard, `voiceMic`: a cable to speak into: Windows' voice helper's probe; Linux false).
    */
   async features() {
-    return { clipboard: this.clipboard?.running ?? false, audio: await this.audio.available(), cursor: true, focus: false, link: !!this.linkListener, windows: this.windowsOk, automation: true, ...(this.broker ? { secureDesktop: this.broker.ready } : {}) };
+    const [audio, voice] = await Promise.all([this.audio.available(), this.voiceLines.features()]);
+    return { clipboard: this.clipboard?.running ?? false, audio, cursor: true, focus: false, link: !!this.linkListener, windows: this.windowsOk, automation: true, ...voice, ...(this.broker ? { secureDesktop: this.broker.ready } : {}) };
   }
 
   /** The link listener running now: remote access's, or the headless one (authority mode). */
@@ -448,6 +503,11 @@ export class YoyoLinux {
         return this.linkRtcRoute(req, res, client);
       case "GET /audio":
         return this.audioRoute(req, res);
+      case "GET /voice-line":
+        // the token's holder only, and only as an upgrade (this.upgrade); a plain request is told so
+        if (client.kind !== "local") return json(res, 404, { error: "not found" });
+        if (!this.voiceLines.supported) return json(res, 503, { error: "voice lines are not on this platform yet" });
+        return json(res, 426, { error: "GET /voice-line with Connection: Upgrade, Upgrade: yoyo-voice-line" });
       case "GET /audio/stats":
         return json(res, 200, this.audio.stats());
       case "GET /clipboard":
@@ -1098,6 +1158,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     audioHelper: process.env.YOYO_AUDIO_HELPER || process.env.YOYO_PA_OPUS || undefined,
     clipboardHelper: process.env.YOYO_CLIPBOARD_HELPER || process.env.YOYO_X11CLIP || undefined,
     windowsHelper: process.env.YOYO_WINDOWS_HELPER || process.env.YOYO_X11WINDOWS || undefined,
+    voiceHelper: process.env.YOYO_VOICE_HELPER || undefined,
+    // where a voice line remembers the default recording device it borrowed: the state directory, else the token's
+    stateDir: remoteHome ?? arg(argv, "--link-home") ?? (arg(argv, "--token-file") ? dirname(arg(argv, "--token-file")) : undefined),
     xdotool: process.env.YOYO_INPUT_HELPER || process.env.YOYO_XDOTOOL || undefined,
     ffmpeg: process.env.YOYO_FFMPEG || undefined,
     maxKbps: Number(process.env.YOYO_VIDEO_MAX_KBPS) || undefined,

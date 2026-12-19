@@ -35,7 +35,7 @@ export const PLATFORMS = Object.freeze({
     id: "windows",
     app: "yoyo-windows",
     name: "Windows",
-    helpers: Object.freeze({ video: "yoyo-winvideo.exe", audio: "yoyo-winaudio.exe", clipboard: "yoyo-winclip.exe", windows: "yoyo-winwindows.exe" }),
+    helpers: Object.freeze({ video: "yoyo-winvideo.exe", audio: "yoyo-winaudio.exe", clipboard: "yoyo-winclip.exe", windows: "yoyo-winwindows.exe", voice: "yoyo-winvoice.exe" }),
     /** Beside this file, like the other helpers. */
     input: "yoyo-wininput.exe",
     /** The graphics card encodes (a few ms a picture); on x264 the loop's own pace (a picture's work counts) holds it lower. */

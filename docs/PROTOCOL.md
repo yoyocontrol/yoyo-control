@@ -370,6 +370,8 @@ interface ScreenNetQuality {      // 服务端看到的这条流的网络（最�
   App 不退避地重启它（客户端重开流）；15 分钟内至多一次（`$TMPDIR/yoyo-audio-deaf-<uid>` 记着上次退出的时间）：新进程又聋了说明重启
   没用，而每隔一两分钟重启一次还会每次打断视频流。coreaudiod 重启（`kAudioHardwarePropertyServiceRestarted`）之后，熬过它的进程新建的
   tap 读到别的 App 的声音全是 0，所以服务一看到重启同样以 75 退出。
+- **语音线路的声音**（`LOCAL-API.md`「语音线路」）：本机程序经 `GET /voice-line` 发来的语音在编码前混进这条声音（不是播放出来的：tap 排除了
+  服务自己），看画面的人听得见；`X-Audio-Time` 的含义不变。
 - **不做的**（2026-10-25 测过）：新的分帧（分段头约 120 B × 50/s ≈ 44.5 kbit/s，载荷 1.2（静音）… 70 kbit/s（音乐），合计 ≤ 115 kbit/s，
   只是视频的 1–4 %）、10 ms 的包、DTX（静音不发包：客户端靠每 20 ms 一个包判断流活着）、声音比视频优先。
 - **错误**：采集起不来（`YOYO_AUDIO=off` → `audio off`；没有 process tap（macOS 14.2 之前）、tap / aggregate 建不出来、编码器不可用）时

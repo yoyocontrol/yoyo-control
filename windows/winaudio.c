@@ -11,6 +11,10 @@
 // (linear), its channels are taken as stereo (mono doubled, more: the front pair). The default device changing
 // (headphones plugged in) or going away is followed: captured again from the new default, silence meanwhile.
 //
+// Voice lines (linux/voiceline.mjs) mix into it: stdin carries records of the same framing — 'M' + s16le mono 48 kHz
+// samples, already paced in real time by the server (a little ahead) — queued here (at most 300 ms: the oldest go)
+// and added to both channels of the next packets before they are encoded.
+//
 // Arguments: [--device <ignored>] [--kbps <n>] (default 96) [--complexity <0…10>] (default 5) [--probe] (open the
 // device, make the encoder, say hello, exit 0: "can it start?").
 //
@@ -50,6 +54,11 @@ static size_t fifo_n = 0;
 static double rs_pos = 0;
 static float rs_prev[CHANNELS] = {0, 0};
 static volatile LONG quit = 0;
+// the voice lines' sound to mix in (48 kHz mono), from stdin
+#define MIX_MAX (RATE * 3 / 10)
+static float mixq[MIX_MAX];
+static size_t mix_n = 0;
+static CRITICAL_SECTION mix_lock;
 
 static void close_device(void) {
   if (capture) IAudioCaptureClient_Release(capture), capture = NULL;
@@ -157,12 +166,43 @@ static int drain_capture(void) {
   }
 }
 
+// stdin: 'M' records (the voice lines' sound) until it ends.
 static DWORD WINAPI watch_stdin(LPVOID unused) {
   (void)unused;
-  while (in_byte() >= 0) {
+  static uint8_t body[65536];
+  for (;;) {
+    uint8_t head[5];
+    if (!in_exact(head, 5)) break;
+    uint32_t len = (uint32_t)head[1] << 24 | (uint32_t)head[2] << 16 | (uint32_t)head[3] << 8 | head[4];
+    if (len > sizeof body || !in_exact(body, len)) break;
+    if (head[0] != 'M') continue;
+    size_t n = len / 2;
+    EnterCriticalSection(&mix_lock);
+    if (mix_n + n > MIX_MAX) {
+      size_t drop = mix_n + n - MIX_MAX;
+      if (drop > mix_n) drop = mix_n;
+      memmove(mixq, mixq + drop, (mix_n - drop) * sizeof(float));
+      mix_n -= drop;
+    }
+    for (size_t i = 0; i < n && mix_n < MIX_MAX; i++) mixq[mix_n++] = (int16_t)(body[i * 2] | body[i * 2 + 1] << 8) / 32768.0f;
+    LeaveCriticalSection(&mix_lock);
   }
   InterlockedExchange(&quit, 1);
   return 0;
+}
+
+// The voice lines' next samples added into a packet; how many there were.
+static size_t mix_into(float *pcm) {
+  EnterCriticalSection(&mix_lock);
+  size_t k = mix_n < FRAMES ? mix_n : FRAMES;
+  for (size_t i = 0; i < k; i++) {
+    pcm[i * 2] = fmaxf(-1, fminf(1, pcm[i * 2] + mixq[i]));
+    pcm[i * 2 + 1] = fmaxf(-1, fminf(1, pcm[i * 2 + 1] + mixq[i]));
+  }
+  memmove(mixq, mixq + k, (mix_n - k) * sizeof(float));
+  mix_n -= k;
+  LeaveCriticalSection(&mix_lock);
+  return k;
 }
 
 int main(int argc, char **argv) {
@@ -203,6 +243,7 @@ int main(int argc, char **argv) {
   record('H', hello, sizeof hello, NULL, 0);
   fprintf(stderr, "yoyo-winaudio: capturing the default output (%d Hz, %d ch, %d-bit%s)\n", dev_rate, dev_channels, dev_bits, dev_float ? " float" : "");
   if (probe) return 0;
+  InitializeCriticalSection(&mix_lock);
   CreateThread(NULL, 0, watch_stdin, NULL, 0, NULL);
   timeBeginPeriod(1);
 
@@ -231,6 +272,7 @@ int main(int argc, char **argv) {
         memmove(fifo, fifo + drop * CHANNELS, (fifo_n - drop) * CHANNELS * sizeof(float));
         fifo_n -= drop;
       }
+      size_t mixed = mix_into(pcm);
       int n = opus_encode_float(enc, pcm, FRAMES, packet, sizeof packet);
       if (n < 0) {
         fprintf(stderr, "yoyo-winaudio: opus_encode_float: %s\n", opus_strerror(n));
@@ -239,7 +281,7 @@ int main(int argc, char **argv) {
       double t = t0 + ((double)index * FRAMES - lookahead) * 1000.0 / RATE;
       uint8_t head[9];
       memcpy(head, &t, 8);
-      head[8] = take == 0 ? 1 : 0;
+      head[8] = take == 0 && mixed == 0 ? 1 : 0;
       record('A', head, sizeof head, packet, (size_t)n);
       index++;
       // asleep (the PC slept, the process was stopped): the timeline starts again from now

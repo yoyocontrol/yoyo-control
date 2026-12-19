@@ -81,7 +81,7 @@ test("/status: yoyo-linux, api 1, one ready display of the screen's size; what's
   assert.deepEqual(r.json.displays, [{ id: 1, width: 1280, height: 832, scale: 1, main: true, asleep: false, kind: "builtin", name: "Desktop" }]);
   assert.equal(r.json.states[0].phase, "ready");
   assert.deepEqual(r.json.console, { locked: false });
-  assert.deepEqual(r.json.features, { clipboard: true, audio: true, cursor: true, focus: false, link: false, windows: true, automation: true });
+  assert.deepEqual(r.json.features, { clipboard: true, audio: true, cursor: true, focus: false, link: false, windows: true, automation: true, voiceLine: false, voiceMic: false });
   assert.deepEqual(r.json.automation, { active: false, esc: false });
   for (const [m, p] of [["GET", "/focus"], ["POST", "/control"], ["GET", "/app/windows"], ["GET", "/app/screenshot"], ["GET", "/app/ax"]]) {
     assert.equal((await call(m, p)).status, 404, `${m} ${p}`);

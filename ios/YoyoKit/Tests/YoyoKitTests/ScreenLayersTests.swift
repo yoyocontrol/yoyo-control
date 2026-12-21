@@ -376,6 +376,63 @@ struct ScreenLayersTests {
         session.stop()
     }
 
+    /// Back from running in the background (Picture in Picture), the picture shows its newest picture again at once,
+    /// as the app comes forward and once more as its scene becomes active (the system interrupts a display layer in
+    /// the background: the pictures it got there weren't shown, and a computer whose screen stands still sends no next
+    /// one), and the computer is asked for a fresh key picture. A session that stopped in the background starts again
+    /// instead (a new stream: its first picture is a key one).
+    @Test func comingBackFromTheBackgroundShowsTheNewestPictureAgain() async throws {
+        let backend = Backend(controller: .none)
+        let routing = CountingRouting()
+        let session = try await controlling(backend, routing)
+        let output = session.inner.videoOutput
+        final class Count: @unchecked Sendable { var n = 0 }
+        let keys = Count()
+        session.continuesInBackground = true
+        session.appDidEnterBackground()
+        // (a stream on: what asks its computer for a key picture)
+        session.inner.keyframeRequest = { keys.n += 1 }
+        output.show(try pixelBuffer())
+        #expect(output.reshowCount == 0)
+        session.appWillEnterForeground()
+        #expect(output.reshowCount == 1)
+        #expect(keys.n == 1 && session.inner.keyframeRequests == 1)
+        session.appDidBecomeActive()
+        #expect(output.reshowCount == 2)
+        #expect(keys.n == 1)
+        // only once after coming back: another activation (a sheet, Control Center) changes nothing
+        session.appDidBecomeActive()
+        #expect(output.reshowCount == 2)
+        // stopped in the background (the default): coming back starts it again, nothing reshown
+        session.continuesInBackground = false
+        session.appDidEnterBackground()
+        #expect(!session.isActive)
+        session.appWillEnterForeground()
+        session.appDidBecomeActive()
+        #expect(session.isActive)
+        #expect(output.reshowCount == 2 && keys.n == 1)
+        session.stop()
+    }
+
+    /// The renderer that lost its picture (the system's flush in the background) gets the newest picture back, and one
+    /// that failed is flushed first; with no picture yet, or none attached, nothing happens.
+    @Test func reshowPutsTheNewestPictureBackIntoTheRenderer() throws {
+        let layer = AVSampleBufferDisplayLayer()
+        let renderer = layer.sampleBufferRenderer
+        let output = ScreenVideoOutput(renderer: renderer)
+        output.reshow()
+        #expect(output.reshowCount == 1)
+        output.show(try pixelBuffer())
+        renderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        output.reshow()
+        #expect(output.reshowCount == 2)
+        #expect(renderer.status != .failed && !renderer.requiresFlushToResumeDecoding)
+        #expect(output.snapshot() != nil)
+        output.attach(nil)
+        output.reshow()
+        #expect(output.reshowCount == 3)
+    }
+
     /// `continuesInBackground`: the background leaves it running (on the same way), only control goes back; coming
     /// back starts nothing again.
     @Test func continuesInBackgroundKeepsItRunning() async throws {

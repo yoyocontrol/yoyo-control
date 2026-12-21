@@ -369,6 +369,23 @@ final class ScreenVideoOutput: @unchecked Sendable {
     var attachCount: Int { lock.withLock { attaches } }
     private var attaches = 0
 
+    /// The newest picture again into the attached renderer, nothing else changed. For the app back from the background
+    /// with the stream still on (Picture in Picture): the system interrupts a display layer there, and the pictures it
+    /// got meanwhile weren't shown, so it is black until the next picture comes; a computer whose screen doesn't change
+    /// (Windows' capture sends nothing then) may send none for a long time.
+    func reshow() {
+        let (renderer, image, format) = lock.withLock { () -> (AVSampleBufferVideoRenderer?, CVPixelBuffer?, CMVideoFormatDescription?) in
+            reshows += 1
+            return (self.renderer, last, self.format)
+        }
+        guard let renderer, let image, let format, let sample = Self.sample(image, format: format) else { return }
+        Self.enqueue(sample, into: renderer)
+    }
+
+    /// How many times `reshow()` was asked (the tests).
+    var reshowCount: Int { lock.withLock { reshows } }
+    private var reshows = 0
+
     /// `renderer` goes, if it is the one attached.
     func detach(_ renderer: AVSampleBufferVideoRenderer) {
         lock.withLock { if self.renderer === renderer { self.renderer = nil } }

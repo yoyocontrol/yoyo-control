@@ -258,6 +258,13 @@ public final class YoyoScreenSession {
                 self.appWillEnterForeground()
             }
         })
+        observers.append(nc.addObserver(forName: UIScene.didActivateNotification, object: nil, queue: .main) { [weak self] note in
+            let scene = (note.object as AnyObject?).map(ObjectIdentifier.init)
+            MainActor.assumeIsolated {
+                guard let self, self.ownsScene(scene) else { return }
+                self.appDidBecomeActive()
+            }
+        })
     }
 
     isolated deinit {
@@ -353,9 +360,22 @@ public final class YoyoScreenSession {
         if inBackground {
             inBackground = false
             inner.setBackground(false)
+            // the picture shows the newest picture again, and a fresh one is asked for (`ScreenSession.cameBack`)
+            inner.cameBack()
+            reshowWhenActive = true
             return
         }
         activate()
+    }
+
+    /// Back from running in the background, the scene not active yet: the newest picture is shown once more when it is.
+    private var reshowWhenActive = false
+
+    /// The session's scene became active.
+    func appDidBecomeActive() {
+        guard reshowWhenActive else { return }
+        reshowWhenActive = false
+        if isActive { inner.cameBack(again: true) }
     }
 
     /// Running now (started, and the app in the foreground, or in the background with `continuesInBackground`).

@@ -202,6 +202,10 @@ final class ScreenSession {
     private var streamBox: ScreenStreamBox?
     /// The current stream when it goes on a uu Link session, for the decoder's answers (emptied with it, likewise).
     private var linkRef: ScreenLinkStreamRef?
+    /// Asks the current stream's computer for a key picture (nil: no stream; set by the tests).
+    var keyframeRequest: (@Sendable () -> Void)?
+    /// How many times one was asked from outside the decoder (`cameBack`; the tests).
+    private(set) var keyframeRequests = 0
     /// The uu Link session the last stream went on (a new one on the same way is a new chance for a failed stream).
     private weak var streamLink: (any YoyoScreenLink)?
     /// Which way the current stream goes (the sound goes the same way).
@@ -405,6 +409,17 @@ final class ScreenSession {
         player?.setShowsOnArrival(on)
     }
 
+    /// Back from the background with the stream still on: the picture shows its newest picture again at once (the
+    /// display layer was interrupted there: `ScreenVideoOutput.reshow`), and the computer is asked for a key picture,
+    /// a fresh one even when its screen doesn't change. `again`: only the reshow (the scene became active after
+    /// coming forward: the layer takes pictures for sure by then).
+    func cameBack(again: Bool = false) {
+        videoOutput.reshow()
+        guard !again, let keyframeRequest else { return }
+        keyframeRequests += 1
+        keyframeRequest()
+    }
+
     /// After `deactivate` (and the release of control went out): back from the background, the way is chosen again.
     func leaveRoute() {
         pathMonitor?.cancel()
@@ -535,6 +550,7 @@ final class ScreenSession {
         streamBox = nil
         linkRef?.stream = nil
         linkRef = nil
+        keyframeRequest = nil
         streamLive = false
         openCheck?.cancel()
         openCheck = nil
@@ -646,13 +662,15 @@ final class ScreenSession {
             linkRef.stream?.decoded(part, ok: ok)
         }
         let onDecoded = link == nil ? nil : decodedOnLink
+        let requestKeyframe: @Sendable () -> Void = {
+            acks?.requestKeyframe()
+            linkRef.stream?.requestKeyframe()
+        }
+        keyframeRequest = requestKeyframe
         let router = ScreenStreamRouter(acks: acks, stats: stats, handlers: .init(
             makeDecoder: { codec in
                 ScreenVideoDecoder(codec: codec, output: output, playout: player,
-                                   onKeyframeNeeded: {
-                                       acks?.requestKeyframe()
-                                       linkRef.stream?.requestKeyframe()
-                                   },
+                                   onKeyframeNeeded: requestKeyframe,
                                    onPicture: { size, ms, part in
                                        stats.shown(decodeMs: ms, at: CACurrentMediaTime(), macTime: part.macTime)
                                        main { $0.showVideo(size, token: token, generation: generation) }

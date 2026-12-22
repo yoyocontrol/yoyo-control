@@ -23,9 +23,12 @@
 // [--complexity <0…10>] (default 5) [--probe] (connect, make the encoder, say hello, exit 0: "can it start?").
 // PulseAudio is found the usual way ($PULSE_SERVER, else $XDG_RUNTIME_DIR/pulse/native).
 //
+// Voice lines (voiceline.mjs) mix into it: stdin carries records of the same framing — 'M' + s16le mono 48 kHz — added to
+// both channels before the encoder, as they come (at most MIX_MAX samples wait, the oldest go).
+//
 // stdout, records: one type byte, a 4-byte big-endian payload length, the payload:
 //   'H' hello, once: u32 BE sample rate, u16 BE channels, u16 BE frames per packet, u16 BE the encoder's lookahead
-//   'A' a packet: f64 LE time of its first decoded sample (ms since 1970), u8 flags (1 = filled silence), then the
+//   'A' a packet: f64 LE time of its first decoded sample (ms since 1970), u8 flags (1 = filled silence, no voice in it), then the
 //       Opus packet
 // stderr: log lines. Exit 0 on the end of stdin (or --probe), 1 when PulseAudio or the encoder can't be had, 2 when a
 // read fails (PulseAudio went away).
@@ -58,6 +61,8 @@
 #define AHEAD_RUN 5
 /** Chunks whose reads returned within this of each other came in one burst. */
 #define BURST_MS 3.0
+/** The voice lines' sound waiting at most: 300 ms. */
+#define MIX_MAX (RATE * 3 / 10)
 
 static double now_ms(void) {
   struct timeval tv;
@@ -91,13 +96,56 @@ static void record(char type, const void *a, size_t an, const void *b, size_t bn
   if (bn) write_all(b, bn);
 }
 
-// The end of stdin (the server closed it, or went away): exit.
+// The voice lines' sound to mix in (48 kHz mono), from stdin.
+static pthread_mutex_t mix_mu = PTHREAD_MUTEX_INITIALIZER;
+static int16_t mixq[MIX_MAX];
+static size_t mix_n = 0;
+
+static void mix_in(const uint8_t *body, size_t n) {
+  if (n > MIX_MAX) body += (n - MIX_MAX) * 2, n = MIX_MAX;
+  pthread_mutex_lock(&mix_mu);
+  if (mix_n + n > MIX_MAX) {
+    size_t drop = mix_n + n - MIX_MAX;
+    memmove(mixq, mixq + drop, (mix_n - drop) * sizeof *mixq);
+    mix_n -= drop;
+  }
+  for (size_t i = 0; i < n; i++) mixq[mix_n++] = (int16_t)(body[i * 2] | body[i * 2 + 1] << 8);
+  pthread_mutex_unlock(&mix_mu);
+}
+
+/** One packet's worth of what waits added to `pcm`; how many samples there were. */
+static size_t mix_into(int16_t *pcm) {
+  pthread_mutex_lock(&mix_mu);
+  size_t k = mix_n < FRAMES ? mix_n : FRAMES;
+  for (size_t i = 0; i < k * CHANNELS; i++) {
+    int v = pcm[i] + mixq[i / CHANNELS];
+    pcm[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+  }
+  memmove(mixq, mixq + k, (mix_n - k) * sizeof *mixq);
+  mix_n -= k;
+  pthread_mutex_unlock(&mix_mu);
+  return k;
+}
+
+static int in_exact(uint8_t *p, size_t n) {
+  while (n) {
+    ssize_t r = read(0, p, n);
+    if (r == 0 || (r < 0 && errno != EINTR)) return 0;
+    if (r > 0) p += r, n -= (size_t)r;
+  }
+  return 1;
+}
+
+// stdin: 'M' records; its end (the server closed it, or went away): exit.
 static void *watch_stdin(void *arg) {
   (void)arg;
-  char buf[64];
+  static uint8_t body[65536];
   for (;;) {
-    ssize_t n = read(0, buf, sizeof buf);
-    if (n == 0 || (n < 0 && errno != EINTR)) exit(0);
+    uint8_t head[5];
+    if (!in_exact(head, 5)) exit(0);
+    uint32_t len = (uint32_t)head[1] << 24 | (uint32_t)head[2] << 16 | (uint32_t)head[3] << 8 | head[4];
+    if (len > sizeof body || !in_exact(body, len)) exit(0);
+    if (head[0] == 'M') mix_in(body, len / 2);
   }
   return NULL;
 }
@@ -193,7 +241,6 @@ int main(int argc, char **argv) {
   pthread_detach(t);
 
   int16_t pcm[FRAMES * CHANNELS];
-  static const int16_t zeros[FRAMES * CHANNELS];
   uint8_t packet[1500];
   // the wall clock (ms) of input chunk 0's first sample: before any samples, the start
   double origin = started;
@@ -214,7 +261,6 @@ int main(int argc, char **argv) {
       fprintf(stderr, "yoyo-pa-opus: read: %s\n", read_error > 0 ? pa_strerror(read_error) : "failed");
       return 2;
     }
-    const int16_t *in;
     int fill = !ring_count;
     if (!fill) {
       memcpy(pcm, ring[ring_head], sizeof pcm);
@@ -230,7 +276,6 @@ int main(int argc, char **argv) {
         logged_drops = dropped;
       }
       pthread_mutex_unlock(&mu);
-      in = pcm;
       double start = at - PACKET_MS * (1 + behind);  // its first sample's wall clock
       double expected = origin + (double)index * PACKET_MS;
       if (start < expected - MAX_DRIFT_MS) {
@@ -254,10 +299,11 @@ int main(int argc, char **argv) {
       got = 1;
     } else {
       pthread_mutex_unlock(&mu);
-      in = zeros;
+      memset(pcm, 0, sizeof pcm);
       if (++fills == 1 && got) fprintf(stderr, "yoyo-pa-opus: no samples for %.0f ms: silence stands in\n", slack);
     }
-    int n = opus_encode(enc, in, FRAMES, packet, sizeof packet);
+    size_t mixed = mix_into(pcm);
+    int n = opus_encode(enc, pcm, FRAMES, packet, sizeof packet);
     if (n < 0) {
       fprintf(stderr, "yoyo-pa-opus: opus_encode: %s\n", opus_strerror(n));
       return 1;
@@ -265,7 +311,7 @@ int main(int argc, char **argv) {
     double t = origin + ((double)index * FRAMES - lookahead) * 1000.0 / RATE;
     uint8_t head[9];
     memcpy(head, &t, 8);  // little-endian on every target this runs on (x86-64, arm64)
-    head[8] = fill ? 1 : 0;
+    head[8] = fill && !mixed ? 1 : 0;
     record('A', head, sizeof head, packet, (size_t)n);
     index++;
   }

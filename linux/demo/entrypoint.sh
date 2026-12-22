@@ -25,7 +25,8 @@ until xdpyinfo >/dev/null 2>&1; do
   [ "$i" -lt 100 ] || { echo "entrypoint: Xvfb did not start" >&2; cat /tmp/xvfb.log >&2; exit 1; }
   sleep 0.1
 done
-pulseaudio --start --exit-idle-time=-1 --disallow-exit >/tmp/pulse.log 2>&1 || echo "entrypoint: no PulseAudio (no sound)" >&2
+# a sink of its own: PulseAudio's stand-in (auto_null) goes away when a voice line makes its microphone
+pulseaudio --start --exit-idle-time=-1 --disallow-exit --load="module-null-sink sink_name=desktop" >/tmp/pulse.log 2>&1 || echo "entrypoint: no PulseAudio (no sound)" >&2
 dbus-launch --exit-with-session startxfce4 >/tmp/xfce.log 2>&1 &
 
 gateway() { awk 'NR > 1 && $2 == "00000000" { h = $3; printf "%d.%d.%d.%d\n", "0x" substr(h, 7, 2), "0x" substr(h, 5, 2), "0x" substr(h, 3, 2), "0x" substr(h, 1, 2); exit }' /proc/net/route; }

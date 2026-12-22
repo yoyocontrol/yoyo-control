@@ -179,7 +179,7 @@ export function fakeSpawn({ width = 1280, height = 832 } = {}) {
   // `ffmpegMs`: how long a frame capture takes (`ffmpegRunning` / `ffmpegMax`: at once, now / at most)
   // `pointer`: the pointer the next cursor helpers report first (their 'P' after the hello)
   // `secure`: the 'D' byte the next helpers send before their hello (yoyo-winvideo's secure desktop; null: none)
-  const state = { xdotool: [], xdotools: [], helpers: [], encodes: [], ffmpegArgs: [], size: [width, height], noDisplay: false, ffmpegMs: 0, ffmpegRunning: 0, ffmpegMax: 0, secure: null, audioSpawns: [], audioHelpers: [], audioFails: false, clipHelpers: [], clipWrites: [], clipPng: null, clipStart: null, clipRefuse: false, windows: { screen: [width, height], active: 0, windows: [] }, windowsRuns: 0, windowsFail: false, escWatches: [], escFails: false, session: "unlocked", sessionWatches: [], locks: 0, lockIgnored: false, refs: false, forgets: [], pointer: { x: 640, y: 416, serial: 7, xhot: 1, yhot: 2, w: 4, h: 4 } };
+  const state = { xdotool: [], xdotools: [], helpers: [], encodes: [], ffmpegArgs: [], size: [width, height], noDisplay: false, ffmpegMs: 0, ffmpegRunning: 0, ffmpegMax: 0, secure: null, audioSpawns: [], voiceSpawns: [], audioHelpers: [], audioFails: false, clipHelpers: [], clipWrites: [], clipPng: null, clipStart: null, clipRefuse: false, windows: { screen: [width, height], active: 0, windows: [] }, windowsRuns: 0, windowsFail: false, escWatches: [], escFails: false, session: "unlocked", sessionWatches: [], locks: 0, lockIgnored: false, refs: false, forgets: [], pointer: { x: 640, y: 416, serial: 7, xhot: 1, yhot: 2, w: 4, h: 4 } };
   state.setSession = (v) => {
     state.session = v;
     for (const p of state.sessionWatches) if (p.exitCode === null) p.stdout.write(`L ${v}\n`);
@@ -283,6 +283,16 @@ export function fakeSpawn({ width = 1280, height = 832 } = {}) {
     if (path.endsWith("yoyo-x11clip")) {
       const p = fakeClipHelper(state);
       state.clipHelpers.push(p);
+      return p;
+    }
+    if (path.endsWith("yoyo-pa-voice")) {
+      // `--probe`: an app can be heard, a microphone made (`voiceFails`: no PulseAudio); `--restore`: nothing to do
+      state.voiceSpawns.push(args);
+      const p = fakeProcess();
+      setImmediate(() => {
+        if (args.includes("--probe")) p.stdout.write(`{"loopback":${!state.voiceFails},"cable":${!state.voiceFails},"server":"0000002a"}\n`);
+        p.exit(0);
+      });
       return p;
     }
     if (path.endsWith("yoyo-pa-opus")) {

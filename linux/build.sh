@@ -1,7 +1,7 @@
 #!/bin/sh
 # Release assets of the Linux server, into build/:
 #   yoyo-linux-<version>-linux-<arch>.tar.gz   the .mjs files, vendor/ (with the uu Link addon) + yoyo-x11video,
-#                                              yoyo-pa-opus, yoyo-x11clip, yoyo-x11windows
+#                                              yoyo-pa-opus, yoyo-x11clip, yoyo-x11windows, yoyo-pa-voice
 #   SHA256SUMS                                 of the tarballs (`sha256sum -c` format)
 # The C helpers are compiled inside Docker (release.Dockerfile) on the supported base, Debian 12 bookworm, one
 # --platform per architecture (default arm64 and amd64; the one that isn't this machine's runs emulated: slower, the

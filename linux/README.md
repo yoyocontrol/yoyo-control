@@ -29,16 +29,18 @@
 | `wire.mjs` | 媒体类型、分段字节、`yoyo-x11video` 的记录格式 |
 | `x11video.c` | `yoyo-x11video`：XDamage + 指针轮询报「变了」，收到命令才 MIT-SHM 截屏、画上指针（XFixes）、BGRX → I420（BT.709 limited）、x264 编一帧；`--cursor client` 时指针不画、改报 `'P'` 记录 |
 | `x264enc.h`、`videoio.h` | `yoyo-x11video` 的编码器（x264：码率、一幅画面最多多大、留着前面的画面好在丢帧后不靠关键帧接上）和它写给服务端的记录；`test/synthvideo.c` 用同一份 |
-| `pa-opus.c` | `yoyo-pa-opus`：录 PulseAudio 的一个源（默认 sink 的 monitor），libopus 编 20 ms 一包，时间戳照 `AudioTimeline` |
+| `pa-opus.c` | `yoyo-pa-opus`：录 PulseAudio 的一个源（默认 sink 的 monitor），libopus 编 20 ms 一包，时间戳照 `AudioTimeline`；stdin 的 `'M'` 记录（语音线路的声音，48 kHz 单声道）混进去再编码 |
+| `voiceline.mjs`、`pa-voice.c` | 语音线路（`GET /voice-line`）：`yoyo-pa-voice` 一条线路一个，听一个 App 的播放流、做虚拟麦克风、把 App 的录音移过来；看画面的人那份混音（见下「语音线路」）。`voiceline.mjs` 和 Windows 共用 |
 | `x11clip.c` | `yoyo-x11clip`：XFixes 报 CLIPBOARD 换了拥有者 → 取 TARGETS 与内容（INCR）；写入时拥有 CLIPBOARD 与 PRIMARY |
 | `x11windows.c` | `yoyo-x11windows`：一次性，按叠放次序列出根窗口下看得见的窗口（WM_CLASS、`_NET_WM_PID`、窗口类型与状态、外框）和 `_NET_ACTIVE_WINDOW`，一个 JSON；`--esc`：常驻，XInput 2 的原始按键里不是 XTEST 来的 Esc 报一行 |
-| `build.sh`、`release.Dockerfile` | 发布包：在 Docker 里为 arm64 / amd64 编出四个辅助程序和 Link 的原生插件，和 `.mjs` 一起打成 tar（见「发布」） |
+| `build.sh`、`release.Dockerfile` | 发布包：在 Docker 里为 arm64 / amd64 编出五个辅助程序和 Link 的原生插件，和 `.mjs` 一起打成 tar（见「发布」） |
 | `test/` | `node --test test/`：纯逻辑与假进程下的 HTTP 服务（`test/fakes.mjs` 假扮辅助程序、xdotool、ffmpeg，不需要 X），远程访问的生命周期与控制权；`link.test.mjs` 是真的 Link 会话（要原生插件，`YOYO_LINK_NATIVE`，没有就跳过） |
+| `test/pulse/` | 语音线路对真的 PulseAudio：一个小容器（PulseAudio + 假的通话程序 `fakecall.c`），`test/pulse/run.sh`（见「测试」） |
 | `demo/` | 一台拿来试的 Linux 机器（Docker：Debian bookworm、Xvfb + Xfce、PulseAudio、`--remote`），见「试一台」 |
 
 ## 要求
 
-- **支持的基础系统：Debian 12（bookworm）**，arm64 或 amd64。发布包里的四个辅助程序是在 `debian:bookworm-slim` 上编的，动态链接
+- **支持的基础系统：Debian 12（bookworm）**，arm64 或 amd64。发布包里的五个辅助程序是在 `debian:bookworm-slim` 上编的，动态链接
   这个版本的库：`libx11-6 libxext6 libxdamage1 libxfixes3 libxi6 libx264-164 libpulse0 libopus0`（装上这些就能跑）。别的发行版 / 版本
   从源码编（下面「从源码跑」）。
 - **node ≥ 22.2**（`zlib.crc32`），不需要 npm 包。uu Link 的原生插件要 glibc ≥ 2.36（Debian 12）。
@@ -46,7 +48,8 @@
   Wayland 不支持。
 - **xdotool**（输入）、**ffmpeg**（`/frame`，x11grab）。
 - **PulseAudio**（或 PipeWire 的 pulse 兼容层；声音，可选）：录默认 sink 的 monitor，照常找服务（`$PULSE_SERVER`，否则
-  `$XDG_RUNTIME_DIR/pulse/native`）。没有就没有声音（`features.audio: false`，`/audio` 503），其余照常。
+  `$XDG_RUNTIME_DIR/pulse/native`）。没有就没有声音（`features.audio: false`，`/audio` 503；语音线路也 503），其余照常。
+  语音线路的麦克风还要桌面有自己的 sink（不能只有 PulseAudio 垫底的 `auto_null`），见「语音线路」。
 - 剪贴板只要 X（没有剪贴板管理器也行：复制的程序退出后剪贴板就空了）。
 
 ## 运行
@@ -223,12 +226,20 @@ cd linux && node --test test/
 ./vendor.sh --check        # vendor/ 和 packages/ 现在编出来的一样（改了 packages/remote、portmap 或 link 就 ./vendor.sh 再提交）
 ```
 
-不需要 X、xdotool、ffmpeg：`test/fakes.mjs` 假扮这些进程（以及四个辅助程序的记录格式），macOS 上也能跑。`test/x264enc.test.mjs` 是真的 x264：
+不需要 X、xdotool、ffmpeg：`test/fakes.mjs` 假扮这些进程（以及五个辅助程序的记录格式），macOS 上也能跑。`test/x264enc.test.mjs` 是真的 x264：
 它编 `test/synthvideo.c`（没有屏幕的 `yoyo-x11video`：同样的命令、记录和编码器，画面是造出来的一页「文字」——静止、打字、滚动、换页、一块动的画面），
 查一幅画面最多多大、「忘掉」几幅之后的那幅不是关键帧，而且把那几幅从流里剪掉后解出来的画面和整条流一模一样（ffmpeg 自己的解码器，Mac 上再过一遍
 VideoToolbox）；没有 C 编译器 / libx264 就跳过，没有 ffmpeg 跳过解码那两条。`test/link-video.test.mjs` 是一条 Link 视频流的循环（假会话 + 假辅助程序）：缓冲给多少、丢帧后引用哪一幅、什么时候才发关键帧。
 `synthvideo` 也能顶替真的辅助程序把整条链路在一台 Mac 上跑起来（`YOYO_VIDEO_HELPER=<它> node server.mjs --link on …`，另一头 `uu-link-probe watch`，中间 `uu-link-netem`：`docs/LINK.md`「Testing」）。`test/link.test.mjs` 用真的
 Link 客户端连（要原生插件：仓库里 `cd link && cargo build -p uu-link-node` 编出的 debug 版自动找到，或设 `YOYO_LINK_NATIVE`；没有就跳过）。
+
+```sh
+linux/test/pulse/run.sh    # 语音线路对真的 PulseAudio（docker；约 10 s，第一次要装镜像）
+```
+
+在一个用完就没的小容器里编 `yoyo-pa-voice`、`yoyo-pa-opus` 和假的通话程序（放一个已知的音、录麦克风、能中途换设备重开），按频率查谁听到了什么：App 录到的只有线路的语音、
+线路听到的只有 App、桌面和看画面的人不变；杀掉辅助程序 / 服务 / 两个之后模块和默认设备都还原。`node --test test/` 里这一套跳过（没有 `YOYO_PULSE_E2E`）；
+`test/voiceline.test.mjs` 用假的辅助程序查服务这一半。
 
 ## 发布
 
@@ -241,14 +252,14 @@ gh release create linux-v0.8.0 --prerelease --target <commit> --title "yoyo-linu
   发过的 tag 不挪：之后的改动出下一个补丁版本。
 - Link 的原生插件：`release.Dockerfile` 的 `link-addon` 阶段在构建机上用 `rust:1.96-slim-bookworm` 交叉编译（gcc 的交叉链接器，glibc 同 bookworm），
   放到 `vendor/link/uu-link.linux-<x64|arm64>-gnu.node`；Rust 源码由 `build.sh` 作为命名上下文 `link-src` 传进去（不带 `target/`）。
-- tar 是平的（没有顶层目录）：`.mjs` 与 `vendor/` 0644（目录 0755）、四个辅助程序 0755，`build.sh` 先跑 `./vendor.sh --check`，属主 0:0，时间固定、按名排序、gzip 不带时间戳——同样的源码出同样的字节。
+- tar 是平的（没有顶层目录）：`.mjs` 与 `vendor/` 0644（目录 0755）、五个辅助程序 0755，`build.sh` 先跑 `./vendor.sh --check`，属主 0:0，时间固定、按名排序、gzip 不带时间戳——同样的源码出同样的字节。
 - 使用方按版本固定：下载 `yoyo-linux-<版本>-linux-<架构>.tar.gz`，按 `SHA256SUMS`（或自己记下的 sha256）校验，解到一个目录。
 
 ## HTTP API
 
 | 请求 | 回答 |
 | --- | --- |
-| `GET /status` | `{ app: "yoyo-linux", version, api: 2, platform: "linux", features: { clipboard, audio, cursor: true, focus: false, link, windows, automation: true }, automation: { active, esc, label? }, ok, session: { loggedIn: true }, screenRecording: true, accessibility: true, displays: [{ id: 1, width, height, scale: 1, main: true, asleep: false, kind: "builtin", name }], states: [{ display: 1, main: true, phase: "ready", since }], console: { locked: false }, control: { controller: "none" } }`（`control`：`--remote` 时是配对手机的控制权，见「远程访问」；`platform` / `features`：协议的可选字段，`docs/PROTOCOL.md`「Linux 服务端」；`features` 是开放集合：`clipboard` = `yoyo-x11clip` 在跑，`audio` = PulseAudio 应答且编码器起得来（探测一次 `yoyo-pa-opus --probe`，成功记 60 s、失败 10 s；采集在跑时就是 true）且没关；`link` = uu Link 的监听在跑；`windows` = `/windows`、`/hit`、`/frame?visible=` 能用（`yoyo-x11windows` 上次起得来；X 没了时它们 503，这个键仍是 true）；`automation` = `POST /automation` 有）；`automation`：见下「自动化」；显示连不上时 `ok: false` + `error`、`displays: []`。屏幕大小超过 5 s 就重新问一次（起一个短命的 `yoyo-x11video` 读它的 hello），X 没了就因此变成 `ok: false`；某条流的 `yoyo-x11video` 自己退出了（X 没了、屏幕换了大小）也立即作废 |
+| `GET /status` | `{ app: "yoyo-linux", version, api: 2, platform: "linux", features: { clipboard, audio, cursor: true, focus: false, link, windows, automation: true, voiceLine, voiceMic }, automation: { active, esc, label? }, ok, session: { loggedIn: true }, screenRecording: true, accessibility: true, displays: [{ id: 1, width, height, scale: 1, main: true, asleep: false, kind: "builtin", name }], states: [{ display: 1, main: true, phase: "ready", since }], console: { locked: false }, control: { controller: "none" } }`（`control`：`--remote` 时是配对手机的控制权，见「远程访问」；`platform` / `features`：协议的可选字段，`docs/PROTOCOL.md`「Linux 服务端」；`features` 是开放集合：`clipboard` = `yoyo-x11clip` 在跑，`audio` = PulseAudio 应答且编码器起得来（探测一次 `yoyo-pa-opus --probe`，成功记 60 s、失败 10 s；采集在跑时就是 true）且没关；`link` = uu Link 的监听在跑；`windows` = `/windows`、`/hit`、`/frame?visible=` 能用（`yoyo-x11windows` 上次起得来；X 没了时它们 503，这个键仍是 true）；`automation` = `POST /automation` 有；`voiceLine` / `voiceMic` = 语音线路能听 App / 能做麦克风，来自 `yoyo-pa-voice --probe`，成功记 60 s、失败 10 s）；`automation`：见下「自动化」；显示连不上时 `ok: false` + `error`、`displays: []`。屏幕大小超过 5 s 就重新问一次（起一个短命的 `yoyo-x11video` 读它的 hello），X 没了就因此变成 `ok: false`；某条流的 `yoyo-x11video` 自己退出了（X 没了、屏幕换了大小）也立即作废 |
 | `GET /events` | `application/x-ndjson`：先一行 `{"type":"state",…}`，紧跟一行 `{"type":"clipboard",…ClipboardSummary}`（剪贴板辅助进程在跑时），之后剪贴板每变一次一行、自动化时按了 Esc 一行 `{"type":"abort","reason":"esc"}`（只给那一刻连着的）、每 15 s `{"type":"ping"}`（状态不会变：没有锁屏、权限这些） |
 | `GET /frame?display=1&maxWidth=1280&quality=70[&visible=][&hide=][&crop=]` | `image/jpeg`（ffmpeg x11grab 一帧，画着指针，按 `maxWidth` 缩），头 `X-Frame-Width` / `X-Frame-Height` / `X-Display`；别的 `display` 404。同时至多 2 个 ffmpeg，再 4 个排队，更多 503。`visible=<app,…>`（WM_CLASS 的 class，逗号分隔，不分大小写）只露这些 App 的窗口：其余盖住（头 `X-Frame-Filter: mask`，见下「窗口」）；`hide=`（同样，末尾 `*` 匹配前缀，≤ 64 个，不像 class 的 400）把它们从 `visible` 里去掉，桌面与面板也只在这里点名时才盖；没有 `visible=` 时什么都不变。`crop=x,y,w,h`（归一化，夹到画面内；空 400）在盖住之后从全分辨率的画面切出这块（整像素、向外取整），再按 `maxWidth` 缩（不放大），头 `X-Crop: x,y,w,h`（实际用的，4 位小数）。窗口辅助程序起不来 503 |
 | `GET /windows[?display=1]` | `{ apps: [{ pid, bundleId, name, windows }], windows: [{ pid, display: 1, x, y, w, h, layer }], focused: { pid, bundleId, name } \| null }`：X 的叠放次序里看得见的窗口，**前 → 后**（见下「窗口」）；`bundleId` = `name` = WM_CLASS 的 class；几何归一化到屏幕、夹到屏幕内；`apps` 每个（pid, class）一个、按前 → 后、带窗口数；`focused` = `_NET_ACTIVE_WINDOW` 的主人（没有 null）。没有窗口标题。别的 `display` 404；X 没了 503 |
@@ -264,7 +275,7 @@ gh release create linux-v0.8.0 --prerelease --target <commit> --title "yoyo-linu
 | `GET /clipboard/file?index=N` | 文件项的第 N 个文件，流式；`Content-Length`、`Content-Disposition: attachment; filename*=UTF-8''<名>`、`Content-Type` 按扩展名；文件夹 400，不是文件项 / 越界 / 没了 404，没有 `index` 400 |
 | `POST /clipboard` | `{ text }` 或 `{ files: ["/绝对路径"…], source?: "phone" \| "agent" }`（缺省 phone）→ 剪贴板换成它（CLIPBOARD 与 PRIMARY 都是），记下这个 changeCount 的 `source`，`/events` 立刻出一行；回答同 `GET /clipboard`。文字空 400、超过 1 MiB 413；路径不是存在的文件或文件夹 400；至多 20 个；别的程序抢着不放 503 |
 | `POST /control` | 只给配对的手机（`--remote`，见「远程访问」）：`{ controller: "user" \| "none" }` → `{ ok: true, control }`；令牌监听上 404 |
-| `GET /voice-line`（升级到 `yoyo-voice-line`） | 语音线路（`docs/LOCAL-API.md`「语音线路」）：**Linux 还没有**，503 `{ error }`（不升级的请求也是）；Windows 上有（「语音线路」的「Windows 上怎么做的」）。对手机 404 |
+| `GET /voice-line`（升级到 `yoyo-voice-line`） | 语音线路（`docs/LOCAL-API.md`「语音线路」），见下「语音线路」。不升级的请求 426；没有 PulseAudio 503。对手机 404 |
 | 其他：`/focus`、`/app/windows`、`/app/screenshot`、`/app/ax`、`/permissions/request`、`/remote*` | 404 `{ error: "not found" }`：这些 Mac 版有、这里还没有（客户端按 404 / `features` 关掉对应的功能） |
 
 ## 视频流
@@ -312,6 +323,17 @@ null sink 没在放声音时 PulseAudio 按 2 s 一块渲染，新读者的第�
 
 - `X-Audio-Cookie`：Mac 实际发的那 28 个字节（AVAudioConverter 的 Opus magic cookie：7 个大端 32 位数 `2048, 48000, 960, -1000, 2, 0, 0`），不是 OpusHead。
 - `X-Audio-Video-Offset: 10`：同一个钟、没有扬声器、没有扫描输出，但 null sink 按它的延迟提前渲染（这个延迟是我们自己的读者要的 20 ms：最小的那个说了算；实测带一个播放器时 0.5–19 ms），一个块又按它读回来的时刻标：样本在 sink 的钟上（照它对画面的程序看到的）平均比 `X-Audio-Time` 晚约 10 ms 才「放」。拿 pulse 的延迟逐包修正不可行：monitor 的样本在 sink 的未来，`pa_simple_get_latency` 报 0。
+
+## 语音线路
+
+`GET /voice-line`（`docs/LOCAL-API.md`「语音线路」是协议，「Linux 上怎么做的」是行为）：本机程序在这个桌面上另一个 App 的通话里听和说。每条线路一个 `yoyo-pa-voice`，
+它的 stdin / stdout 就是线路的帧（接口见 `pa-voice.c` 开头），只用 libpulse（发布包本来就要）和 libX11（按 WM_CLASS 找 App 的进程）。
+
+- 线路开着时 PulseAudio 里多两个模块：`yoyo_voice_out`（null sink）和 `yoyo_voice_mic`（remap source，默认 source）。看它们：`pactl list short modules | grep yoyo_voice`。
+- 收拾死掉的线路：服务启动时、辅助程序被杀后、下一条 `mic=1` 线路之前自动做；手动 `yoyo-pa-voice --restore --state <状态目录>/voice-line-input.txt`。
+- 状态目录：`--remote` 或 `--link-home` 的目录，否则令牌文件的目录，都没有就是 `$XDG_RUNTIME_DIR`。
+- null sink 刚建好、没人放声音时按 2 s 一块渲染；语音的流接上后把它挂起再恢复一次，让它按 40 ms 重新开始，不然头一句会晚到 2 s。
+- `--probe` 问 PulseAudio 许不许加载模块：加载一个必定失败的（它的日志里有一行），同一个 PulseAudio 只问一次。
 
 ## 剪贴板
 

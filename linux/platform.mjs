@@ -13,7 +13,7 @@ export const PLATFORMS = Object.freeze({
     app: "yoyo-linux",
     /** The display's default name (`--name`). */
     name: "Linux",
-    helpers: Object.freeze({ video: "yoyo-x11video", audio: "yoyo-pa-opus", clipboard: "yoyo-x11clip", windows: "yoyo-x11windows" }),
+    helpers: Object.freeze({ video: "yoyo-x11video", audio: "yoyo-pa-opus", clipboard: "yoyo-x11clip", windows: "yoyo-x11windows", voice: "yoyo-pa-voice" }),
     /** The input program (`<it> -` reads xdotool lines): found in PATH. */
     input: "xdotool",
     /**

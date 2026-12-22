@@ -45,7 +45,7 @@ import { drawboxes, hitAnswer, maskBoxes, parseCrop, parseHide, parseVisible, pi
 
 /** `/status.app` of this process: "yoyo-linux", or "yoyo-windows" on Windows (platform.mjs). */
 export const APP = hostPlatform().app;
-export const VERSION = "0.14.3";
+export const VERSION = "0.14.4";
 /** The Yoyo Control HTTP API version this speaks (`/status` `api`; +1 only on an incompatible change). */
 export const API = 2;
 /** The one display's id (`/status` displays, `/stream`, `/input`). */
@@ -162,16 +162,17 @@ export class YoyoLinux {
     this.pointerFeeds = new Set();
     this.cursorShapes = new CursorShapes({ log: this.log });
     this.events = new Set();
-    this.audio = new AudioCapture({ path: audioHelper ?? besideServer(platform.helpers.audio), env, log: this.log, spawnFn: this.spawn, mixing: platform.id === "windows", ...(audioLingerMs != null ? { lingerMs: audioLingerMs } : {}) });
+    this.audio = new AudioCapture({ path: audioHelper ?? besideServer(platform.helpers.audio), env, log: this.log, spawnFn: this.spawn, ...(audioLingerMs != null ? { lingerMs: audioLingerMs } : {}) });
     /**
-     * GET /voice-line (voiceline.mjs; the token listener only): Windows' voice line helper, every line's voice mixed into
-     * `/audio`. The default recording device a line borrows is remembered in `<stateDir>/voice-line-input.txt`.
+     * GET /voice-line (voiceline.mjs; the token listener only): the platform's voice line helper, every line's voice mixed
+     * into `/audio`. The default recording device a line borrows is remembered in `<stateDir>/voice-line-input.txt`
+     * (told no directory: the user's own, never a shared /tmp when there is a runtime directory).
      */
     this.voiceMixer = new VoiceMixer({ sink: (pcm) => this.audio.mix(pcm) });
     this.voiceLines = new VoiceLines({
       platform,
-      path: voiceHelper ?? (platform.helpers.voice ? besideServer(platform.helpers.voice) : null),
-      stateFile: join(stateDir ?? (env.LOCALAPPDATA ? join(env.LOCALAPPDATA, "YoyoControl") : tmpdir()), "voice-line-input.txt"),
+      path: voiceHelper ?? besideServer(platform.helpers.voice),
+      stateFile: join(stateDir ?? (env.LOCALAPPDATA ? join(env.LOCALAPPDATA, "YoyoControl") : (env.XDG_RUNTIME_DIR ?? tmpdir())), "voice-line-input.txt"),
       env,
       log: this.log,
       spawnFn: this.spawn,
@@ -380,7 +381,7 @@ export class YoyoLinux {
    * the clipboard (its X helper is running), sound (PulseAudio answers and the encoder starts, `YOYO_AUDIO` not off),
    * the client-drawn pointer (always), focus (never: no accessibility tree here), uu Link (its listener runs), the
    * window list (/windows, /hit, /frame?visible=: its helper could be started last time), automation (always), voice
-   * lines (`voiceLine`: an app can be heard, `voiceMic`: a cable to speak into: Windows' voice helper's probe; Linux false).
+   * lines (`voiceLine`: an app can be heard, `voiceMic`: a microphone to speak into: the voice helper's probe).
    */
   async features() {
     const [audio, voice] = await Promise.all([this.audio.available(), this.voiceLines.features()]);
@@ -506,7 +507,6 @@ export class YoyoLinux {
       case "GET /voice-line":
         // the token's holder only, and only as an upgrade (this.upgrade); a plain request is told so
         if (client.kind !== "local") return json(res, 404, { error: "not found" });
-        if (!this.voiceLines.supported) return json(res, 503, { error: "voice lines are not on this platform yet" });
         return json(res, 426, { error: "GET /voice-line with Connection: Upgrade, Upgrade: yoyo-voice-line" });
       case "GET /audio/stats":
         return json(res, 200, this.audio.stats());

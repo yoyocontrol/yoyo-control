@@ -1,5 +1,6 @@
 // GET /voice-line (voiceline.mjs): the framing, the query, the watchers' mixer, and the route on the Windows platform
-// with a stand-in for yoyo-winvoice.exe (and for yoyo-winaudio.exe, to see the voice mixed into /audio).
+// with a stand-in for yoyo-winvoice.exe (and for yoyo-winaudio.exe, to see the voice mixed into /audio); Linux with one for
+// yoyo-pa-voice, what is the server's own there (the real one against a real PulseAudio: pulse/run.sh).
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { request } from "node:http";
@@ -122,7 +123,7 @@ function fakeVoiceHelper(args) {
     if (p.exitCode !== null) return;
     p.exitCode = code;
     p.stdout.end();
-    setImmediate(() => p.emit("exit", code, null));
+    setImmediate(() => (p.emit("exit", code, null), p.emit("close", code, null)));
   };
   p.kill = () => (p.exit(1), true);
   p.stdin = new Writable({
@@ -197,17 +198,45 @@ function fakeAudioHelper(args) {
   return p;
 }
 
+/** yoyo-pa-voice's stand-in: the same frames; `noPulse`, and `--restore` runs until `finish()` when `slowRestore`. */
+const pulse = { noPulse: false, slowRestore: false, restores: [], probes: [] };
+function fakeLinuxHelper(args) {
+  if (args.includes("--restore")) {
+    const p = new EventEmitter();
+    p.stderr = new PassThrough();
+    p.kill = () => true;
+    p.args = args;
+    p.finish = () => p.emit("exit", 0, null);
+    pulse.restores.push(p);
+    if (!pulse.slowRestore) setImmediate(p.finish);
+    return p;
+  }
+  if (args.includes("--probe") || pulse.noPulse) {
+    const p = new EventEmitter();
+    p.stdin = new PassThrough();
+    p.stdout = new PassThrough();
+    p.stderr = new PassThrough();
+    p.kill = () => true;
+    if (args.includes("--probe")) pulse.probes.push(args);
+    p.stdout.write(args.includes("--probe") ? '{"loopback":true,"cable":true,"server":"0badcafe"}\n' : jsonFrame({ t: "error", error: "no PulseAudio here", status: 503 }));
+    setImmediate(() => (p.emit("exit", 0, null), setImmediate(() => p.emit("close", 0, null))));
+    return p;
+  }
+  return fakeVoiceHelper(args);
+}
+
 const spawn = (path, args) => {
   const file = path.split(/[\\/]/).pop();
   if (file === "yoyo-winvoice.exe") return fakeVoiceHelper(args);
-  if (file === "yoyo-winaudio.exe") return fakeAudioHelper(args);
+  if (file === "yoyo-pa-voice") return fakeLinuxHelper(args);
+  if (file === "yoyo-winaudio.exe" || file === "yoyo-pa-opus") return fakeAudioHelper(args);
   throw new Error(`unexpected spawn ${path}`);
 };
 
 const TOKEN = "v".repeat(64);
 const logs = [];
 const svc = new YoyoLinux({ token: TOKEN, platform: PLATFORMS.windows, spawnFn: spawn, logLine: (l) => logs.push(l), stateDir: "/nonexistent-dir", audioLingerMs: 50 });
-const linux = new YoyoLinux({ token: TOKEN, platform: PLATFORMS.linux, spawnFn: spawn, logLine: () => {} });
+const linux = new YoyoLinux({ token: TOKEN, platform: PLATFORMS.linux, spawnFn: spawn, logLine: () => {}, stateDir: "/nonexistent-dir", audioLingerMs: 50 });
 let port, linuxPort;
 before(async () => {
   port = (await svc.listen(0, "127.0.0.1")).port;
@@ -283,17 +312,20 @@ function call(path, p = port) {
   });
 }
 
-test("refused before the upgrade: 401 without the token, 400 for a bad query or upgrade, 404 an unknown app, 503 on Linux", async () => {
+test("refused before the upgrade: 401 without the token, 400 for a bad query or upgrade, 404 an unknown app, 503 without PulseAudio", async () => {
   assert.equal((await openLine("", { token: "x".repeat(64) })).status, 401);
   assert.equal((await openLine("?hear=5")).status, 400);
   assert.equal((await openLine("", { upgrade: "websocket" })).status, 400);
   const r = await openLine("?app=nope&mic=1");
   assert.equal(r.status, 404);
   assert.match(r.json.error, /nope/);
+  pulse.noPulse = true;
   const l = await openLine("?app=Zoom", { p: linuxPort });
+  pulse.noPulse = false;
   assert.equal(l.status, 503);
+  assert.match(l.json.error, /PulseAudio/);
   assert.equal((await call("/voice-line")).status, 426);
-  assert.equal((await call("/voice-line", linuxPort)).status, 503);
+  assert.equal((await call("/voice-line", linuxPort)).status, 426);
 });
 
 test("a line on an app with the microphone: ready, recording, the app's sound up, the voice down to the helper, marks from it, closed ends it", async () => {
@@ -384,11 +416,58 @@ test("pid= instead of app=: the helper is told the process", async () => {
   await line.ended;
 });
 
-test("/status.features: voiceLine and voiceMic from the helper's probe on Windows; false on Linux", async () => {
-  const w = await call("/status");
-  assert.equal(w.json.features.voiceLine, true);
-  assert.equal(w.json.features.voiceMic, true);
-  const l = await call("/status", linuxPort);
-  assert.equal(l.json.features.voiceLine, false);
-  assert.equal(l.json.features.voiceMic, false);
+test("/status.features: voiceLine and voiceMic from the helper's probe; Linux names the PulseAudio that said yes", async () => {
+  for (const p of [port, linuxPort]) {
+    const { features } = (await call("/status", p)).json;
+    assert.equal(features.voiceLine, true);
+    assert.equal(features.voiceMic, true);
+  }
+  linux.voiceLines.probed = null;
+  await call("/status", linuxPort);
+  assert.deepEqual(pulse.probes, [["--probe"], ["--probe", "--server", "0badcafe"]]);
+});
+
+test("Linux: the same line; what a dead one left is looked for at start and after a helper that was killed, and a new one waits for that", async () => {
+  assert.deepEqual(pulse.restores.map((r) => r.args), [["--restore", "--state", "/nonexistent-dir/voice-line-input.txt"]], "at start, state file or not");
+  const line = await openLine("?app=Zoom&mic=1", { p: linuxPort });
+  assert.equal(line.status, 101);
+  assert.equal((await line.next()).t, "ready");
+  const h = voiceHelpers.at(-1);
+  assert.deepEqual(h.args, ["--app", "Zoom", "--hear", "16000", "--mic", "--state", "/nonexistent-dir/voice-line-input.txt"]);
+  // the watchers' copy: into yoyo-pa-opus
+  const watcher = request({ host: "127.0.0.1", port: linuxPort, path: "/audio", headers: { authorization: `Bearer ${TOKEN}` } });
+  const watching = new Promise((r) => watcher.on("response", r));
+  watcher.end();
+  (await watching).resume();
+  const audio = audioHelpers.at(-1);
+  line.send(frame(FRAME.pcm, pcm(new Array(1600).fill(8000))));
+  for (let i = 0; i < 100 && !audio.mixed.length; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(audio.mixed.length > 0);
+  watcher.destroy();
+
+  pulse.slowRestore = true;
+  h.exitCode = 1;
+  h.stdout.end();
+  h.emit("exit", null, "SIGKILL");
+  h.emit("close", null, "SIGKILL");
+  await line.ended;
+  assert.equal(pulse.restores.length, 2);
+  const helpers = voiceHelpers.length;
+  const next = openLine("?mic=1", { p: linuxPort });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(voiceHelpers.length, helpers, "no new helper while the old one's modules go");
+  pulse.restores[1].finish();
+  const again = await next;
+  assert.equal(again.status, 101);
+  again.close();
+  await again.ended;
+  await new Promise((r) => setImmediate(() => setImmediate(r)));
+  assert.equal(pulse.restores.length, 2, "one that ended by itself cleaned up itself");
+});
+
+test("a helper that cannot start: 503 every time, never a microphone taken by nobody", async () => {
+  const none = new YoyoLinux({ token: TOKEN, platform: PLATFORMS.linux, voiceHelper: "/nonexistent-dir/yoyo-pa-voice", logLine: () => {}, stateDir: "/nonexistent-dir" });
+  for (let i = 0; i < 2; i++) await assert.rejects(none.voiceLines.open({ app: null, mic: true, hear: 16_000 }), (e) => e.status === 503 && /cannot start/.test(e.message));
+  assert.deepEqual(await none.voiceLines.features(), { voiceLine: false, voiceMic: false });
+  none.close();
 });

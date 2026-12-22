@@ -244,7 +244,7 @@ Linux / Windows 版没有这个能力。
 本机程序要在另一个 App 的语音通话里说话、听对方（聊天 App 的语音通话、浏览器里的会议、网页上的语音助手）：听**这一个 App** 放出的
 声音，把合成的语音放进**一个它录的麦克风**，让远程看画面的人也听得见这个语音，并且知道这个 App 什么时候开始 / 停止录麦克风
 （= 电话接起 / 挂断）。一条连接就是一条线路。只在本机 socket 上（配对的手机经 Link 来是 404）。Mac 版，macOS 14.2 起（process tap）；
-Windows 服务端做同一套线路（下面「Windows 上怎么做的」），Linux 没有。
+Windows 和 Linux 服务端做同一套线路（下面「Windows 上怎么做的」「Linux 上怎么做的」）。
 
 **打开**：`GET /voice-line?app=<bundle id>&mic=1&hear=16000`，带 `Connection: Upgrade`、`Upgrade: yoyo-voice-line` →
 `101 Switching Protocols`，之后这条连接上两个方向都是帧：`[u8 类型][u32 大端长度][载荷]`。哪一边关连接，线路就结束。
@@ -316,7 +316,6 @@ Windows 服务端做同一套线路（下面「Windows 上怎么做的」），L
 **Windows 上怎么做的**（`windows/winvoice.c` → `yoyo-winvoice.exe`、`linux/voiceline.mjs`）：同样的请求、帧和消息，在 Windows 服务端的令牌端口上
 （`Authorization: Bearer <令牌>`；配对的手机经 Link 来是 404，那里没有升级）。`app=` 是程序名（带不带 `.exe`、不分大小写）或可执行文件的
 文件说明（「Google Chrome」），`ready.app.id` 是程序名（不带 `.exe`，同 `/windows` 的 App 身份），`pids` 是 App 的根进程（父进程不是它的那些）。
-**Linux 还没有**：升级回 503（不升级的请求也是），`features.voiceLine` / `voiceMic` 是 false。
 
 - **谁做**：每条带 `app=` / `pid=` 或 `mic=1` 的线路一个 `yoyo-winvoice.exe`，它的 stdin / stdout 就是这条线路的帧，服务转发（`mark` 换成它
   自己的编号，回来时换回客户端的 `id`）；它先说 `ready` 或 `error`，服务这才回 101 或那个状态（10 s 不说话：503）。三样都不带的线路没有辅助程序：
@@ -343,6 +342,33 @@ Windows 服务端做同一套线路（下面「Windows 上怎么做的」），L
   App 0.03 的声音上行是 0.0299（App 的流还没找到的那 1 s 里房间给的是 0.0137：房间在系统音量之后）；线缆录音端听到线路 0.3 的声音是 0.2685
   （VB-CABLE 自己低约 1 dB），2 s 声音的 `mark` 在 2.01–2.02 s 后回；`clear` 之后线缆和 `/audio` 约 0.1 s 内静下来；`/audio` 解码出来：类型 2 是 0.31、
   类型 3 是 0.30，和电脑自己放的声音叠在一起；录音进程退出时 `recording` off 和 `gone` 同时到；关线路后默认录音设备回到原来那个、状态文件删掉。
+
+**Linux 上怎么做的**（`linux/pa-voice.c` → `yoyo-pa-voice`、`linux/voiceline.mjs`）：同样的请求、帧和消息，在 Linux 服务端的令牌端口上，鉴权、转发、
+一条线路一个辅助程序、`mark` 换编号、三样都不带的线路，都同 Windows（同一份 `voiceline.mjs`）。要 PulseAudio（或 PipeWire 的 pulse 兼容层），不要别的：
+虚拟麦克风由它自己的模块现做，没有要装的驱动。
+
+- **哪个 App**：`app=` 是窗口的 WM_CLASS（class 或 instance，按 `_NET_WM_PID` 找到进程；最小化、收进托盘的窗口也算）或程序名（进程名、可执行文件、
+  `argv[0]` 的文件名，带不带 `.exe` 都行），不分大小写；连同它们的子孙进程。`ready.app.id` 是 WM_CLASS 的 class（同 `/windows` 的 App 身份），没有窗口时是程序名；
+  `pids` 是根进程。进程每 0.5 s 重找一次。流按 PulseAudio 记的 `application.process.id` 归到进程（沙盒里进程号不同的，按程序名）。
+- **听**：App 的每条播放流单独录（`pa_stream_set_monitor_stream`：那一条流交给 sink 的声音），混成单声道。流留在原来的 sink 上：听得见它的人照样听得见，
+  桌面上别的声音不在里面。新的流一出现就接上。
+- **说**：`mic=1` 时加载一个 null sink（`yoyo_voice_out`，语音放进去）和一个 remap source（`yoyo_voice_mic`，显示为「Yoyo Voice Microphone」：很多 App 不列 monitor）。
+  `ready.mic.uid` 是 `yoyo_voice_mic`，`fed: true`。`mark` 在它前面的采样都交给 PulseAudio 时回（提前至多 40 ms，`clear` 连这 40 ms 一起丢）。
+- **App 录的不是它**：App 的录音流在别的设备上——线路打开前就开着的、中途重开时指定了别的设备的——立即移过来（PulseAudio 一报有新流就移，约几十 ms），移好了才报
+  `recording`。App 同时录麦克风和某个 monitor（共享电脑的声音）时，monitor 那条不动。移不动（App 不许移，或移了三次都被放回去）就留着，照实报 `ours: false`。
+  只给了 `mic=1` 没给 App 时不移，只换默认输入。
+- **默认输入**：线路开着时默认 source 是 `yoyo_voice_mic`，原来的记在状态目录的 `voice-line-input.txt`。只在默认**仍是**它时才放回；从指定设备移过来的录音流也移回那个设备。
+  PulseAudio 换默认时会把正在录旧默认设备的流一起带走（默认是桌面的 monitor 时，`/audio` 的采集就在上面）：不是这个 App 的，马上移回去。
+- **不留东西**：两个模块的参数里都有这条线路的记号（`yoyo.voice.line=<记号>`），辅助程序的 PulseAudio 连接上也有同一个；连接没了的记号就是死掉的线路，只卸它的模块，
+  别人的（名字像也好）不碰。线路结束、服务被杀（辅助程序的 stdin 关了）时自己收拾；辅助程序被杀时服务替它收拾；两个都被杀时，下次启动服务或下一条 `mic=1` 线路打开前收拾。
+  同一个 PulseAudio 上另一个服务的线路占着麦克风：409。
+- **看画面的人听到**：同 Windows，混进声音辅助程序（`yoyo-pa-opus` 的 stdin：`'M'` 记录）。
+- **503**：没有 PulseAudio（`features.voiceLine` / `voiceMic` 都是 false）；它不许加载模块；只有 PulseAudio 自己垫底的输出 `auto_null`（别的 sink 一出现它就消失，App 会
+  放进我们的 sink，电话就听见自己）——给桌面一个自己的 sink：`pactl load-module module-null-sink sink_name=desktop`。后两种只是 `voiceMic: false`，听照样能用。
+  PulseAudio 中途没了：`error`，线路结束。
+- **PipeWire**（0.3.65 试过）：都能用，除了 App 自己**指名**录某个 monitor 的流——它答应移，又放回去，于是报 `ours: false`。
+- **实测**（`linux/test/pulse/run.sh`，Debian 12 容器、PulseAudio 16.1，2026-12-21）：`ready` 约 10 ms；线路 0.3 的声音在 App 的录音里是 0.30，桌面上别的声音在上下行里都低于
+  0.003；3 s 语音的 `mark` 在 3.00 s 后回；App 中途在别的设备上重开录音，约 0.2 s 内新录音里就是语音，`recording` 在约 30 ms 后报。
 
 试用（`mac/README.md`「Manual test」有完整的一段）：
 

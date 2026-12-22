@@ -8,7 +8,8 @@
 // Windows: `yoyo-winvoice.exe` (windows/winvoice.c) does the app's half — process loopback, the virtual cable, the
 // default recording device, the app's capture sessions — and speaks the same frames on its stdin / stdout; this file
 // opens and relays it, and mixes every line's voice into what `/audio` sends (the audio helper's 'M' records:
-// `VoiceMixer`). Linux: not yet (503).
+// `VoiceMixer`). Linux: `yoyo-pa-voice` (pa-voice.c), the same frames over PulseAudio — each of the app's streams heard by
+// itself, a virtual microphone made for the line, the app's recordings moved to it; 503 without PulseAudio.
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 
@@ -299,7 +300,8 @@ export class VoiceMixer {
  */
 export class VoiceLines {
   constructor({ platform, path, stateFile, env = process.env, log = () => {}, spawnFn = spawn, mixer, openTimeoutMs = VOICE.openTimeoutMs }) {
-    this.supported = platform.id === "windows";
+    /** Linux: a line that died leaves PulseAudio modules, not only a default device: the helper looks for them itself. */
+    this.modules = platform.id === "linux";
     this.path = path;
     this.stateFile = stateFile;
     this.env = env;
@@ -310,14 +312,16 @@ export class VoiceLines {
     this.lines = new Set();
     /** The helper that holds the microphone (until it exited: it puts the default recording device back first). */
     this.micHelper = null;
+    /** A `--restore` running (Linux: a line waits for it, it would take the new one's default source for the dead one's). */
+    this.restoring = null;
   }
 
   /**
-   * `/status.features` `voiceLine` (an app can be heard: process loopback) and `voiceMic` (a virtual cable to speak
-   * into: `mic=1` works), from the helper's `--probe`; kept 60 s when it answered, 10 s when not. Linux: both false.
+   * `/status.features` `voiceLine` (an app can be heard: process loopback; PulseAudio) and `voiceMic` (a virtual cable to
+   * speak into, or PulseAudio makes one: `mic=1` works), from the helper's `--probe`; kept 60 s when it answered, 10 s
+   * when not.
    */
   async features() {
-    if (!this.supported) return { voiceLine: false, voiceMic: false };
     const p = this.probed;
     if (p && Date.now() - p.at < (p.ok ? 60_000 : 10_000)) return p.features;
     this.probing ??= new Promise((resolve) => {
@@ -335,16 +339,19 @@ export class VoiceLines {
         finish(none, false);
       }, 3000);
       try {
-        child = this.spawn(this.path, ["--probe"], { stdio: ["ignore", "pipe", "ignore"], env: this.env });
+        // Linux: whether PulseAudio loads modules is tried once per PulseAudio (`server`: which one said yes)
+        child = this.spawn(this.path, ["--probe", ...(this.probedServer ? ["--server", this.probedServer] : [])], { stdio: ["ignore", "pipe", "ignore"], env: this.env });
       } catch {
         return finish(none, false);
       }
       child.stdout.setEncoding("utf8");
       child.stdout.on("data", (d) => (out += d));
       child.on("error", () => finish(none, false));
-      child.on("exit", () => {
+      // close: all it said is in (at its exit it may not be)
+      child.on("close", () => {
         try {
           const j = JSON.parse(out.trim().split("\n")[0]);
+          this.probedServer = j.cable === true && j.server ? j.server : null;
           finish({ voiceLine: j.loopback === true, voiceMic: j.cable === true }, true);
         } catch {
           finish(none, false);
@@ -354,21 +361,37 @@ export class VoiceLines {
     return this.probing;
   }
 
-  /** A line that died without putting the default recording device back: done now (at start). */
+  /**
+   * A line that died without cleaning up: done now (at start; Linux: also after a helper that died). The default
+   * recording device goes back; Linux: the modules it made go too (looked for whether or not the state file is there).
+   */
   restore() {
-    if (!this.supported || !this.stateFile || this.micHelper || !existsSync(this.stateFile)) return;
-    this.log("voice line: the default recording device was left on the cable; putting it back");
+    if (this.micHelper || this.restoring || !this.stateFile || (!this.modules && !existsSync(this.stateFile))) return;
+    if (!this.modules) this.log("voice line: the default recording device was left on the cable; putting it back");
     try {
       const p = this.spawn(this.path, ["--restore", "--state", this.stateFile], { stdio: ["ignore", "ignore", "pipe"], env: this.env });
+      if (this.modules) {
+        this.restoring = new Promise((resolve) => {
+          const done = () => {
+            clearTimeout(t);
+            this.restoring = null;
+            resolve();
+          };
+          const t = setTimeout(() => (p.kill("SIGKILL"), done()), 8000);
+          t.unref?.();
+          p.on("exit", done);
+          p.on("error", done);
+        });
+      }
       p.on("error", (e) => this.log(`voice line: --restore: ${e.message}`));
-      p.stderr?.on("data", () => {});
+      p.stderr?.on("data", (d) => this.modules && this.log(`voice line helper: ${String(d).trim()}`));
     } catch (e) {
       this.log(`voice line: --restore: ${e.message}`);
     }
   }
 
   async open({ app, pid = null, mic, hear }) {
-    if (!this.supported) throw new VoiceLineError(503, "voice lines are not on this platform yet");
+    if (mic && this.restoring) await this.restoring;
     if (mic && this.micHelper) throw new VoiceLineError(409, "another voice line has the microphone");
     if (!app && !pid && !mic) return new VoiceLine({ lines: this, params: { app, pid, mic, hear }, helper: null, ready: { t: "ready", app: null, mic: null } });
     const args = [...(app ? ["--app", app] : pid ? ["--pid", String(pid)] : []), ...(app || pid ? ["--hear", String(hear)] : []), ...(mic ? ["--mic", ...(this.stateFile ? ["--state", this.stateFile] : [])] : [])];
@@ -380,8 +403,14 @@ export class VoiceLines {
     }
     if (mic) {
       this.micHelper = child;
-      child.on("exit", () => {
+      child.on("exit", (_code, signal) => {
         if (this.micHelper === child) this.micHelper = null;
+        // killed: what it made is still there
+        if (this.modules && signal && !this.closed) this.restore();
+      });
+      // it never started
+      child.on("error", () => {
+        if (this.micHelper === child && child.pid === undefined) this.micHelper = null;
       });
     }
     child.stdin.on("error", () => {});
@@ -405,7 +434,7 @@ export class VoiceLines {
         clearTimeout(timer);
         child.stdout.off("data", onData);
         child.off("error", onError);
-        child.off("exit", onExit);
+        child.off("close", onExit);
       };
       const fail = (status, why) => {
         done();
@@ -437,7 +466,8 @@ export class VoiceLines {
       };
       const timer = setTimeout(() => fail(503, `the voice line helper did not answer in ${this.openTimeoutMs / 1000} s`), this.openTimeoutMs);
       child.on("error", onError);
-      child.on("exit", onExit);
+      // close, not exit: what it said last (an `error` and its status) comes first
+      child.on("close", onExit);
       child.stdout.on("data", onData);
     });
     const line = new VoiceLine({ lines: this, params: { app, pid, mic, hear }, helper: child, reader, ready: first.msg, early: first.rest });
@@ -445,6 +475,7 @@ export class VoiceLines {
   }
 
   close() {
+    this.closed = true;
     for (const l of this.lines) l.close();
   }
 }
@@ -468,10 +499,13 @@ export class VoiceLine {
     this.source = lines.mixer.add({ onMarked: this.mic ? null : (id) => this.send(jsonFrame({ t: "marked", id })) });
     lines.lines.add(this);
     if (helper) {
-      helper.on("exit", (code, signal) => {
+      const ended = (code, signal) => {
         if (!this.closed) lines.log(`voice line: the helper ended (${signal ?? `code ${code}`})`);
         this.close();
-      });
+      };
+      // what it said last is passed on (`close`: its stdout is read), however slowly the client reads
+      helper.on("close", ended);
+      helper.on("exit", (code, signal) => setTimeout(ended, 1000, code, signal).unref?.());
     }
   }
 

@@ -2,7 +2,8 @@
 // system, and the account server says which computers and devices are that account's.
 //
 // - Joining: with a code somebody signed in approves (the server shows who; this computer confirms it — the person at
-//   it, or by itself when it was told which account to expect), or with a join key the server's admin made. Either way
+//   it, or by itself when it was told which account to expect, or when the approval came through the link only this
+//   computer was given: `startJoin`'s `link`), or with a join key the server's admin made. Either way
 //   the command comes from this computer itself. What joining leaves here is one file (0600, `file`): the server's
 //   address and signing keys, the owner — pinned: nothing the server says later changes who that is — and the newest
 //   revocation list.
@@ -17,6 +18,7 @@
 //   know what they are (`services()`).
 // - Leaving: from this computer, or when the signed list says the account's person took it out.
 import { createHash } from "node:crypto";
+import { platform as osPlatform } from "node:os";
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
@@ -129,6 +131,8 @@ export interface ComputerSelf {
   /** What the product's own clients need to know of it (a JSON object of 2 KiB at most, opaque to the account server:
    *  its own ids, its platform, how it proves who it is…), listed with it. */
   info?: Record<string, unknown> | null;
+  /** What it runs, as the account server's join page shows it ("Windows", "macOS", "Linux"…). Default: this OS's. */
+  platform?: string;
 }
 
 export interface PendingJoin {
@@ -141,7 +145,20 @@ export interface PendingJoin {
   state: "waiting" | "approved" | "failed";
   /** Who approved (the server's word), once somebody did. */
   claimant?: { account: { id: string; name: string | null }; idp?: { name?: string; sub?: string }; by?: string };
+  /** The approval came through this computer's own link (`StartedJoin.link`): it is confirmed without anyone here. */
+  computerLink?: boolean;
   error?: string;
+}
+
+/** A join just started: what `status().pending` says, and this computer's own link to the account server's join page. */
+export interface StartedJoin extends PendingJoin {
+  /**
+   * `https://<server>/c/<code>?o=<secret>`: opened in this computer's browser (or printed where only its person sees
+   * it), signing in there and pressing the button is the whole join — no confirmation here, since only this computer
+   * was given the link. Not the QR (that one is for a phone, whose approval is confirmed here). Kept nowhere: not in
+   * `status()`. null: an account server from before the join page.
+   */
+  link: string | null;
 }
 
 export interface AccountMemberStatus {
@@ -231,7 +248,7 @@ export class AccountMember {
    *  and joining again needs `leave` first. */
   private broken = false;
   private readonly replay = new ReplayCache();
-  private pending: (PendingJoin & { deviceCode: string; expect: { account?: string; sub?: string } | null; interval: number }) | null = null;
+  private pending: (PendingJoin & { deviceCode: string; expect: { account?: string; sub?: string } | null; interval: number; hasLink: boolean }) | null = null;
   private pollTimer: NodeJS.Timeout | null = null;
   private sync: { at: number; error?: string } | null = null;
   private running = false;
@@ -310,7 +327,7 @@ export class AccountMember {
     const p = this.pending;
     return {
       member: r ? { server: r.server, account: r.account, joinedAt: r.joinedAt, disabled: r.revocations.disabled !== null, listVersion: r.revocations.version } : null,
-      pending: p ? { server: p.server, userCode: p.userCode, qr: p.qr, expiresAt: p.expiresAt, state: p.state, ...(p.claimant ? { claimant: p.claimant } : {}), ...(p.error ? { error: p.error } : {}) } : null,
+      pending: p ? { server: p.server, userCode: p.userCode, qr: p.qr, expiresAt: p.expiresAt, state: p.state, ...(p.claimant ? { claimant: p.claimant } : {}), ...(p.computerLink ? { computerLink: true } : {}), ...(p.error ? { error: p.error } : {}) } : null,
       sync: this.sync,
     };
   }
@@ -448,22 +465,25 @@ export class AccountMember {
     return this.adopt(server, self, r.body);
   }
 
-  /** A join code asked of the server: shown here, approved by somebody signed in (a phone that scans it, or a client the code is typed in).
-   *  `expect`: the account (its id, or its `sub` at the sign-in system) that may have this computer — an approval by
-   *  that account is confirmed without anyone at this computer. */
-  async startJoin(serverRaw: unknown, expect: { account?: string; sub?: string } | null = null): Promise<PendingJoin> {
+  /** A join code asked of the server: shown here, approved by somebody signed in (a phone that scans it, or a client the code is typed in;
+   *  then the person here confirms it), or approved on the server's join page opened with this computer's own `link`
+   *  (confirmed by itself). `expect`: the account (its id, or its `sub` at the sign-in system) that may have this
+   *  computer — an approval by that account is confirmed without anyone at this computer, another one never. */
+  async startJoin(serverRaw: unknown, expect: { account?: string; sub?: string } | null = null): Promise<StartedJoin> {
     const { server, self } = this.canJoin(serverRaw);
     this.endPending();
-    const r = await this.post(server, "/v1/computers/enroll", { ...selfBody(self), linkId: self.linkId, ...(expect ? { expect } : {}) });
+    const r = await this.post(server, "/v1/computers/enroll", { ...selfBody(self), platform: self.platform ?? platformName(), linkId: self.linkId, ...(expect ? { expect } : {}) });
     const b = r.body;
     if (r.status !== 200 || typeof b.device_code !== "string" || typeof b.user_code !== "string" || typeof b.qr !== "string") {
       throw new JoinError(r.status === 429 ? 429 : 502, `the account server gave no code (${String(b.error ?? r.status)})`);
     }
     const interval = Math.min(30, Math.max(1, Number(b.interval) || 2));
-    this.pending = { server, userCode: b.user_code, qr: b.qr, expiresAt: this.now() + Math.min(3600, Number(b.expires_in) || 600) * 1000, state: "waiting", deviceCode: b.device_code, expect, interval };
+    // (this server's own join page, nothing else: a link elsewhere is not opened for it)
+    const link = typeof b.link === "string" && b.link.startsWith(`${server}/c/`) && b.link.length <= 512 ? b.link : null;
+    this.pending = { server, userCode: b.user_code, qr: b.qr, expiresAt: this.now() + Math.min(3600, Number(b.expires_in) || 600) * 1000, state: "waiting", deviceCode: b.device_code, expect, interval, hasLink: link !== null };
     this.log(`[account] join code asked of ${server}${expect ? " (an account is expected)" : ""}`);
     this.schedulePoll();
-    return this.status().pending!;
+    return { ...this.status().pending!, link };
   }
 
   private schedulePoll() {
@@ -504,10 +524,14 @@ export class AccountMember {
           idp: { ...(typeof c.idp?.name === "string" ? { name: c.idp.name.slice(0, 64) } : {}), ...(typeof c.idp?.sub === "string" ? { sub: c.idp.sub.slice(0, 255) } : {}) },
           ...(typeof c.by === "string" ? { by: c.by.slice(0, 64) } : {}),
         };
-        this.log(`[account] join: approved by account ${short(c.account.id)}${p.claimant.account.name ? ` (${p.claimant.account.name})` : ""}; ${p.expect ? "checking it is the expected one" : "waiting for the confirmation on this computer"}`);
-        // told beforehand which account may have it: that one's approval needs nobody here
+        // approved through this computer's own link (only it was given that): whoever did had it from here
+        p.computerLink = p.hasLink && r.body.computerLink === true;
         const e = p.expect;
-        if (e && (e.account === undefined || e.account === c.account.id) && (e.sub === undefined || e.sub === p.claimant.idp?.sub)) {
+        const expected = e ? (e.account === undefined || e.account === c.account.id) && (e.sub === undefined || e.sub === p.claimant.idp?.sub) : null;
+        this.log(`[account] join: approved by account ${short(c.account.id)}${p.claimant.account.name ? ` (${p.claimant.account.name})` : ""}${p.computerLink ? " through this computer's own link" : ""}; ${e ? (expected ? "the expected one: confirming" : "not the expected one") : p.computerLink ? "confirming" : "waiting for the confirmation on this computer"}`);
+        // told beforehand which account may have it: that one's approval needs nobody here, another one's never counts
+        // (the link or not); not told: the link's approval needs nobody here, a phone's waits for the person here
+        if (expected ?? p.computerLink) {
           await this.confirmJoin().catch((err: Error) => this.log(`[account] join: the confirmation failed (${err.message})`));
         }
         return;
@@ -783,6 +807,12 @@ export class AccountMember {
     this.o.onChange?.();
     this.log(`[account] revocation list #${list.version}: ${list.devices.length} device(s)${list.disabled !== null ? ", the account is disabled" : ""}`);
   }
+}
+
+/** This OS, as a person calls it. */
+function platformName(): string {
+  const p = osPlatform();
+  return p === "darwin" ? "macOS" : p === "win32" ? "Windows" : p === "linux" ? "Linux" : p;
 }
 
 function selfBody(s: ComputerSelf) {

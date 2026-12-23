@@ -630,11 +630,17 @@ test("what an account brings its computers: the relay, and a push token of the c
   assert.equal((await computerCall(bare, j2.k, "GET", "/v1/computer/services")).status, 404);
 });
 
-test("no pages: the old /c approval pages and a sign-in back to a computer's own page are gone", async () => {
+test("old pages: the old /c approval routes and a sign-in back to a computer's own page are gone (/c/<code> is the join page)", async () => {
   const h = await harness();
   const e = await enroll(h, linkKey());
   const code = e.body.user_code.replace("-", "");
-  for (const path of ["/c", `/c/${code}`, `/C/${code}`]) assert.equal((await get(`${h.url}${path}`)).status, 404, path);
+  assert.equal((await get(`${h.url}/c`)).status, 404);
+  // the join page (test/join-page.test.ts): not signed in, to the IdP
+  for (const path of [`/c/${code}`, `/C/${code}`]) {
+    const r = await get(`${h.url}${path}`);
+    assert.equal(r.status, 302, path);
+    assert.ok(r.headers.get("location")!.startsWith(h.idp.issuer), path);
+  }
   assert.equal((await post(`${h.url}/c/${code}/approve`, {})).status, 404);
   // next= and computer= are no sign-in of their own: without a registered redirect, refused
   assert.equal((await get(`${h.url}/v1/signin?next=${encodeURIComponent(`/c/${code}`)}`)).status, 400);

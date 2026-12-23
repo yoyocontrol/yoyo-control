@@ -27,11 +27,16 @@
 //   POST /v1/computers/enroll|poll|confirm|decline    (the computer; poll / confirm / decline by its device code)
 //   POST /v1/computers/join    (the computer, with a join key the admin made: no approval)
 //   GET  /v1/computers/lookup, POST /v1/computers/approve   (a signed-in app or hosted web client)
+//   GET|POST /c/<code>[?o=]    the join page: a browser signs in (the OpenID provider, as an app does), sees which
+//                                computer asks and approves it. The link with `o` (the computer's own: enroll gives it)
+//                                needs no confirmation on the computer
 //   GET  /v1/computer/revocations, POST /v1/computer/update|leave   (a member computer, signed with its Link key)
 //   GET  /v1/computer/services      (the same: the relay, push relay, speech and signaling its account brings it)
 //
-// No pages of its own (2026-11-20): a computer's join is approved in a client (the app, the hosted web client), the
-// sign-in's few words of error are all the HTML it answers.
+// One page of its own (2026-12-21): the join page, `/c/<code>` — rendered here, no script, not to be framed, its form
+// with a CSRF token, its sign-in a short one of its own (no device, no device session) that goes back to that page
+// only. Otherwise a computer's join is approved in a client (the app, the hosted web client), and the sign-in's few
+// words of error are the rest of the HTML it answers.
 //
 // Logs: events, statuses, account / device ids (random, shortened), Link ids' first 8 characters, a short hash of a
 // `sub` when a sign-in is refused. Never a token, a code, a state, a refresh token, an id_token or a query string.
@@ -44,7 +49,7 @@ import { allowed } from "./config.js";
 import type { KeyRing } from "./keys.js";
 import { cleanText, IdpError, type Idp } from "./oidc.js";
 import { APPLE_ISSUER, cachedAppleKeys, revokeAppleGrant, verifyIdentityToken, verifyStoreKit, type AppleKeys, type StoreTransaction } from "./apple.js";
-import { randomId, sha256, type Account, type Computer, type EmailCode, type Enrollment, type Session, type Store } from "./store.js";
+import { randomId, sha256, type Account, type Computer, type EmailCode, type Enrollment, type PageSession, type Session, type Signin, type Store } from "./store.js";
 import { codeHash, codeMail, decoyHash, hashPassword, newCode as newEmailCode, normalizeEmail, passwordProblem, verifyPassword, type CodePurpose } from "./password.js";
 import { signRevocationList, signServiceToken, signTicket, TICKET_TTL_S } from "./ticket.js";
 
@@ -66,6 +71,8 @@ export const JOIN_TTL_MS = 10 * 60_000;
 export const APP_JOIN_KEY_TTL_MS = 10 * 60_000;
 /** What a computer says of itself for its product's clients (`info`, a JSON object): this many bytes at most. */
 export const INFO_MAX = 2048;
+/** The join page's sign-in (a cookie): this long, only to approve joins. */
+export const PAGE_SESSION_TTL_MS = 15 * 60_000;
 /** After an approval the computer has this long to confirm it on its own screen. */
 export const JOIN_CONFIRM_MS = 10 * 60_000;
 export const POLL_INTERVAL_S = 2;
@@ -147,6 +154,10 @@ const eq = (a: string, b: string) => {
 const short = (id: string) => `${id.slice(0, 10)}…`;
 const subTag = (iss: string, sub: string) => sha256(`${iss}|${sub}`).slice(0, 8);
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+/** The computer's link secret (`o`): 32 random bytes, base64url. */
+const OPENER_RE = /^[A-Za-z0-9_-]{43}$/;
+/** The join page's path: `/c/<code>` (the QR's upper-case `/C/<code>` too; the code as typed, with its dash). */
+const JOIN_PAGE_RE = /^\/[cC]\/([A-Za-z-]{8,12})$/;
 
 /** True when `sig` (base64url) is Link id `id`'s (hex of an Ed25519 public key) signature over `text`. */
 export function verifyLinkSignature(id: string, text: string, sig: string): boolean {
@@ -299,7 +310,7 @@ export class AccountService {
     res.end(JSON.stringify(body));
   }
 
-  private page(res: ServerResponse, status: number, title: string, body: string, headers: Record<string, string> = {}) {
+  private page(res: ServerResponse, status: number, title: string, body: string, headers: Record<string, string> = {}, lang = "en") {
     res.writeHead(status, {
       "content-type": "text/html; charset=utf-8",
       ...SECURITY_HEADERS,
@@ -307,14 +318,15 @@ export class AccountService {
       ...headers,
     });
     res.end(
-      `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title>` +
-        `<style>body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem}code{font-size:1.1em}button{font:inherit;padding:.5rem 1rem}dt{color:#666}</style></head>` +
+      `<!doctype html><html lang="${esc(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title>` +
+        `<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem}code{font-size:1.1em}` +
+        `button{font:inherit;font-weight:600;padding:.6rem 1.6rem;border:0;border-radius:.5rem;background:#1a6dff;color:#fff;cursor:pointer}dt{color:#777}dd{margin:0 0 .5rem}.note{color:#777;font-size:.9em}</style></head>` +
         `<body><h1>${esc(title)}</h1>${body}</body></html>`,
     );
   }
 
-  private redirect(res: ServerResponse, location: string, headers: Record<string, string> = {}) {
-    res.writeHead(302, { location, ...SECURITY_HEADERS, ...headers });
+  private redirect(res: ServerResponse, location: string, headers: Record<string, string> = {}, status = 302) {
+    res.writeHead(status, { location, ...SECURITY_HEADERS, ...headers });
     res.end();
   }
 
@@ -440,7 +452,7 @@ export class AccountService {
       return this.page(res, 404, "No sign-in here", "<p>This account server signs in from its apps only.</p>");
     }
     if (method === "GET" && path === "/v1/signin") return this.signin(url, res, ipKey);
-    if (method === "GET" && path === "/v1/callback") return this.callback(url, res, ipKey);
+    if (method === "GET" && path === "/v1/callback") return this.callback(req, url, res, ipKey);
     if (method === "POST" && path === "/v1/auth/apple" && this.cfg.apple) return send(200, await this.appleSignIn(req, ipKey));
     if (method === "POST" && path.startsWith("/v1/auth/password") && this.cfg.password) {
       if (path === "/v1/auth/password") return send(200, await this.passwordSignIn(req, ipKey));
@@ -469,6 +481,10 @@ export class AccountService {
 
     // a member computer, signed with its Link key
     if (path.startsWith("/v1/computer/")) return send(200, await this.computerRequest(req, url, method));
+
+    // the join page (a browser)
+    const jp = JOIN_PAGE_RE.exec(path);
+    if (jp && (method === "GET" || method === "POST")) return this.joinPage(req, res, url, method, jp[1]!, ipKey);
 
     // a signed-in device
     if (path.startsWith("/v1/")) {
@@ -577,7 +593,7 @@ export class AccountService {
     return this.redirect(res, to);
   }
 
-  private async callback(url: URL, res: ServerResponse, ipKey: string) {
+  private async callback(req: IncomingMessage, url: URL, res: ServerResponse, ipKey: string) {
     const p = url.searchParams;
     const wait = this.callbacks.take(ipKey);
     if (wait) {
@@ -586,7 +602,8 @@ export class AccountService {
     }
     const now = this.now();
     const s = this.store.takeSignin(p.get("state") ?? "", now);
-    // (only an app's or a hosted web client's: a sign-in of the pages this server no longer has is no sign-in)
+    if (s?.kind === "page") return this.pageCallback(req, p, s, res);
+    // (only an app's, a hosted web client's or the join page's: a sign-in of the pages this server no longer has is no sign-in)
     if (!s || s.kind !== "app") {
       this.refuse("callbacks with an unknown or expired state");
       return this.page(res, 400, "This sign-in has expired", "<p>Start again from the app or the page you came from.</p>");
@@ -1314,6 +1331,8 @@ export class AccountService {
     const name = typeof b.name === "string" ? cleanText(b.name, 64) : "";
     if (!name) throw new HttpError(400, "invalid_request", "name");
     const f = computerFields(b);
+    // (what it runs, as the join page shows it: "Windows", "macOS"…)
+    const platform = typeof b.platform === "string" ? cleanText(b.platform, 32) || null : null;
     let expect: { account?: string; sub?: string } | null = null;
     if (b.expect !== undefined && b.expect !== null) {
       const e = b.expect as Record<string, unknown>;
@@ -1329,6 +1348,9 @@ export class AccountService {
       }
     }
     const deviceCode = randomBytes(32).toString("base64url");
+    // the computer's own link secret: the join page with it needs nobody at the computer to confirm (only the computer
+    // was given it, so whoever opens that link got it from the computer); once, within JOIN_TTL_MS
+    const opener = randomBytes(32).toString("base64url");
     let code = "";
     for (let i = 0; i < 5 && !code; i++) {
       const c = newCode();
@@ -1336,8 +1358,8 @@ export class AccountService {
     }
     if (!code) throw new HttpError(503, "temporarily_unavailable");
     this.store.run(
-      "INSERT INTO enrollments (id, device_code_hash, user_code, link_id, name, fingerprint, relays, direct, origins, signal, info, expect, ip, created_at, expires_at, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'pending')",
-      randomId("e_", 12), sha256(deviceCode), code, linkId, name, f.fingerprint ?? null, JSON.stringify(f.relays ?? []), JSON.stringify(f.direct ?? []), JSON.stringify(f.origins ?? []), f.signal ?? null, f.info ?? null, expect ? JSON.stringify(expect) : null, ip, now, now + JOIN_TTL_MS,
+      "INSERT INTO enrollments (id, device_code_hash, user_code, link_id, name, fingerprint, relays, direct, origins, signal, info, expect, ip, created_at, expires_at, status, platform, opener_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'pending', ?, ?)",
+      randomId("e_", 12), sha256(deviceCode), code, linkId, name, f.fingerprint ?? null, JSON.stringify(f.relays ?? []), JSON.stringify(f.direct ?? []), JSON.stringify(f.origins ?? []), f.signal ?? null, f.info ?? null, expect ? JSON.stringify(expect) : null, ip, now, now + JOIN_TTL_MS, platform, sha256(opener),
     );
     this.log(`[account] join code for ${linkId.slice(0, 8)}${expect ? " (expects an account)" : ""}`);
     const host = new URL(this.cfg.publicUrl);
@@ -1347,6 +1369,10 @@ export class AccountService {
       // the QR's text, for the app's scanner (no page answers at it): all upper case, so it fits QR's alphanumeric
       // mode (v2 at level M for a short host); the app reads this server and the code from it
       qr: `${host.protocol.toUpperCase()}//${host.host.toUpperCase()}/C/${code}`,
+      // the computer's own: the join page with it (`link`, for this computer to open in its browser, or to print where
+      // only its person sees it) — an approval there needs no confirmation on the computer. Never shown as the QR
+      o: opener,
+      link: `${this.cfg.publicUrl}/c/${code}?o=${opener}`,
       expires_in: JOIN_TTL_MS / 1000,
       interval: POLL_INTERVAL_S,
     };
@@ -1355,10 +1381,15 @@ export class AccountService {
   /** The open enrollment of a code typed or scanned on a phone, counting wrong ones against the session, the address
    *  and the account; 404 for a wrong code, 429 once over. */
   private codeTarget(a: Authed, raw: string, ipKey: string): Enrollment {
+    return this.enrollmentFor(a.session.id, a.account, raw, ipKey);
+  }
+
+  /** codeTarget for a sign-in of any kind (`session`: its id, the wrong-code count's key). */
+  private enrollmentFor(session: string, account: Account, raw: string, ipKey: string): Enrollment {
     const keys: [FailureLimiter, string][] = [
-      [this.codeFailSession, a.session.id],
+      [this.codeFailSession, session],
       [this.codeFailAddress, ipKey],
-      [this.codeFailAccount, a.account.id],
+      [this.codeFailAccount, account.id],
     ];
     for (const [l, k] of keys) {
       const w = l.blockedFor(k);
@@ -1370,7 +1401,7 @@ export class AccountService {
     const code = normCode(raw);
     const e = validCode(code) ? this.store.enrollmentOfCode(code) : undefined;
     const now = this.now();
-    const visible = e && e.expires_at > now && (e.status === "pending" || e.approved_account === a.account.id);
+    const visible = e && e.expires_at > now && (e.status === "pending" || e.approved_account === account.id);
     if (!e || !visible) {
       for (const [l, k] of keys) l.fail(k);
       this.refuse("wrong or expired join codes");
@@ -1386,6 +1417,7 @@ export class AccountService {
       computer: { linkId: e.link_id, name: e.name, fingerprint: e.fingerprint },
       requestedAt: e.created_at,
       from: e.ip,
+      ...(e.platform ? { platform: e.platform } : {}),
       expiresIn: Math.max(0, Math.round((e.expires_at - this.now()) / 1000)),
       status: e.status,
       expectsAccount: expect !== null,
@@ -1396,26 +1428,47 @@ export class AccountService {
 
   private approve(a: Authed, raw: string, ipKey: string) {
     const e = this.codeTarget(a, raw, ipKey);
+    const dev = a.session.device_id ? this.store.device(a.session.device_id) : undefined;
+    this.approveEnrollment(e, a.account, dev?.name ?? "a device", null, `device ${dev ? short(dev.id) : "?"}`);
+    return { status: "approved", computer: { linkId: e.link_id, name: e.name }, next: "confirm on the computer" };
+  }
+
+  /**
+   * The one approval of a join code, from the app, the hosted web client or the join page: `account` agrees to have
+   * the computer. `opener`: the computer's own link secret the join page was opened with — right, unused and in time,
+   * it makes this approval need no confirmation on the computer; wrong: refused (410 `link_expired`).
+   */
+  private approveEnrollment(e: Enrollment, account: Account, by: string, opener: string | null, how: string) {
     if (e.status !== "pending") throw new HttpError(409, "already_approved", "this code was already approved");
+    if (opener !== null && !this.openerOk(e, opener)) throw new HttpError(410, "link_expired", "this link was used or ran out: start again on the computer");
     const expect = e.expect ? (JSON.parse(e.expect) as { account?: string; sub?: string }) : null;
-    if (expect && !expectMatches(expect, a.account)) {
-      this.log(`[account] join ${e.link_id.slice(0, 8)}: approval by ${short(a.account.id)} refused (the computer expects another account)`);
+    if (expect && !expectMatches(expect, account)) {
+      this.log(`[account] join ${e.link_id.slice(0, 8)}: approval by ${short(account.id)} refused (the computer expects another account)`);
       throw new HttpError(403, "wrong_account", "this computer was set up to join another account");
     }
     const existing = this.store.computer(e.link_id);
-    if ((!existing || existing.account_id !== a.account.id) && this.store.countComputers(a.account.id) >= this.l.computersPerAccount) {
+    if ((!existing || existing.account_id !== account.id) && this.store.countComputers(account.id) >= this.l.computersPerAccount) {
       throw new HttpError(403, "too_many_computers", `an account has ${this.l.computersPerAccount} computers at most`);
     }
     const now = this.now();
-    const dev = a.session.device_id ? this.store.device(a.session.device_id) : undefined;
-    // the first approval wins; a second one (another phone, another account, the same code at once) gets 409
-    const won = this.store.run(
-      "UPDATE enrollments SET status = 'approved', approved_account = ?, approved_device_name = ?, approved_at = ?, expires_at = max(expires_at, ?) WHERE id = ? AND status = 'pending' AND expires_at > ?",
-      a.account.id, dev?.name ?? "a device", now, now + JOIN_CONFIRM_MS, e.id, now,
-    );
+    // the first approval wins; a second one (another phone, another account, the same code at once) gets 409. The
+    // link secret is used up by it (and checked again here: two tabs at once, one wins)
+    const won = opener === null
+      ? this.store.run(
+          "UPDATE enrollments SET status = 'approved', approved_account = ?, approved_device_name = ?, approved_at = ?, expires_at = max(expires_at, ?) WHERE id = ? AND status = 'pending' AND expires_at > ?",
+          account.id, by, now, now + JOIN_CONFIRM_MS, e.id, now,
+        )
+      : this.store.run(
+          "UPDATE enrollments SET status = 'approved', approved_account = ?, approved_device_name = ?, approved_at = ?, expires_at = max(expires_at, ?), opener_hash = NULL, by_opener = 1 WHERE id = ? AND status = 'pending' AND expires_at > ? AND opener_hash = ? AND created_at > ?",
+          account.id, by, now, now + JOIN_CONFIRM_MS, e.id, now, sha256(opener), now - JOIN_TTL_MS,
+        );
     if (!won) throw new HttpError(409, "already_approved", "this code was already approved");
-    this.log(`[account] join ${e.link_id.slice(0, 8)}: approved by ${short(a.account.id)} (device ${dev ? short(dev.id) : "?"})`);
-    return { status: "approved", computer: { linkId: e.link_id, name: e.name }, next: "confirm on the computer" };
+    this.log(`[account] join ${e.link_id.slice(0, 8)}: approved by ${short(account.id)} (${how})${opener !== null ? " through the computer's own link" : ""}`);
+  }
+
+  /** The computer's link secret: this code's, not used yet, within JOIN_TTL_MS of the code. */
+  private openerOk(e: Enrollment, opener: string): boolean {
+    return OPENER_RE.test(opener) && e.opener_hash !== null && eq(sha256(opener), e.opener_hash) && this.now() < e.created_at + JOIN_TTL_MS;
   }
 
   private async deviceCodeEnrollment(req: IncomingMessage): Promise<{ e: Enrollment; b: Record<string, unknown>; deviceCode: string }> {
@@ -1449,6 +1502,9 @@ export class AccountService {
         claimant: { account: { id: a.id, name: a.name }, idp: { issuer: a.iss, name: this.idpNameOf(a), sub: a.sub }, approvedAt: e.approved_at, by: e.approved_device_name },
         server: { url: this.cfg.publicUrl, keys: this.deps.ring.jwks() },
         confirmBy: e.expires_at,
+        // approved on the join page through this computer's own link (`o`): whoever did had the link from the computer
+        // itself, so it needs nobody there to confirm (`expect`, if it gave one, still holds: the server checked it)
+        computerLink: e.by_opener === 1,
       },
     };
   }
@@ -1543,6 +1599,205 @@ export class AccountService {
     this.store.run("UPDATE enrollments SET status = 'declined' WHERE id = ? AND status IN ('pending','approved')", e.id);
     this.log(`[account] join ${e.link_id.slice(0, 8)}: declined on the computer`);
     return { ok: true };
+  }
+
+  // --------------------------------------------------------------------------- the join page
+
+  /**
+   * `GET|POST /c/<code>[?o=]`: a computer's join approved in a browser. Not signed in: through the OpenID provider (the
+   * same sign-in as an app's) and back to this page — only to `/c/<that code>` on this server, made from the code it
+   * started with. Signed in: which computer asks (its name, platform, the address it asked from) and one button; the
+   * form carries its sign-in's CSRF token and posts only from this origin. The page's sign-in is its own (a cookie,
+   * PAGE_SESSION_TTL_MS): no device, no device session. With the computer's own link secret (`o`) the approval needs
+   * nobody at the computer to confirm it; without it (the QR's `/C/<code>`, a code typed in) it does, as from the app.
+   */
+  private async joinPage(req: IncomingMessage, res: ServerResponse, url: URL, method: string, rawCode: string, ipKey: string) {
+    const t = joinWords(req);
+    const show = (status: number, title: string, body: string, headers: Record<string, string> = {}) => this.page(res, status, title, body, headers, t.lang);
+    const code = normCode(rawCode);
+    if (!validCode(code)) {
+      req.resume();
+      return show(404, t.noCode, `<p>${t.noCodeText}</p>`);
+    }
+    const b = method === "POST" ? await this.readBody(req) : (req.resume(), {} as Record<string, unknown>);
+    const rawO = method === "POST" ? b.o : url.searchParams.get("o");
+    const o = typeof rawO === "string" && rawO ? rawO : null;
+    if (o !== null && !OPENER_RE.test(o)) return show(410, t.linkGone, `<p>${t.linkGoneText}</p>`);
+    const here = `/c/${code}${o ? `?o=${o}` : ""}`;
+    const ps = this.pageSessionOf(req);
+
+    if (method === "POST") {
+      // (the CSRF token is the guard; the origin is checked too, for a browser that says it)
+      if (!this.sameOriginPost(req)) {
+        this.refuse("join page approvals from another site");
+        return show(403, t.refused, `<p>${t.refusedText}</p>`);
+      }
+      // the page's sign-in ran out between showing and posting: sign in again, back to the same page
+      if (!ps) return this.redirect(res, here, {}, 303);
+      if (typeof b.csrf !== "string" || !eq(b.csrf, ps.session.csrf)) {
+        this.refuse("join page approvals without their CSRF token");
+        return show(403, t.refused, `<p>${t.refusedText}</p>`);
+      }
+    } else if (!ps) return this.startPageSignin(res, code, o, ipKey, t);
+
+    const a = ps!.account;
+    let e: Enrollment;
+    try {
+      e = this.enrollmentFor(ps!.session.id, a, code, ipKey);
+    } catch (err) {
+      if (err instanceof HttpError && err.status === 429) return show(429, t.slow, `<p>${t.slowText}</p>`, err.headers);
+      return show(404, t.noCode, `<p>${t.noCodeText}</p>`);
+    }
+    const done = (x: Enrollment) => show(200, t.doneTitle, `<p>${x.status === "confirmed" ? t.doneIn(esc(x.name)) : x.by_opener === 1 ? t.doneLink(esc(x.name)) : t.doneConfirm(esc(x.name))}</p>`);
+    // (already approved by this account — this page a moment ago, a reload: what happens next, or that it is in)
+    if (e.status === "approved" || e.status === "confirmed") return done(e);
+    if (o !== null && !this.openerOk(e, o)) return show(410, t.linkGone, `<p>${t.linkGoneText}</p>`);
+    const expect = e.expect ? (JSON.parse(e.expect) as { account?: string; sub?: string }) : null;
+    if (expect && !expectMatches(expect, a)) {
+      this.refuse("join page approvals by an account the computer does not expect");
+      return show(403, t.wrongAccount, `<p>${t.wrongAccountText(esc(a.name ?? t.yourAccount))}</p>`);
+    }
+
+    if (method === "GET") {
+      const ago = Math.max(0, Math.floor((this.now() - e.created_at) / 60_000));
+      const body =
+        `<p>${t.question({ name: esc(e.name), platform: e.platform ? esc(e.platform) : null, ip: esc(e.ip), ago, account: esc(a.name ?? t.yourAccount) })}</p>` +
+        `<dl><dt>${t.codeLabel}</dt><dd><code>${showCode(code)}</code></dd><dt>${t.signedInLabel}</dt><dd>${esc(a.name ?? t.yourAccount)} · ${esc(this.idpNameOf(a))}</dd></dl>` +
+        (o === null ? `<p class="note">${t.confirmNote}</p>` : "") +
+        `<form method="post" action="/c/${code}"><input type="hidden" name="csrf" value="${esc(ps!.session.csrf)}">` +
+        (o !== null ? `<input type="hidden" name="o" value="${esc(o)}">` : "") +
+        `<button type="submit">${t.join}</button></form>` +
+        `<p class="note">${t.notYou}</p>`;
+      // (same-origin: the form's post says its origin — a no-referrer page's says "null")
+      return show(200, t.title, body, { "referrer-policy": "same-origin" });
+    }
+
+    try {
+      this.approveEnrollment(e, a, t.by, o, `the join page, ${short(ps!.session.id)}`);
+    } catch (err) {
+      if (!(err instanceof HttpError)) throw err;
+      if (err.error === "link_expired") return show(410, t.linkGone, `<p>${t.linkGoneText}</p>`);
+      if (err.error === "wrong_account") return show(403, t.wrongAccount, `<p>${t.wrongAccountText(esc(a.name ?? t.yourAccount))}</p>`);
+      if (err.error === "too_many_computers") return show(403, t.tooMany, `<p>${t.tooManyText(this.l.computersPerAccount)}</p>`);
+      const now = this.store.enrollmentOfCode(code);
+      if ((now?.status === "approved" || now?.status === "confirmed") && now.approved_account === a.id) return done(now);
+      return show(409, t.taken, `<p>${t.takenText}</p>`);
+    }
+    return done(this.store.enrollmentOfCode(code)!);
+  }
+
+  /** The join page's sign-in from this request's cookie, its account still there. */
+  private pageSessionOf(req: IncomingMessage): { session: PageSession; account: Account } | null {
+    const token = this.cookie(req, "jp");
+    const session = token ? this.store.pageSession(token, this.now()) : undefined;
+    const account = session ? this.store.account(session.account_id) : undefined;
+    return session && account && account.disabled_at === null ? { session, account } : null;
+  }
+
+  private sameOriginPost(req: IncomingMessage): boolean {
+    const site = req.headers["sec-fetch-site"];
+    if (typeof site === "string" && site !== "same-origin") return false;
+    const origin = req.headers.origin;
+    return origin === undefined || origin === new URL(this.cfg.publicUrl).origin;
+  }
+
+  /** The join page's cookies: `jl` binds a sign-in on its way to the browser that started it, `jp` is the page's
+   *  sign-in. HttpOnly, SameSite=Lax (the provider's redirect back is a top-level GET), `__Host-` over https. */
+  private cookieName(what: "jl" | "jp") {
+    return `${this.cfg.publicUrl.startsWith("https:") ? "__Host-" : ""}${this.cfg.wire.ns}_${what}`;
+  }
+  private setCookie(what: "jl" | "jp", value: string, maxAgeS: number) {
+    return `${this.cookieName(what)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeS}${this.cfg.publicUrl.startsWith("https:") ? "; Secure" : ""}`;
+  }
+  private cookie(req: IncomingMessage, what: "jl" | "jp"): string | null {
+    const name = this.cookieName(what);
+    for (const part of (req.headers.cookie ?? "").split(";")) {
+      const i = part.indexOf("=");
+      if (i > 0 && part.slice(0, i).trim() === name) {
+        const v = part.slice(i + 1).trim();
+        return /^[A-Za-z0-9_-]{43}$/.test(v) ? v : null;
+      }
+    }
+    return null;
+  }
+
+  private async startPageSignin(res: ServerResponse, code: string, o: string | null, ipKey: string, t: JoinWords) {
+    const show = (status: number, title: string, body: string, headers: Record<string, string> = {}) => this.page(res, status, title, body, headers, t.lang);
+    if (!this.deps.idp) return show(200, t.title, `<p>${t.appOnly(showCode(code))}</p>`);
+    const wait = this.signins.take(ipKey);
+    if (wait) {
+      this.refuse("sign-ins over the limit");
+      return show(429, t.slow, `<p>${t.slowText}</p>`, { "retry-after": String(wait) });
+    }
+    const now = this.now();
+    if (this.store.countSignins(now) >= this.l.signinsOpenMax) return show(503, t.busy, `<p>${t.busyText}</p>`);
+    const state = randomBytes(32).toString("base64url");
+    const verifier = randomBytes(32).toString("base64url");
+    const nonce = randomBytes(16).toString("base64url");
+    let to: string;
+    try {
+      to = await this.deps.idp.authorizationUrl({ state, nonce, challenge: s256(verifier) });
+    } catch (e) {
+      this.log(`[account] join page sign-in: the IdP is not reachable (${(e as Error).message.slice(0, 120)})`);
+      return show(503, t.busy, `<p>${t.busyText}</p>`);
+    }
+    const bind = randomBytes(32).toString("base64url");
+    // (where it goes back to is made from the code alone, at the callback: this server's /c/<code>, nowhere else)
+    this.store.putSignin({ state, verifier, nonce, client_state: o ?? "", created_at: now, expires_at: now + SIGNIN_TTL_MS, bind: sha256(bind), kind: "page", redirect_uri: "", challenge: "", computer: code });
+    return this.redirect(res, to, { "set-cookie": this.setCookie("jl", bind, SIGNIN_TTL_MS / 1000) });
+  }
+
+  /** The provider's answer to a join page's sign-in: the page's own sign-in, and back to `/c/<code>`. */
+  private async pageCallback(req: IncomingMessage, p: URLSearchParams, s: Signin, res: ServerResponse) {
+    const t = joinWords(req);
+    const code = s.computer ?? "";
+    const o = s.client_state;
+    if (!validCode(code) || (o !== "" && !OPENER_RE.test(o))) return this.page(res, 400, t.expired, `<p>${t.linkGoneText}</p>`, {}, t.lang);
+    const back = `${this.cfg.publicUrl}/c/${code}${o ? `?o=${o}` : ""}`;
+    const again = `<p><a href="/c/${code}${o ? `?o=${esc(o)}` : ""}">${t.tryAgain}</a></p>`;
+    const clear = `${this.setCookie("jl", "", 0)}`;
+    const fail = (status: number, text: string) => this.page(res, status, t.signinFailed, `<p>${text}</p>${again}`, { "set-cookie": clear }, t.lang);
+    // the browser that started it, only (somebody else's callback link opened here signs nobody in)
+    const bind = this.cookie(req, "jl");
+    if (!bind || !eq(sha256(bind), s.bind)) {
+      this.refuse("join page sign-ins back in another browser");
+      return fail(400, t.expiredText);
+    }
+    const idpError = p.get("error");
+    if (idpError) {
+      this.log(`[account] join page sign-in: the IdP said ${IDP_ERRORS.has(idpError) ? idpError : "an error"}`);
+      return fail(400, t.signinFailedText);
+    }
+    const idp = this.deps.idp!;
+    if (!(await idp.callbackIssOk(p.get("iss")))) {
+      this.log("[account] join page sign-in: the callback's iss is not the IdP's (a mix-up?)");
+      return fail(400, t.signinFailedText);
+    }
+    let identity;
+    try {
+      ({ identity } = await idp.exchange(p.get("code") ?? "", s.verifier, s.nonce));
+    } catch (e) {
+      this.log(`[account] join page sign-in: ${e instanceof IdpError ? e.message : `failed (${(e as Error).name})`}`);
+      return fail(502, t.signinFailedText);
+    }
+    if (identity.iss !== this.cfg.issuer) {
+      this.log("[account] join page sign-in: the id_token's issuer is not the configured one");
+      return fail(400, t.signinFailedText);
+    }
+    if (!allowed(this.cfg.allow, this.cfg.issuer, identity)) {
+      this.log(`[account] join page sign-in refused: not on the allow-list (sub #${subTag(identity.iss, identity.sub)})`);
+      return fail(403, t.notAllowedText);
+    }
+    const now = this.now();
+    const got = this.store.signInAccount(identity.iss, identity.sub, identity.name, now);
+    if ("refused" in got) {
+      this.log(`[account] join page sign-in refused: the account is ${got.refused} (sub #${subTag(identity.iss, identity.sub)})`);
+      return fail(403, t.notAllowedText);
+    }
+    const { token, session } = this.store.createPageSession(got.account.id, now, PAGE_SESSION_TTL_MS);
+    this.log(`[account] join page sign-in ${short(got.account.id)} (${short(session.id)})`);
+    res.setHeader("set-cookie", [clear, this.setCookie("jp", token, PAGE_SESSION_TTL_MS / 1000)]);
+    return this.redirect(res, back);
   }
 
   // --------------------------------------------------------------------------- what the account brings a computer
@@ -1754,4 +2009,93 @@ function computerFields(b: Record<string, unknown>): { fingerprint?: string | nu
 
 function computerBody(c: Computer) {
   return { linkId: c.link_id, name: c.name, fingerprint: c.fingerprint, relays: JSON.parse(c.relays) as string[], direct: JSON.parse(c.direct) as string[], signal: c.signal ?? null, info: c.info ? (JSON.parse(c.info) as Record<string, unknown>) : null, joinedAt: c.joined_at, updatedAt: c.updated_at };
+}
+
+/** The join page's words, in the browser's first language: Simplified Chinese for zh*, else English. Every value put
+ *  in is escaped by the caller. */
+type JoinWords = ReturnType<typeof joinWords>;
+function joinWords(req: IncomingMessage) {
+  const zh = /^\s*zh\b/i.test(String(req.headers["accept-language"] ?? ""));
+  const when = (ago: number) => (zh ? (ago < 1 ? "刚才" : `${ago} 分钟前`) : ago < 1 ? "just now" : `${ago} min ago`);
+  return zh
+    ? {
+        lang: "zh-CN",
+        title: "加入账号",
+        question: (x: { name: string; platform: string | null; ip: string; ago: number; account: string }) =>
+          `把「<b>${x.name}</b>」（${x.platform ? `${x.platform}，` : ""}${when(x.ago)}从 ${x.ip} 发起）加入你的账号「<b>${x.account}</b>」？`,
+        codeLabel: "电脑上显示的码",
+        signedInLabel: "你登录的是",
+        confirmNote: "同意后，还要在电脑上确认一次。",
+        join: "加入",
+        notYou: "不是你在这台电脑上发起的？关掉这一页就好，什么都不会发生。",
+        by: "浏览器",
+        yourAccount: "你的账号",
+        doneTitle: "已同意",
+        doneLink: (name: string) => `「${name}」几秒内就会加入你的账号。可以关掉这一页了。`,
+        doneConfirm: (name: string) => `回到「${name}」上确认一次（会显示你的名字），它就加入你的账号了。`,
+        doneIn: (name: string) => `「${name}」已经在你的账号里了。`,
+        noCode: "没有这个加入码",
+        noCodeText: "这个加入码不对，或者已经过期了。在电脑上重新开始加入。",
+        linkGone: "这个链接已失效",
+        linkGoneText: "这个链接用过了，或者已经过期（10 分钟）。在电脑上重新开始加入。",
+        wrongAccount: "不是这个账号",
+        wrongAccountText: (account: string) => `这台电脑设定了只加入另一个账号，「${account}」不能同意。`,
+        tooMany: "电脑太多了",
+        tooManyText: (n: number) => `一个账号最多 ${n} 台电脑。先移除一台。`,
+        taken: "已经有人同意了",
+        takenText: "这个加入码已经被同意过了。",
+        refused: "没有同意",
+        refusedText: "这次提交不是从这一页来的。重新打开电脑给的链接再试。",
+        slow: "太频繁了",
+        slowText: "等一分钟再试。",
+        busy: "现在登录不了",
+        busyText: "登录服务暂时连不上。过一分钟再试。",
+        expired: "这次登录已过期",
+        expiredText: "这次登录不是在这个浏览器里开始的，或者已经过期。",
+        signinFailed: "没有登录",
+        signinFailedText: "登录没有完成。",
+        notAllowedText: "这个账号不能在这里登录。",
+        tryAgain: "重新登录",
+        appOnly: (code: string) => `这个账号服务器只能从 App 登录。在 App 里输入加入码 <code>${code}</code>。`,
+      }
+    : {
+        lang: "en",
+        title: "Join your account",
+        question: (x: { name: string; platform: string | null; ip: string; ago: number; account: string }) =>
+          `Add “<b>${x.name}</b>” (${x.platform ? `${x.platform}, ` : ""}from ${x.ip}, ${when(x.ago)}) to your account “<b>${x.account}</b>”?`,
+        codeLabel: "The code on the computer",
+        signedInLabel: "Signed in as",
+        confirmNote: "After you join it, confirm once more on the computer.",
+        join: "Join",
+        notYou: "Didn’t start this on that computer? Just close this page: nothing happens.",
+        by: "Browser",
+        yourAccount: "your account",
+        doneTitle: "Approved",
+        doneLink: (name: string) => `“${name}” joins your account within seconds. You can close this page.`,
+        doneConfirm: (name: string) => `Confirm once on “${name}” (it shows your name) and it is in your account.`,
+        doneIn: (name: string) => `“${name}” is in your account.`,
+        noCode: "No such join code",
+        noCodeText: "This join code is wrong or has expired. Start the join again on the computer.",
+        linkGone: "This link no longer works",
+        linkGoneText: "This link was used or has expired (10 minutes). Start the join again on the computer.",
+        wrongAccount: "Not this account",
+        wrongAccountText: (account: string) => `This computer was set up to join another account: “${account}” cannot approve it.`,
+        tooMany: "Too many computers",
+        tooManyText: (n: number) => `An account has ${n} computers at most. Remove one first.`,
+        taken: "Already approved",
+        takenText: "Somebody already approved this join code.",
+        refused: "Not approved",
+        refusedText: "This did not come from this page. Open the computer’s link again and retry.",
+        slow: "Too many tries",
+        slowText: "Wait a minute and try again.",
+        busy: "Cannot sign in right now",
+        busyText: "The sign-in service is not reachable. Try again in a minute.",
+        expired: "This sign-in has expired",
+        expiredText: "This sign-in was not started in this browser, or it has expired.",
+        signinFailed: "Not signed in",
+        signinFailedText: "The sign-in did not finish.",
+        notAllowedText: "This account may not sign in here.",
+        tryAgain: "Sign in again",
+        appOnly: (code: string) => `This account server signs in from its apps only. Enter the join code <code>${code}</code> in the app.`,
+      };
 }

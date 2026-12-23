@@ -59,7 +59,7 @@ test("a schema 2 database gets the computers' signaling column; what they had st
     made.close();
     // as schema 2 had it: no signal column
     const old = new DatabaseSync(file);
-    old.exec("ALTER TABLE computers DROP COLUMN signal; ALTER TABLE enrollments DROP COLUMN signal; ALTER TABLE computers DROP COLUMN info; ALTER TABLE enrollments DROP COLUMN info; DROP TABLE entitlements; PRAGMA user_version = 2;");
+    old.exec("ALTER TABLE computers DROP COLUMN signal; ALTER TABLE enrollments DROP COLUMN signal; ALTER TABLE computers DROP COLUMN info; ALTER TABLE enrollments DROP COLUMN info; ALTER TABLE enrollments DROP COLUMN platform; ALTER TABLE enrollments DROP COLUMN opener_hash; ALTER TABLE enrollments DROP COLUMN by_opener; DROP TABLE entitlements; DROP TABLE page_sessions; PRAGMA user_version = 2;");
     old.close();
     const store = new Store(file);
     assert.equal(store.get<{ user_version: number }>("PRAGMA user_version")!.user_version, SCHEMA_VERSION);
@@ -70,6 +70,34 @@ test("a schema 2 database gets the computers' signaling column; what they had st
     store.run("UPDATE computers SET signal = 'https://signal.example.com' WHERE link_id = ?", "ab".repeat(32));
     assert.equal(store.computer("ab".repeat(32))!.signal, "https://signal.example.com");
     assert.ok(store.all<{ name: string }>("PRAGMA table_info(enrollments)").some((c) => c.name === "signal"));
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a schema 6 database gets the join page's columns and table; open join codes stay, approved the old way", () => {
+  const dir = mkdtempSync(join(tmpdir(), "acct-store-"));
+  const file = join(dir, "account.db");
+  try {
+    const made = new Store(file);
+    made.run("INSERT INTO accounts (id, iss, sub, name, created_at) VALUES ('a_0123456789ab', 'https://id.example.com', 'u1', 'Alex', 1)");
+    made.run("INSERT INTO enrollments (id, device_code_hash, user_code, link_id, name, relays, origins, ip, created_at, expires_at, status) VALUES ('e_1', 'h', 'BCDFGHJK', ?, 'Studio', '[]', '[]', '127.0.0.1', 1, 2, 'pending')", "ab".repeat(32));
+    made.close();
+    // as schema 6 had it
+    const old = new DatabaseSync(file);
+    old.exec("ALTER TABLE enrollments DROP COLUMN platform; ALTER TABLE enrollments DROP COLUMN opener_hash; ALTER TABLE enrollments DROP COLUMN by_opener; DROP TABLE page_sessions; PRAGMA user_version = 6;");
+    old.close();
+    const store = new Store(file);
+    assert.equal(store.get<{ user_version: number }>("PRAGMA user_version")!.user_version, SCHEMA_VERSION);
+    const e = store.enrollmentOfCode("BCDFGHJK")!;
+    assert.equal(e.name, "Studio");
+    assert.equal(e.platform, null);
+    assert.equal(e.opener_hash, null);
+    assert.equal(e.by_opener, 0);
+    const { token, session } = store.createPageSession("a_0123456789ab", 1_000, 60_000);
+    assert.equal(store.pageSession(token, 2_000)?.id, session.id);
+    assert.equal(store.pageSession(token, 61_000), undefined);
     store.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

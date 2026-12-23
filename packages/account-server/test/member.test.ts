@@ -1,6 +1,7 @@
 // The computer's half (@yoyocontrol/account AccountMember) against this server: joining with a join key, a ticket
 // taken once, a removed device out within the list's wait, what the account lends, leaving — in a namespace of its
-// own, and refused by a computer of another namespace.
+// own, and refused by a computer of another namespace; joining with a code — approved on the join page through the
+// computer's own link (confirmed by itself) or by a phone (waits for the person there), the expected account holding.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,6 +42,30 @@ async function until(what: string, ok: () => boolean, ms = 5_000) {
     if (Date.now() > end) throw new Error(`timed out: ${what}`);
     await new Promise((r) => setTimeout(r, 20));
   }
+}
+
+/** A browser that opens `url` (the join page), signs in through the IdP as `h.idp.user`, and presses the button. → the
+ *  last page's status. */
+async function approveInBrowser(h: Harness, url: string): Promise<number> {
+  const jar = new Map<string, string>();
+  const go = async (u: string, init: RequestInit = {}) => {
+    const cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
+    const r = await fetch(u.startsWith("/") ? `${h.url}${u}` : u, { ...init, redirect: "manual", headers: { ...(init.headers as Record<string, string>), ...(cookie ? { cookie } : {}) } });
+    for (const c of r.headers.getSetCookie()) {
+      const [kv] = c.split(";");
+      const i = kv!.indexOf("=");
+      if (kv!.slice(i + 1)) jar.set(kv!.slice(0, i), kv!.slice(i + 1));
+      else jar.delete(kv!.slice(0, i));
+    }
+    return r;
+  };
+  let r = await go(url);
+  while (r.status === 302) r = await go(r.headers.get("location")!);
+  const html = await r.text();
+  const form = /<form method="post" action="([^"]+)">/.exec(html);
+  if (!form) return r.status;
+  const fields = Object.fromEntries([...html.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)">/g)].map((m) => [m[1]!, m[2]!]));
+  return (await go(form[1]!, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: h.url }, body: new URLSearchParams(fields).toString() })).status;
 }
 
 async function ticketFor(h: Harness, session: string, k: LinkKey): Promise<string> {
@@ -114,4 +139,57 @@ test("a caller's own rules for what is lent run on top of the library's", async 
   m.start();
   await until("services", () => !!m.services()?.relay);
   assert.deepEqual(Object.keys(m.services()!), ["relay"]);
+});
+
+test("a join through the computer's own link: approved in a browser, confirmed by itself; the link is not in its status", async () => {
+  const h = await harness();
+  const k = linkKey();
+  const { m, logs } = member(h, k);
+  const started = await m.startJoin(h.url);
+  assert.ok(started.link?.startsWith(`${h.url}/c/${started.userCode.replace("-", "")}?o=`));
+  assert.ok(!JSON.stringify(m.status()).includes(started.link!), "status() does not carry the link");
+  assert.equal(await approveInBrowser(h, started.link!), 200);
+  await until("joined", () => m.current() !== null, 8_000);
+  assert.equal(m.current()!.account.name, "Alice");
+  assert.equal(m.status().pending, null);
+  assert.ok(logs.some((l) => l.includes("through this computer's own link")));
+  // and the server's page said which platform it runs
+  const os = { darwin: "macOS", win32: "Windows", linux: "Linux" }[process.platform as string] ?? process.platform;
+  assert.equal(h.store.all<{ platform: string }>("SELECT platform FROM enrollments")[0]!.platform, os);
+});
+
+test("a join by the QR (no link): a phone's approval, or the page without the link's secret, waits for the person at the computer", async () => {
+  const h = await harness();
+  const phone = await appSignIn(h);
+  const { m } = member(h, linkKey());
+  const started = await m.startJoin(h.url);
+  assert.equal((await post(`${h.url}/v1/computers/approve`, { user_code: started.userCode }, bearer(phone.session))).status, 200);
+  await until("approved", () => m.status().pending?.state === "approved", 8_000);
+  await new Promise((r) => setTimeout(r, 2_500));
+  assert.equal(m.current(), null, "not confirmed by itself");
+  assert.equal(m.status().pending!.computerLink, undefined);
+  await m.confirmJoin();
+  assert.equal(m.current()!.account.id, phone.account.id);
+
+  // the page opened without `o` (the QR's address in a browser): the same
+  const n = member(h, linkKey());
+  const s2 = await n.m.startJoin(h.url);
+  assert.equal(await approveInBrowser(h, s2.link!.split("?")[0]!), 200);
+  await until("approved", () => n.m.status().pending?.state === "approved", 8_000);
+  await new Promise((r) => setTimeout(r, 2_500));
+  assert.equal(n.m.current(), null);
+});
+
+test("a join through the link with an expected account: another account's approval is refused, the expected one's joins", async () => {
+  const h = await harness();
+  const { m } = member(h, linkKey());
+  const started = await m.startJoin(h.url, { sub: "u-alice" });
+  h.idp.user = { sub: "u-bob", name: "Bob" };
+  assert.equal(await approveInBrowser(h, started.link!), 403);
+  await new Promise((r) => setTimeout(r, 2_500));
+  assert.equal(m.status().pending!.state, "waiting");
+  h.idp.user = { sub: "u-alice", name: "Alice" };
+  assert.equal(await approveInBrowser(h, started.link!), 200);
+  await until("joined", () => m.current() !== null, 8_000);
+  assert.equal(m.current()!.account.name, "Alice");
 });

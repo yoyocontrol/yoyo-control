@@ -23,7 +23,10 @@ member.ticketValid({ acc: claims.sub, dev: claims.dev.id, tat: claims.iat, sx: c
 ```
 
 - **Joining**: `startJoin(server, expect?)` shows a code somebody signed in approves (`current()` / `status().pending`),
-  `confirmJoin()` is the person at the computer agreeing to who approved; `joinWithKey` is the admin's join key. The
+  `confirmJoin()` is the person at the computer agreeing to who approved; `joinWithKey` is the admin's join key.
+  `startJoin` also answers `link`, the server's join page with this computer's own secret: open it in this computer's
+  browser (or print it where only its person sees it); an approval there is confirmed by the library itself (not one by
+  a phone that scanned the QR; never one by an account other than `expect`). It is not kept in `status()`. The
   owner is pinned: nothing the server says later changes it; `leave()` is the only way out (or the signed list).
 - **Tickets**: `redeem(jwt)` checks the signature against the pinned keys (a new key only through endorsements from a
   pinned one), the issuer, this computer, the owner, replay, and the revocation list; what token the computer then

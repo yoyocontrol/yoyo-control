@@ -1,9 +1,14 @@
 {
   "name": "@yoyocontrol/account",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A computer's half of an account: join an account server, pin its owner, take its tickets, follow its signed revocation list",
   "type": "module",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yoyocontrol/yoyo-control.git",
+    "directory": "packages/account"
+  },
   "engines": {
     "node": ">=22"
   },
@@ -23,5 +28,5 @@
   "dependencies": {
     "jose": "^6.0.0"
   },
-  "gitHead": "876cc742d89ce760600dd9d702f4b38a078dc8de"
+  "gitHead": "bad5ad7c3a7ed0edd383001fb2439d431ecfc338"
 }

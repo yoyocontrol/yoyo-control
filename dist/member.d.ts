@@ -68,6 +68,8 @@ export interface ComputerSelf {
     /** What the product's own clients need to know of it (a JSON object of 2 KiB at most, opaque to the account server:
      *  its own ids, its platform, how it proves who it is…), listed with it. */
     info?: Record<string, unknown> | null;
+    /** What it runs, as the account server's join page shows it ("Windows", "macOS", "Linux"…). Default: this OS's. */
+    platform?: string;
 }
 export interface PendingJoin {
     server: string;
@@ -89,7 +91,19 @@ export interface PendingJoin {
         };
         by?: string;
     };
+    /** The approval came through this computer's own link (`StartedJoin.link`): it is confirmed without anyone here. */
+    computerLink?: boolean;
     error?: string;
+}
+/** A join just started: what `status().pending` says, and this computer's own link to the account server's join page. */
+export interface StartedJoin extends PendingJoin {
+    /**
+     * `https://<server>/c/<code>?o=<secret>`: opened in this computer's browser (or printed where only its person sees
+     * it), signing in there and pressing the button is the whole join — no confirmation here, since only this computer
+     * was given the link. Not the QR (that one is for a phone, whose approval is confirmed here). Kept nowhere: not in
+     * `status()`. null: an account server from before the join page.
+     */
+    link: string | null;
 }
 export interface AccountMemberStatus {
     member: {
@@ -216,13 +230,14 @@ export declare class AccountMember {
     private adopt;
     /** With a join key the server's admin made: no approval, no confirmation. */
     joinWithKey(serverRaw: unknown, key: unknown): Promise<MemberRecord>;
-    /** A join code asked of the server: shown here, approved by somebody signed in (a phone that scans it, or a client the code is typed in).
-     *  `expect`: the account (its id, or its `sub` at the sign-in system) that may have this computer — an approval by
-     *  that account is confirmed without anyone at this computer. */
+    /** A join code asked of the server: shown here, approved by somebody signed in (a phone that scans it, or a client the code is typed in;
+     *  then the person here confirms it), or approved on the server's join page opened with this computer's own `link`
+     *  (confirmed by itself). `expect`: the account (its id, or its `sub` at the sign-in system) that may have this
+     *  computer — an approval by that account is confirmed without anyone at this computer, another one never. */
     startJoin(serverRaw: unknown, expect?: {
         account?: string;
         sub?: string;
-    } | null): Promise<PendingJoin>;
+    } | null): Promise<StartedJoin>;
     private schedulePoll;
     private poll;
     /** The person at this computer agrees to who approved (or it was the expected account): this computer is theirs. */

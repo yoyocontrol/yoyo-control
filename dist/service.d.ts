@@ -22,6 +22,8 @@ export declare const JOIN_TTL_MS: number;
 export declare const APP_JOIN_KEY_TTL_MS: number;
 /** What a computer says of itself for its product's clients (`info`, a JSON object): this many bytes at most. */
 export declare const INFO_MAX = 2048;
+/** The join page's sign-in (a cookie): this long, only to approve joins. */
+export declare const PAGE_SESSION_TTL_MS: number;
 /** After an approval the computer has this long to confirm it on its own screen. */
 export declare const JOIN_CONFIRM_MS: number;
 export declare const POLL_INTERVAL_S = 2;
@@ -289,8 +291,18 @@ export declare class AccountService {
     /** The open enrollment of a code typed or scanned on a phone, counting wrong ones against the session, the address
      *  and the account; 404 for a wrong code, 429 once over. */
     private codeTarget;
+    /** codeTarget for a sign-in of any kind (`session`: its id, the wrong-code count's key). */
+    private enrollmentFor;
     private lookup;
     private approve;
+    /**
+     * The one approval of a join code, from the app, the hosted web client or the join page: `account` agrees to have
+     * the computer. `opener`: the computer's own link secret the join page was opened with — right, unused and in time,
+     * it makes this approval need no confirmation on the computer; wrong: refused (410 `link_expired`).
+     */
+    private approveEnrollment;
+    /** The computer's link secret: this code's, not used yet, within JOIN_TTL_MS of the code. */
+    private openerOk;
     private deviceCodeEnrollment;
     private poll;
     private confirm;
@@ -304,6 +316,26 @@ export declare class AccountService {
      */
     private joinWithKey;
     private decline;
+    /**
+     * `GET|POST /c/<code>[?o=]`: a computer's join approved in a browser. Not signed in: through the OpenID provider (the
+     * same sign-in as an app's) and back to this page — only to `/c/<that code>` on this server, made from the code it
+     * started with. Signed in: which computer asks (its name, platform, the address it asked from) and one button; the
+     * form carries its sign-in's CSRF token and posts only from this origin. The page's sign-in is its own (a cookie,
+     * PAGE_SESSION_TTL_MS): no device, no device session. With the computer's own link secret (`o`) the approval needs
+     * nobody at the computer to confirm it; without it (the QR's `/C/<code>`, a code typed in) it does, as from the app.
+     */
+    private joinPage;
+    /** The join page's sign-in from this request's cookie, its account still there. */
+    private pageSessionOf;
+    private sameOriginPost;
+    /** The join page's cookies: `jl` binds a sign-in on its way to the browser that started it, `jp` is the page's
+     *  sign-in. HttpOnly, SameSite=Lax (the provider's redirect back is a top-level GET), `__Host-` over https. */
+    private cookieName;
+    private setCookie;
+    private cookie;
+    private startPageSignin;
+    /** The provider's answer to a join page's sign-in: the page's own sign-in, and back to `/c/<code>`. */
+    private pageCallback;
     /**
      * GET /v1/computer/services (a member computer, signed): what this server lends a computer of an account here, so
      * that being in the account is all it takes (nothing to paste) — each of `cfg.services` by its name, in order: a

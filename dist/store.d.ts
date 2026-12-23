@@ -1,6 +1,6 @@
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { type RevocationState, type Wire } from "@yoyocontrol/account";
-export declare const SCHEMA_VERSION = 6;
+export declare const SCHEMA_VERSION = 7;
 /** How long a device's revocation stays on the list (seconds): past the longest a computer's token of it can live. */
 export declare const REVOCATION_KEEP_S: number;
 export declare const sha256: (s: string) => string;
@@ -92,11 +92,28 @@ export interface Enrollment {
     approved_account: string | null;
     approved_device_name: string | null;
     approved_at: number | null;
+    /** What the computer said it runs ("Windows", "macOS"…), shown with the code. */
+    platform: string | null;
+    /** SHA-256 of the computer's own link secret (`o`): good once, within JOIN_TTL_MS of the code; null once used. */
+    opener_hash: string | null;
+    /** 1: approved on the join page through the link with `o` (the computer needs no one there to confirm). */
+    by_opener: number;
+}
+/** A sign-in of the join page (`GET /c/<code>`): only to approve a computer's join from a browser — no device, no
+ *  device session. Its cookie's token only as SHA-256; `csrf` is the token its form must carry. */
+export interface PageSession {
+    token_hash: string;
+    id: string;
+    account_id: string;
+    csrf: string;
+    created_at: number;
+    expires_at: number;
 }
 export interface Signin {
     state: string;
-    kind: "app" | "web" | "computer";
-    /** base64url SHA-256 of the cookie the browser that started it holds (`web`, `computer`); "" for an app's. */
+    /** `page`: the join page's (`computer` holds the join code it goes back to, `client_state` the link's `o`, if any). */
+    kind: "app" | "web" | "computer" | "page";
+    /** base64url SHA-256 of the cookie the browser that started it holds (`web`, `computer`, `page`); "" for an app's. */
     bind: string;
     verifier: string;
     nonce: string;
@@ -240,6 +257,12 @@ export declare class Store {
     /** The addresses the open join codes were asked from (one entry per code). */
     openEnrollmentAddresses(now: number): string[];
     countEnrollments(now: number, ip?: string): number;
+    /** A new sign-in of the join page: its cookie's token (kept only as SHA-256) and its form's CSRF token. */
+    createPageSession(account: string, now: number, ttlMs: number): {
+        token: string;
+        session: PageSession;
+    };
+    pageSession(token: string, now: number): PageSession | undefined;
     qrSigninOfCode(userCode: string): QrSignin | undefined;
     qrSigninOfRequest(request: string): QrSignin | undefined;
     /** The addresses the open QR sign-ins were asked from (one entry per sign-in). */

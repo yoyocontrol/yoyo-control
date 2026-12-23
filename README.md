@@ -19,6 +19,13 @@ An app that signs in natively with Apple needs no IdP at all: `ACCOUNT_APPLE_AUD
 key for a computer it is paired with (`POST /v1/join-keys`); a computer may say what its product's clients need of it (`info`, listed as
 it is).
 
+The join page, `https://<server>/c/<code>` (the one page it has): a computer's join approved in a browser — sign in through the
+OpenID provider, see which computer asks (name, platform, address), press the button. Rendered on the server, no script, not to be
+framed, a CSRF token in its form; its sign-in is a short one of its own (no device session) that goes back to that page only.
+`POST /v1/computers/enroll` answers `o` and `link` (`…/c/<code>?o=<o>`): the computer's own link, good once within 10 minutes;
+an approval through it needs no confirmation on the computer (the poll says `computerLink: true`). The QR (no `o`) stays the
+phone's way, confirmed on the computer; the computer's expected account (`expect`) holds on the page too.
+
 All settings are in `src/main.ts`'s header (`config.ts` reads them); `ACCOUNT_NAMESPACE` names everything on the wire
 (default `yoyo`; computers use the same with `@yoyocontrol/account`). An IdP anyone can sign up at needs
 `ACCOUNT_ALLOW` (subs or `@domain`) or `ACCOUNT_OPEN=1`.

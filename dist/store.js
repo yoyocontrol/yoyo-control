@@ -4,13 +4,13 @@
 // entry listens on, the origins of their own
 // pages) and devices (id, name, the digest of their public key, last use); device sessions (their tokens only as
 // SHA-256, the IdP refresh token that came with that sign-in); sign-ins on their way through the IdP; join codes;
-// join keys the admin made (as SHA-256); sign-ins by QR code on their way; revocations and those still to take effect. Never a password (the IdP has those), never a computer's own tokens.
+// join keys the admin made (as SHA-256); sign-ins by QR code on their way; the short sign-ins of the join page (`/c/<code>`, their tokens as SHA-256); revocations and those still to take effect. Never a password (the IdP has those), never a computer's own tokens.
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { DEFAULT_WIRE } from "@yoyocontrol/account";
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 /** How long a device's revocation stays on the list (seconds): past the longest a computer's token of it can live. */
 export const REVOCATION_KEEP_S = 200 * 86_400;
 export const sha256 = (s) => createHash("sha256").update(s, "utf8").digest("base64url");
@@ -48,7 +48,10 @@ CREATE TABLE IF NOT EXISTS enrollments (
   id TEXT PRIMARY KEY, device_code_hash TEXT NOT NULL UNIQUE, user_code TEXT NOT NULL UNIQUE, link_id TEXT NOT NULL,
   name TEXT NOT NULL, fingerprint TEXT, relays TEXT NOT NULL, direct TEXT NOT NULL DEFAULT '[]', origins TEXT NOT NULL, signal TEXT, info TEXT, expect TEXT, ip TEXT NOT NULL,
   created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, last_poll_at INTEGER, status TEXT NOT NULL,
-  approved_account TEXT, approved_device_name TEXT, approved_at INTEGER);
+  approved_account TEXT, approved_device_name TEXT, approved_at INTEGER, platform TEXT, opener_hash TEXT, by_opener INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS page_sessions (
+  token_hash TEXT PRIMARY KEY, id TEXT NOT NULL, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  csrf TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS join_keys (
   key_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, uses_left INTEGER NOT NULL);
@@ -112,6 +115,9 @@ export class Store {
             4: () => "",
             // 5 → 6: sign-in by QR code (`qr_signins`: a new table, made whole below)
             5: () => "",
+            // 6 → 7: the join page (`/c/<code>`): a join code knows the computer's platform and its link secret's hash, and
+            // whether it was approved through that link; its sign-ins (`page_sessions`: a new table, made whole below)
+            6: () => (hasTable("enrollments") ? "ALTER TABLE enrollments ADD COLUMN platform TEXT; ALTER TABLE enrollments ADD COLUMN opener_hash TEXT; ALTER TABLE enrollments ADD COLUMN by_opener INTEGER NOT NULL DEFAULT 0;" : ""),
         };
         for (let from = v; from > 0 && from < SCHEMA_VERSION; from++) {
             this.db.exec("BEGIN IMMEDIATE");
@@ -321,6 +327,17 @@ export class Store {
             ? this.get("SELECT count(*) AS n FROM enrollments WHERE expires_at > ? AND status IN ('pending','approved')", now).n
             : this.get("SELECT count(*) AS n FROM enrollments WHERE expires_at > ? AND status IN ('pending','approved') AND ip = ?", now, ip).n;
     }
+    // --------------------------------------------------------------------------- the join page's sign-ins
+    /** A new sign-in of the join page: its cookie's token (kept only as SHA-256) and its form's CSRF token. */
+    createPageSession(account, now, ttlMs) {
+        const token = randomBytes(32).toString("base64url");
+        const session = { token_hash: sha256(token), id: randomId("ps_", 12), account_id: account, csrf: randomBytes(32).toString("base64url"), created_at: now, expires_at: now + ttlMs };
+        this.run("INSERT INTO page_sessions (token_hash, id, account_id, csrf, created_at, expires_at) VALUES (?,?,?,?,?,?)", session.token_hash, session.id, session.account_id, session.csrf, session.created_at, session.expires_at);
+        return { token, session };
+    }
+    pageSession(token, now) {
+        return this.get("SELECT * FROM page_sessions WHERE token_hash = ? AND expires_at > ?", sha256(token), now);
+    }
     // --------------------------------------------------------------------------- sign-ins by QR code
     qrSigninOfCode(userCode) {
         return this.get("SELECT * FROM qr_signins WHERE user_code = ?", userCode);
@@ -407,6 +424,7 @@ export class Store {
     sweep(now) {
         this.run("DELETE FROM signins WHERE expires_at <= ?", now);
         this.run("DELETE FROM app_codes WHERE expires_at <= ?", now);
+        this.run("DELETE FROM page_sessions WHERE expires_at <= ?", now);
         this.run("DELETE FROM join_keys WHERE expires_at <= ? OR uses_left <= 0", now);
         // a device with no key that is signed in nowhere can never come back as itself (a browser whose 30 days ran out, a
         // script's sign-in): it is gone

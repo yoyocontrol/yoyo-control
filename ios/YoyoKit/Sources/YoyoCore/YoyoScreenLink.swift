@@ -26,8 +26,36 @@ public protocol YoyoScreenLink: AnyObject, Sendable {
     /// `YoyoError.http(429, _)` when too many discrete events wait for their ack, or the session's error once it ended.
     func sendInput(_ json: Data, move: Bool) throws
     /// Where input the computer refused (`input.rejected`: 409 not in control, `ScreenControlledElsewhere`, 400…) and
-    /// input never acknowledged (a network failure) are reported. One handler; nil removes it.
+    /// input never acknowledged (a network failure, `YoyoUnconfirmedInput`) are reported. One handler; nil removes it.
     func setInputErrorHandler(_ handler: (@Sendable (Error) -> Void)?)
+
+    /// Asks the computer for a sign of life: something small it (or its end of the link) answers at once, whatever its
+    /// screen does. The page asks a few times a second while it shows. Default: nothing.
+    func askForAnswer()
+    /// How long the computer has left the link unanswered (ms): since the first `askForAnswer()` after which nothing at
+    /// all came from it (a picture, sound, an acknowledgement, the answer itself: anything counts). 0: something came
+    /// since. A still screen is no silence: the answers go on. nil (the default): this link can't say, and the page
+    /// then never calls its picture stalled.
+    var unansweredMs: Double? { get }
+}
+
+/// Input a link carried and never heard back about: whether it reached the computer isn't known (it was sent, maybe
+/// several times). Reported to `setInputErrorHandler`'s handler as a `URLError` (`.timedOut`: given up while the session
+/// goes on; `.networkConnectionLost`: the session ended first) that carries the input's JSON.
+public enum YoyoUnconfirmedInput {
+    /// The error's `userInfo` key: `sendInput`'s JSON (`Data`).
+    public static let inputKey = "YoyoUnconfirmedInput"
+
+    public static func error(_ code: URLError.Code, input: Data) -> URLError {
+        URLError(code, userInfo: [NSLocalizedDescriptionKey: "input not acknowledged", inputKey: input])
+    }
+
+    /// The kind of the input `error` is about (nil: another error).
+    public static func kind(_ error: Error) -> ScreenInput.Kind? {
+        guard let json = (error as? URLError)?.userInfo[inputKey] as? Data,
+              let object = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any] else { return nil }
+        return (object["type"] as? String).flatMap(ScreenInput.Kind.init)
+    }
 }
 
 /// What a link's video stream delivers.
@@ -104,6 +132,8 @@ public protocol YoyoLinkAudio: AnyObject, Sendable {
 
 extension YoyoScreenLink {
     public var statsLine: String? { nil }
+    public func askForAnswer() {}
+    public var unansweredMs: Double? { nil }
 }
 
 extension YoyoBackend {

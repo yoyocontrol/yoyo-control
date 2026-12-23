@@ -496,14 +496,22 @@ enum ScreenEdgeMove {
 }
 
 /// The loupe over the pointer (`YoyoTrackpadView` on the picture, drawn as a liquid drop: `ScreenDrop`): how big, how much it
-/// magnifies, how it moves.
+/// magnifies, how it moves. It is for reading: its magnification aims at a legible size of the display's own text
+/// (`targetScale`), however big the display; how much of the display it shows follows from that and its size.
 @available(iOS 26.0, *)
 enum ScreenLoupe {
-    /// The size the loupe aims for: this many phone points per display point (a 1728-pt display on a 440-pt-wide
-    /// phone: about 1.8×).
-    static let targetScale: CGFloat = 0.45
+    /// The size the loupe aims for: this many phone points per display point (12-px text: about 6 pt), in the display's
+    /// own logical units as the status reports them (`ScreenDisplay.width`: a Mac's points, Retina or not; the Windows
+    /// and Linux servers report pixels, `scale` 1, so a Windows display scaled 150 % counts as its pixels). A 1728-pt
+    /// Mac drawn 384 pt wide (portrait): 2.25×; a 3840-wide display: 5×.
+    static let targetScale: CGFloat = 0.5
     static let minMagnification: CGFloat = 1.6
-    static let maxMagnification: CGFloat = 4
+    /// Room for a 3840-wide display drawn about 320 pt wide (a portrait phone's picture is 384 or more).
+    static let maxMagnification: CGFloat = 6
+    /// Its diameter: this much of the picture's short side, within `minDiameter`…`maxDiameter` (points).
+    static let diameterShare: CGFloat = 0.7
+    static let minDiameter: CGFloat = 100
+    static let maxDiameter: CGFloat = 200
     /// Following the pointer: stiff, a touch of overshoot (it keeps up with the finger and still feels elastic).
     static let follow = ScreenSpring.Parameters(response: 0.11, dampingRatio: 0.72)
     /// Popping in on a touch: quick, springy.
@@ -511,16 +519,19 @@ enum ScreenLoupe {
     /// Collapsing when the last finger lifts: quick, no bounce.
     static let disappear = ScreenSpring.Parameters(response: 0.20, dampingRatio: 1)
 
-    /// How much it magnifies a picture drawn at `pictureScale` phone points per display point (1: none needed).
-    static func magnification(pictureScale: CGFloat) -> CGFloat {
-        guard pictureScale.isFinite, pictureScale > 0 else { return minMagnification }
-        return min(max(targetScale / pictureScale, minMagnification), maxMagnification)
+    /// How much it magnifies a picture of `picture` points showing a display `displayWidth` of its own points wide
+    /// (0 or unknown: the minimum): `targetScale` phone points per display point, within `minMagnification`…
+    /// `maxMagnification`.
+    static func magnification(picture: CGSize, displayWidth: CGFloat) -> CGFloat {
+        guard picture.width.isFinite, picture.width > 0, displayWidth.isFinite, displayWidth > 0 else { return minMagnification }
+        return min(max(targetScale * displayWidth / picture.width, minMagnification), maxMagnification)
     }
 
-    /// Its diameter (points) over a picture of `picture` points: half the picture's short side, 100…150 (the drop is
-    /// `ScreenDrop.sizeScale` of it in radius).
+    /// Its diameter (points) over a picture of `picture` points: `diameterShare` of the picture's short side (a portrait
+    /// phone's ~248-pt-high picture: ~175), `minDiameter`…`maxDiameter` (the drop is `ScreenDrop.sizeScale` of it in
+    /// radius).
     static func diameter(picture: CGSize) -> CGFloat {
-        min(max(min(picture.width, picture.height) * 0.5, 100), 150)
+        min(max(min(picture.width, picture.height) * diameterShare, minDiameter), maxDiameter)
     }
 }
 

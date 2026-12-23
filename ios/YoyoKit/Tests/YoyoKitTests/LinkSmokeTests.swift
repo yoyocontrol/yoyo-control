@@ -195,6 +195,61 @@ struct LinkSmokeTests {
         cold.close()
     }
 
+    /// A link that stops letting packets through (PROTOCOL.md「链路停住」), run when `YOYO_LINK_STALL` names the fade file of
+    /// the impairment proxy in front of the only road: nothing is said while it answers, the hint comes about a second
+    /// after it stops and goes once it answers again, and a click handed over as it stopped is reported as not
+    /// acknowledged. Prints a `link stall:` line.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["YOYO_LINK_STALL"] != nil))
+    func aLinkThatStopsStallsThePage() async throws {
+        let info = try Self.info()
+        let fade = try #require(ProcessInfo.processInfo.environment["YOYO_LINK_STALL"])
+        try? FileManager.default.removeItem(atPath: fade)
+        defer { try? FileManager.default.removeItem(atPath: fade) }
+        let mac = YoyoMac(id: "link-stall", name: "Link Test", fingerprint: info.fingerprint, token: info.token, link: info.binding)
+        let located = try await YoyoClient.locate(mac, pro: true)
+        let ways = DirectWays(mac: located.mac, pro: true, link: located.link)
+        defer { ways.close() }
+        let backend = DirectBackend(ways: ways, token: info.token, serverId: mac.id, fingerprint: mac.fingerprint)
+        let defaults = UserDefaults(suiteName: "link-stall-\(UUID().uuidString)")!
+        defaults.set(false, forKey: ScreenAudio.defaultsKey)
+        let host = ScreenSessionTests.Host()
+        let session = ScreenSession(backend: backend, videoOutput: ScreenVideoOutput(renderer: AVSampleBufferDisplayLayer().sampleBufferRenderer),
+                                    defaults: defaults)
+        session.host = host
+        var failures: [Error] = []
+        session.onInputError = { failures.append($0) }
+        session.newVisit()
+        session.activate()
+        await settle { host.videoShown > 0 }
+        _ = try await session.control(.user)
+        try await Task.sleep(for: .seconds(4))
+        #expect(session.linkStalls == 0 && !session.shownConnection.stalled, "it answers: nothing said")
+
+        let send = try #require(session.linkInput())
+        let stopped = ContinuousClock.now
+        try "".write(toFile: fade, atomically: true, encoding: .utf8)
+        try await Task.sleep(for: .milliseconds(150))
+        try send(.click(display: nil, at: CGPoint(x: 0.5, y: 0.5)))
+        await settle(seconds: 4) { session.shownConnection.stalled }
+        let said = Self.ms(ContinuousClock.now - stopped)
+        #expect(session.shownConnection.stalled && (800...1700).contains(said), "said after \(said) ms")
+        #expect(session.inputRoad() == .stalled)
+        await settle(seconds: 3) { !failures.isEmpty }
+        let failed = Self.ms(ContinuousClock.now - stopped)
+        #expect(failures.first.flatMap(YoyoUnconfirmedInput.kind) == .click, "\(failures)")
+
+        try FileManager.default.removeItem(atPath: fade)
+        let back = ContinuousClock.now
+        await settle(seconds: 6) { !session.shownConnection.stalled }
+        let gone = Self.ms(ContinuousClock.now - back)
+        #expect(!session.shownConnection.stalled && session.shownConnection.phase == .live, "gone after \(gone) ms")
+        print(String(format: "link stall: said %.0f ms after the link stopped, a click handed over just then reported at %.0f ms, "
+                     + "gone %.0f ms after it answered again", said, failed, gone))
+        _ = try? await session.control(.none)
+        session.deactivate()
+        session.leaveRoute()
+    }
+
     /// The speed test against the real server (docs/LINK.md「测速」): its session sends the filler, the report comes.
     @Test func theSpeedTestRuns() async throws {
         let info = try Self.info()

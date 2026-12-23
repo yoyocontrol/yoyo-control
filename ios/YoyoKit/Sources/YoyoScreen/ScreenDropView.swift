@@ -56,10 +56,10 @@ final class ScreenDropView: UIView {
 
     /// Shown, or on its way in (false: shrinking away or gone).
     var visible: Bool { motion.visible }
-    /// How much it magnifies at the pointer right now (1 when gone), every frame it draws: the pointer over it grows
-    /// as much, as if seen through it.
-    var onMagnification: ((CGFloat) -> Void)?
-    private var reportedMagnification: CGFloat = 1
+    /// How much it magnifies the pointer right now (1 when gone) and how far from its place on the picture it shows it
+    /// (points), every frame it draws: the pointer over it is drawn that much bigger, there, as if seen through it.
+    var onLens: ((CGFloat, CGVector) -> Void)?
+    private var reported: (magnification: CGFloat, offset: CGVector) = (1, .zero)
 
     /// Over a still picture: dimmed like it (`YoyoScreenPictureView.dimAlpha`).
     var dim: CGFloat = 0 { didSet { if dim != oldValue { draw() } } }
@@ -112,9 +112,13 @@ final class ScreenDropView: UIView {
         self.picture = picture
         magnification = m
         radius = r
+        motion.room = .init(radius: r, magnification: m, area: area)
         motion.aim(at: point, jump: UIAccessibility.isReduceMotionEnabled)
         run()
     }
+
+    /// The picture as it shows (zoomed in: the part of it on screen), which the drop stays on.
+    private var area: CGRect { picture.intersection(superview?.bounds ?? picture) }
 
     func setVisible(_ on: Bool, animated: Bool) {
         guard on != visible else { return }
@@ -141,6 +145,8 @@ final class ScreenDropView: UIView {
         let now = l.targetTimestamp
         let dt = min(lastTick.map { now - $0 } ?? (1.0 / 120), 1.0 / 30)
         lastTick = now
+        // nothing to show yet (the shader compiling, the picture's texture on its way): it pops up when there is
+        if visible, motion.presence.value <= 0, !ready { return }
         motion.step(dt, reduceMotion: UIAccessibility.isReduceMotionEnabled)
         draw()
         if motion.settled {
@@ -161,14 +167,19 @@ final class ScreenDropView: UIView {
     // the still picture's texture stays for the next touch (made again, it would miss the pop: it takes a moment)
     private func hide() {
         isHidden = true
-        report(1)
+        report(1, .zero)
         ScreenDropRenderer.shared?.flush()
     }
 
-    private func report(_ m: CGFloat) {
-        guard abs(m - reportedMagnification) > 0.001 else { return }
-        reportedMagnification = m
-        onMagnification?(m)
+    private func report(_ m: CGFloat, _ offset: CGVector) {
+        guard abs(m - reported.magnification) > 0.001 || offset != reported.offset else { return }
+        reported = (m, offset)
+        onLens?(m, offset)
+    }
+
+    /// It has a picture to magnify and what draws it.
+    private var ready: Bool {
+        ScreenDropRenderer.shared?.ready == true && (showsVideo ? frames.latest != nil : imageTexture != nil)
     }
 
     /// The still picture as a texture, off the main thread (drawn into sRGB, like the layer).
@@ -194,9 +205,13 @@ final class ScreenDropView: UIView {
     private func draw() {
         guard !isHidden, let renderer = ScreenDropRenderer.shared, superview != nil, picture.width > 0, picture.height > 0 else { return }
         let scale = window?.screen.scale ?? traitCollection.displayScale
-        // it merges with the edge of the picture as it shows (and is cut off past it)
-        let shape = motion.shape(radius: radius, magnification: magnification, inside: picture.intersection(superview?.bounds ?? picture))
-        report(shape.radius > 0.5 ? shape.magnification : 1)
+        let area = area
+        let shape = motion.shape(radius: radius, magnification: magnification, inside: area)
+        if ready, shape.radius > 0.01 {
+            report(shape.magnification, CGVector(dx: shape.tip.x - shape.focus.x, dy: shape.tip.y - shape.focus.y))
+        } else {
+            report(1, .zero)
+        }
         // a square around the drop's middle, on the pixel grid (the picture under it lines up pixel for pixel)
         let side = ceil(radius * ScreenDrop.box * scale) / scale
         let origin = CGPoint(x: (round((shape.center.x - side / 2) * scale)) / scale,
@@ -224,7 +239,7 @@ final class ScreenDropView: UIView {
         }
         let plain = UIAccessibility.isReduceTransparencyEnabled || UIAccessibility.isDarkerSystemColorsEnabled
         let outline = (tinted ? Theme.coral : UIColor.label).resolvedColor(with: traitCollection)
-        renderer.draw(into: metalLayer, shape: shape, origin: origin, pointsPerPixel: 1 / scale, picture: picture,
+        renderer.draw(into: metalLayer, shape: shape, origin: origin, pointsPerPixel: 1 / scale, picture: picture, area: area,
                       source: source, dim: dim, plain: plain, outline: outline, tint: tinted ? 1 : 0)
     }
 }
@@ -249,6 +264,8 @@ final class ScreenDropRenderer {
     private let queue: MTLCommandQueue
     private var pipeline: MTLRenderPipelineState?
     private var compiling = false
+    /// The shader is compiled: it can draw.
+    var ready: Bool { pipeline != nil }
     private var cache: CVMetalTextureCache?
     /// Pixel formats already logged as not drawn.
     private var unsupported = Set<OSType>()
@@ -424,11 +441,13 @@ final class ScreenDropRenderer {
         var light: SIMD4<Float>      // refraction (radii), dispersion, presence (light and shadow), dim
         var style: SIMD4<Float>      // plain, opacity, outline width (unit space), tint (the bevel in the outline's colour)
         var outline: SIMD4<Float>
-        var area: SIMD4<Float>       // the picture as it shows, whose edge it merges with: origin, size (pt)
+        var area: SIMD4<Float>       // the picture as it shows, which it stays on: origin, size (pt)
+        var focus: SIMD4<Float>      // the pointer on the picture, and where the drop shows it (pt)
+        var corners: SIMD4<Float>    // the outline's corner radii (unit space): top left, top right, bottom left, bottom right
     }
 
     /// Draws the drop into `layer` (whose box starts at `origin`, canvas points); no source: a clear layer.
-    func draw(into layer: CAMetalLayer, shape: ScreenDropShape, origin: CGPoint, pointsPerPixel: CGFloat, picture: CGRect,
+    func draw(into layer: CAMetalLayer, shape: ScreenDropShape, origin: CGPoint, pointsPerPixel: CGFloat, picture: CGRect, area: CGRect,
               source: Source?, dim: CGFloat, plain: Bool, outline: UIColor, tint: Float = 0) {
         guard let drawable = layer.nextDrawable(), let buffer = queue.makeCommandBuffer() else { return }
         let pass = MTLRenderPassDescriptor()
@@ -439,13 +458,12 @@ final class ScreenDropRenderer {
         guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
         if let pipeline, let source, shape.radius > 0.5 {
             let inv = shape.inverse
-            let area = shape.area ?? picture
             let yuv = source.yuv
             var o: (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 1)
             outline.getRed(&o.0, green: &o.1, blue: &o.2, alpha: &o.3)
             var u = Uniforms(
                 box: SIMD4(Float(origin.x), Float(origin.y), Float(pointsPerPixel), 0),
-                center: SIMD4(Float(shape.center.x), Float(shape.center.y), Float(ScreenDrop.flatRadius), Float(shape.magnification)),
+                center: SIMD4(Float(shape.center.x), Float(shape.center.y), Float(shape.flat), Float(shape.magnification)),
                 shape: SIMD4(Float(inv[0][0]), Float(inv[1][0]), Float(inv[0][1]), Float(inv[1][1])),
                 tail: SIMD4(Float(shape.tailDirection.x), Float(shape.tailDirection.y), Float(shape.tail), Float(shape.radius)),
                 picture: SIMD4(Float(picture.minX), Float(picture.minY), Float(picture.width), Float(picture.height)),
@@ -455,7 +473,9 @@ final class ScreenDropRenderer {
                 light: SIMD4(Float(shape.refraction), Float(ScreenDrop.dispersion), Float(shape.presence), Float(dim)),
                 style: SIMD4(plain ? 1 : 0, Float(shape.opacity), Float(2 / max(shape.radius, 1)), tint),
                 outline: SIMD4(Float(o.0), Float(o.1), Float(o.2), 1),
-                area: SIMD4(Float(area.minX), Float(area.minY), Float(area.width), Float(area.height)))
+                area: SIMD4(Float(area.minX), Float(area.minY), Float(area.width), Float(area.height)),
+                focus: SIMD4(Float(shape.focus.x), Float(shape.focus.y), Float(shape.tip.x), Float(shape.tip.y)),
+                corners: SIMD4<Float>(shape.corners))
             encoder.setRenderPipelineState(pipeline)
             encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
             encoder.setFragmentTexture(source.planes[0], index: 0)
@@ -479,7 +499,7 @@ enum ScreenDropShader {
     #include <metal_stdlib>
     using namespace metal;
 
-    struct U { float4 box, center, shape, tail, picture, uv, yuv0, yuv1, yuv2, yuvOffset, light, style, outline, area; };
+    struct U { float4 box, center, shape, tail, picture, uv, yuv0, yuv1, yuv2, yuvOffset, light, style, outline, area, focus, corners; };
     struct V { float4 position [[position]]; };
 
     vertex V dropVertex(uint id [[vertex_id]]) {
@@ -500,15 +520,6 @@ enum ScreenDropShader {
         return saturate(float3(dot(u.yuv0.xyz, yuv), dot(u.yuv1.xyz, yuv), dot(u.yuv2.xyz, yuv)));
     }
 
-    // How far `p` is into `area` (points; negative outside it), and the way in from its nearest edge.
-    static float edgeDistance(float2 p, float4 area, thread float2 &inward) {
-        float l = p.x - area.x, r = area.x + area.z - p.x, t = p.y - area.y, b = area.y + area.w - p.y;
-        float dx = min(l, r), dy = min(t, b);
-        if (dx < dy) { inward = float2(l < r ? 1.0 : -1.0, 0.0); return dx; }
-        inward = float2(0.0, t < b ? 1.0 : -1.0);
-        return dy;
-    }
-
     // The weight of a wavelength in each channel, `w` from -1 (red: bent the least) to 1 (violet: the most).
     static float3 spectrum(float w) {
         float3 d = (w - float3(-0.7, 0.0, 0.7)) / 0.55;
@@ -524,38 +535,35 @@ enum ScreenDropShader {
         // the trailing side is longer: its coordinate is shortened
         float along = dot(e, u.tail.xy);
         if (along > 0.0) e -= u.tail.xy * along * (u.tail.z / (1.0 + u.tail.z));
-        float drop = length(e);
-        // merged with the edge of the picture as it shows (`ScreenDrop.merged`): a smooth minimum of the drop's outline
-        // and the edge's (moved out a little, so the edge alone is no glass), in radii; `h`: how much is the drop's
-        float2 inward;
-        float edge = edgeDistance(p, u.area, inward);
-        float a0 = drop - 1.0, b0 = edge / max(u.tail.w, 1.0) + \(ScreenDrop.mergeOffset);
-        const float k = \(ScreenDrop.merge);
-        float h = saturate(0.5 + 0.5 * (b0 - a0) / k);
-        float rho = 1.0 + mix(b0, a0, h) - k * h * (1.0 - h);
+        // a disc whose corner by the pointer is tighter where an edge holds it (`ScreenDropShape.rho`)
+        float corner = u.corners[(e.x > 0.0 ? 1 : 0) + (e.y > 0.0 ? 2 : 0)];
+        float2 k0 = abs(e) - (1.0 - corner);
+        float rho = 1.0 - corner + min(max(k0.x, k0.y), 0.0) + length(max(k0, 0.0));
         float w = max(fwidth(rho), 1e-4);
-        // only what is on the picture as it shows (soft over a pixel)
-        float on = saturate(edge / u.box.z + 0.5);
+        // its shadow only on the picture as it shows (soft over a pixel)
+        float2 border = min(p - u.area.xy, u.area.xy + u.area.zw - p);
+        float on = saturate(min(border.x, border.y) / u.box.z + 0.5);
         float presence = u.light.z;
         // a faint shadow round it (the glass lifts off the picture)
-        float shadow = presence * 0.16 * pow(saturate(1.0 - (drop - 1.0) / 0.2), 2.0);
+        float shadow = presence * 0.16 * pow(saturate(1.0 - (rho - 1.0) / 0.2), 2.0);
         // it fades in and out as it pops
         on *= u.style.y;
         if (rho >= 1.0 + w) return float4(0.0, 0.0, 0.0, shadow * on);
         float cover = 1.0 - smoothstep(1.0 - w, 1.0 + w, rho);
         float m = u.center.w;
         float a;
-        float2 da = p - u.center.xy;
+        // magnified evenly around the pointer, which shows at `focus.zw`
+        float2 even = u.focus.xy + (p - u.focus.zw) / m;
 
         if (u.style.x > 0.5) {
             // Reduce Transparency / Increase Contrast: a sharp disc magnified evenly, a solid rim
-            float3 c = pictureAt(u.center.xy + da / m, u, t0, t1, s, a) * (1.0 - u.light.w);
+            float3 c = pictureAt(even, u, t0, t1, s, a) * (1.0 - u.light.w);
             float rim = smoothstep(1.0 - u.style.z - w, 1.0 - u.style.z, rho);
             float4 col = mix(float4(c, 1.0), float4(u.outline.rgb, 1.0), rim);
             return col * cover * on;
         }
 
-        // magnified evenly around the middle (the pointer); in the bevel (`ScreenDrop.profile`) also pushed out along the ray from
+        // in the bevel (`ScreenDrop.profile`) also pushed out along the ray from
         // the middle, steeper and steeper towards the rim, so the picture round the drop squeezes into it
         float flat = u.center.z;
         float x = saturate((rho - flat) / (1.0 - flat));
@@ -566,10 +574,15 @@ enum ScreenDropShader {
             float root = sqrt(1.0 - k * k * x * x);
             float profile = (1.0 - root) / n0;
             float slope = k * k * x / (root * n0);
-            float depth = u.light.x;
-            // `ray`: the way out from the middle in points, one radius long (here)
-            float2 ray = d / max(drop, 1e-4);
+            // `ray`: the way out from the middle to the rim, in points
+            float2 ray = d / max(rho, 1e-4);
             float2 dir = normalize(ray);
+            // no further out than the picture shows from what the rim shows: nothing along its edge (`ScreenDropShape.reach`)
+            float2 out = ray * u.light.x;
+            float2 at = u.focus.xy + (u.center.xy + ray - u.focus.zw) / m;
+            float2 far = select(u.area.xy, u.area.xy + u.area.zw, out > 0.0);
+            float2 room = select((far - at) / out, float2(1.0), abs(out) < 1e-4);
+            float depth = u.light.x * saturate(min(room.x, room.y));
             // how many of the picture's pixels one pixel spans across the bevel: the taps spread over that (no
             // sparkle on thin text where it squeezes hardest)
             float squeeze = 1.0 / m + depth * slope / (1.0 - flat);
@@ -578,14 +591,14 @@ enum ScreenDropShader {
             float3 sum = float3(0.0), weight = float3(0.0);
             for (int i = 0; i < 8; i++) {
                 float wl = (float(i) + 0.5) / 4.0 - 1.0;
-                float2 q = u.center.xy + da / m + ray * depth * profile * (1.0 + u.light.y * wl) + dir * spread * wl;
+                float2 q = even + ray * depth * profile * (1.0 + u.light.y * wl) + dir * spread * wl;
                 float3 wt = spectrum(wl);
                 sum += pictureAt(q, u, t0, t1, s, a) * wt;
                 weight += wt;
             }
             c = sum / weight;
         } else {
-            c = pictureAt(u.center.xy + da / m, u, t0, t1, s, a);
+            c = pictureAt(even, u, t0, t1, s, a);
         }
 
         // a held touch armed a drag: the bevel takes the outline's colour (clay)
@@ -595,8 +608,9 @@ enum ScreenDropShader {
         c = mix(c, float3(1.0), presence * (0.045 + 0.05 * x * x));
         // light from the upper left: a thin line round the rim, brightest facing it and on the far side (where it
         // comes out again), and a soft sheen over the lit side of the bevel
-        // (the outline's normal: the drop's, turning into the edge's along the fillet)
-        float2 n = mix(inward, drop > 1e-4 ? e / drop : float2(0.0), h);
+        // (the outline's normal)
+        float2 n = max(k0.x, k0.y) > 0.0 ? max(k0, 0.0) : float2(k0.x >= k0.y, k0.y > k0.x);
+        n *= sign(e);
         n = length(n) > 1e-4 ? normalize(n) : float2(0.0);
         float facing = dot(n, normalize(float2(-0.55, -0.85)));
         float rim = (1.0 - rho) / u.style.z;

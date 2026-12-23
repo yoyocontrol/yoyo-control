@@ -539,17 +539,47 @@ struct ScreenGestureTests {
     // MARK: Loupe and layout
 
     @Test func theLoupeMagnifiesTowardsTheMacsOwnSize() {
-        // a 1728-pt display drawn 390 pt wide (portrait): 2×
-        let portrait = ScreenLoupe.magnification(pictureScale: 390.0 / 1728)
-        #expect(abs(portrait * 390 / 1728 - ScreenLoupe.targetScale) < 1e-9)
-        #expect(abs(portrait - 1.99) < 0.01)
-        // drawn big already: at least the minimum; drawn tiny: at most the maximum; unknown: the minimum
-        #expect(ScreenLoupe.magnification(pictureScale: 1) == ScreenLoupe.minMagnification)
-        #expect(ScreenLoupe.magnification(pictureScale: 0.05) == ScreenLoupe.maxMagnification)
-        #expect(ScreenLoupe.magnification(pictureScale: 0) == ScreenLoupe.minMagnification)
-        #expect(ScreenLoupe.diameter(picture: CGSize(width: 390, height: 252)) == 126)
-        #expect(ScreenLoupe.diameter(picture: CGSize(width: 100, height: 60)) == 100)
-        #expect(ScreenLoupe.diameter(picture: CGSize(width: 1000, height: 700)) == 150)
+        // a 1728-pt display drawn 384 pt wide (portrait): 0.5 phone pt per display pt, 2.25×
+        let phone = CGSize(width: 384, height: 248)
+        let mac = ScreenLoupe.magnification(picture: phone, displayWidth: 1728)
+        #expect(abs(mac * 384 / 1728 - ScreenLoupe.targetScale) < 1e-9)
+        #expect(abs(mac - 2.25) < 1e-9)
+        // drawn big already: the minimum; drawn tiny: the maximum; unknown display or picture: the minimum
+        #expect(ScreenLoupe.magnification(picture: CGSize(width: 1000, height: 600), displayWidth: 1000) == ScreenLoupe.minMagnification)
+        #expect(ScreenLoupe.magnification(picture: CGSize(width: 100, height: 60), displayWidth: 5000) == ScreenLoupe.maxMagnification)
+        #expect(ScreenLoupe.magnification(picture: phone, displayWidth: 0) == ScreenLoupe.minMagnification)
+        #expect(ScreenLoupe.magnification(picture: .zero, displayWidth: 1728) == ScreenLoupe.minMagnification)
+    }
+
+    @Test func theLoupeReachesALegibleSizeOnBigDisplays() {
+        // portrait phone pictures of 16:10-ish and 16:9 displays: the target is reached (3456: 4.5×, 3840: 5×) and in bounds
+        for picture in [CGSize(width: 384, height: 248), CGSize(width: 402, height: 226), CGSize(width: 440, height: 248)] {
+            for width: CGFloat in [3456, 3840, 2560] {
+                let m = ScreenLoupe.magnification(picture: picture, displayWidth: width)
+                #expect(abs(m * picture.width / width - ScreenLoupe.targetScale) < 1e-9)
+                #expect(m >= ScreenLoupe.minMagnification && m <= ScreenLoupe.maxMagnification)
+            }
+        }
+        let phone = CGSize(width: 384, height: 248)
+        #expect(abs(ScreenLoupe.magnification(picture: phone, displayWidth: 3456) - 4.5) < 1e-9)
+        #expect(abs(ScreenLoupe.magnification(picture: phone, displayWidth: 3840) - 5) < 1e-9)
+        // 3840×2160 at 150 % reported in its logical points (2560 wide): 0.5 pt per logical point
+        #expect(abs(ScreenLoupe.magnification(picture: phone, displayWidth: 2560) - 2560.0 / 768) < 1e-9)
+    }
+
+    @Test func theLoupeIsSeventyPercentOfThePicturesShortSide() {
+        // portrait phone (~248 pt high: ~174), landscape phone and iPad (capped), tiny (floored)
+        let cases: [(CGSize, CGFloat)] = [
+            (CGSize(width: 384, height: 248), 173.6), (CGSize(width: 402, height: 226), 158.2),
+            (CGSize(width: 956, height: 538), 200), (CGSize(width: 1194, height: 672), 200),
+            (CGSize(width: 100, height: 60), 100), (CGSize(width: 250, height: 200), 140),
+        ]
+        for (picture, expected) in cases {
+            let d = ScreenLoupe.diameter(picture: picture)
+            #expect(abs(d - expected) < 1e-9)
+            #expect(d >= 100 && d <= 200)
+            #expect(abs(ScreenDrop.radius(picture: picture) * 2 - d * ScreenDrop.sizeScale) < 1e-9)
+        }
     }
 
     @Test func theDropMagnifiesItsMiddleEvenlyAndItsBevelRefractsWhatIsAroundIt() {
@@ -597,78 +627,757 @@ struct ScreenGestureTests {
         popping.aim(at: CGPoint(x: 100, y: 80))
         popping.setVisible(true, animated: true)
         #expect(popping.shape(radius: 70, magnification: 3.5).refraction == 0)
-        for m in [1.6, 2.0, 4.0] { #expect(abs(1 / m + ScreenDrop.refraction(magnification: m) - 1 - ScreenDrop.rimReach) < 1e-12) }
-        #expect(ScreenDrop.radius(picture: CGSize(width: 390, height: 252)) == 126 * ScreenDrop.sizeScale / 2)
+        for m in [1.6, 2.0, 4.0, 6.0] { #expect(abs(1 / m + ScreenDrop.refraction(magnification: m) - 1 - ScreenDrop.rimReach) < 1e-12) }
+        #expect(abs(ScreenDrop.radius(picture: CGSize(width: 390, height: 252)) - 0.7 * 252 * ScreenDrop.sizeScale / 2) < 1e-9)
     }
 
-    @Test func atThePicturesEdgeThePointerStaysInTheMiddleAndTheDropMergesWithTheEdge() {
-        let picture = CGRect(x: 0, y: 40, width: 400, height: 250)
-        let r: CGFloat = 70, m: CGFloat = 2
-        func shape(at p: CGPoint) -> ScreenDropShape {
-            var motion = ScreenDropMotion()
+    // MARK: The drop at the picture's edges
+
+    /// A portrait phone's picture of a 2056 × 1329 Mac, a landscape phone's, an iPad's, and one zoomed in (the picture
+    /// reaches past what shows): what shows, the whole picture, the drop's radius and magnification.
+    private struct DropPlace {
+        var area: CGRect, picture: CGRect, radius: CGFloat, m: CGFloat
+        var room: ScreenDropMotion.Room { .init(radius: radius, magnification: m, area: area) }
+        /// How far (points) from an edge the pointer is when the edge draws the drop.
+        func snaps(across length: CGFloat) -> CGFloat { distance(ScreenDrop.snapDistance, length) }
+        func releases(across length: CGFloat) -> CGFloat { distance(ScreenDrop.releaseDistance, length) }
+        private func distance(_ f: (Double, Double, Double) -> Double, _ length: CGFloat) -> CGFloat {
+            CGFloat(f(Double(m), Double(length / radius), ScreenDrop.margin / Double(radius))) * radius
+        }
+    }
+    private static let dropPlaces: [DropPlace] = [
+        CGRect(x: 0, y: 0, width: 420, height: 271), CGRect(x: 0, y: 0, width: 680, height: 440), CGRect(x: 0, y: 0, width: 1194, height: 772),
+    ].map { DropPlace(area: $0, picture: $0, radius: ScreenDrop.radius(picture: $0.size), m: ScreenLoupe.magnification(picture: $0.size, displayWidth: 2056)) }
+        + [DropPlace(area: CGRect(x: 0, y: 0, width: 420, height: 271), picture: CGRect(x: -300, y: -271, width: 1050, height: 678), radius: 100, m: 1.6)]
+
+    /// The drop at rest with the pointer at `p`, dragged there from the middle of the picture; `tapped`: a touch there.
+    private func restingDrop(_ place: DropPlace, at p: CGPoint, tapped: Bool = false) -> ScreenDropShape {
+        var motion = ScreenDropMotion()
+        motion.room = place.room
+        motion.aim(at: tapped ? p : CGPoint(x: place.area.midX, y: place.area.midY))
+        motion.setVisible(true, animated: false)
+        if !tapped {
             motion.aim(at: p)
-            motion.setVisible(true, animated: false)
-            return motion.shape(radius: r, magnification: m, inside: picture)
+            for _ in 0..<3 { motion.step(1, reduceMotion: true) }
         }
-        // in the middle: the drop is where the pointer is, round, untouched by the edge
-        let mid = shape(at: CGPoint(x: 200, y: 160))
-        #expect(mid.center == CGPoint(x: 200, y: 160))
-        for p in [CGPoint(x: 200, y: 160), CGPoint(x: 240, y: 190), CGPoint(x: 200 + r, y: 160)] {
-            #expect(abs(mid.rho(at: p) - mid.dropRho(at: p)) < 1e-12)
-        }
-        // the top-left corner: the drop stays on the pointer, fully magnified around it
-        let corner = CGPoint(x: 2, y: 41)
-        let s = shape(at: corner)
-        #expect(s.center == corner)
-        #expect(s.source(at: corner) == corner)
-        let by1 = s.source(at: CGPoint(x: corner.x + 1, y: corner.y + 1))
-        #expect(abs(by1.x - (corner.x + 1 / m)) < 1e-9 && abs(by1.y - (corner.y + 1 / m)) < 1e-9)
-        // at the left edge: everything the evenly magnified part shows is on the picture
-        let edge = shape(at: CGPoint(x: 2, y: 160))
-        #expect(edge.center == CGPoint(x: 2, y: 160))
-        for i in 0..<36 {
-            let angle = Double(i) * .pi / 18
-            for f in stride(from: 0.0, to: 1.0, by: 0.05) {
-                let p = CGPoint(x: edge.center.x + CGFloat(cos(angle) * f) * r, y: edge.center.y + CGFloat(sin(angle) * f) * r)
-                guard edge.rho(at: p) < ScreenDrop.flatRadius, picture.contains(p) else { continue }
-                let src = edge.source(at: p)
-                #expect(picture.contains(src))
-                #expect(abs(src.x - (edge.center.x + (p.x - edge.center.x) / m)) < 1e-9)
+        return motion.shape(radius: place.radius, magnification: place.m, inside: place.area)
+    }
+
+    /// The whole drop on the picture, the pointer drawn under it on what it points at, nothing from beyond the picture.
+    private func expectWhole(_ s: ScreenDropShape, on place: DropPlace, pointer: CGPoint, sampled: Bool = true, still: Bool = true) {
+        #expect(place.area.insetBy(dx: -0.25, dy: -0.25).contains(s.frame), "\(s.frame) off \(place.area) for \(pointer)")
+        guard sampled else { return }
+        let rho = s.rho(at: s.tip)
+        #expect(rho <= 1 + 1e-4, "the pointer \(pointer) is drawn outside")
+        // (right on the outline `source` answers the picture around it)
+        let shown = s.source(at: s.tip)
+        if still, rho < 1 - 1e-9 { #expect(hypot(shown.x - pointer.x, shown.y - pointer.y) * s.magnification < 0.25, "\(shown) under the pointer \(pointer)") }
+        let picture = place.picture.insetBy(dx: -1e-6, dy: -1e-6)
+        let box = s.frame
+        for i in 0...24 {
+            for j in 0...24 {
+                let p = CGPoint(x: box.minX + box.width * CGFloat(i) / 24, y: box.minY + box.height * CGFloat(j) / 24)
+                guard s.rho(at: p) < 1 else { continue }
+                if !picture.contains(s.source(at: p)) { Issue.record("\(p) shows \(s.source(at: p)), off the picture, for \(pointer)"); return }
             }
         }
-        // across the edge: its rim curves out into the edge (a fillet) instead of crossing it...
-        let across = shape(at: CGPoint(x: 30, y: 160))
-        let fillet = CGPoint(x: 0.5, y: 160 + 66)
-        #expect(across.dropRho(at: fillet) > 1 && across.rho(at: fillet) < 1)
-        // ...and the edge away from it is no glass
-        #expect(across.rho(at: CGPoint(x: 0.5, y: 45)) > 1)
-        // coming close, it reaches out and joins the edge; further off it doesn't
-        let close = shape(at: CGPoint(x: r * 1.1, y: 160))
-        let off = shape(at: CGPoint(x: r * 1.3, y: 160))
-        #expect(close.rho(at: CGPoint(x: 0.5, y: 160)) < 1)
-        #expect(off.rho(at: CGPoint(x: 0.5, y: 160)) > 1)
-        // no edge: just the drop
+    }
+
+    @Test func theDropStaysWholeOnThePictureWithThePointerUnderIt() {
+        for place in Self.dropPlaces {
+            let a = place.area
+            for i in 0...12 {
+                for j in 0...12 {
+                    let p = CGPoint(x: a.minX + a.width * CGFloat(i) / 12, y: a.minY + a.height * CGFloat(j) / 12)
+                    for tapped in [false, true] {
+                        let s = restingDrop(place, at: p, tapped: tapped)
+                        #expect(s.radius == place.radius)
+                        expectWhole(s, on: place, pointer: p)
+                    }
+                }
+            }
+            // out in the open: a disc with the pointer in its middle
+            let mid = CGPoint(x: a.midX, y: a.midY), s = restingDrop(place, at: mid)
+            #expect(hypot(s.center.x - mid.x, s.center.y - mid.y) < 1e-6 && s.corners == .one)
+            #expect(hypot(s.tip.x - mid.x, s.tip.y - mid.y) < 1e-6 && s.flat == ScreenDrop.flatRadius)
+        }
+        // a picture smaller than the drop: a smaller drop
+        let tiny = CGRect(x: 0, y: 0, width: 100, height: 60)
+        let place = DropPlace(area: tiny, picture: tiny, radius: 50, m: 4)
+        expectWhole(restingDrop(place, at: CGPoint(x: 3, y: 57)), on: place, pointer: CGPoint(x: 3, y: 57))
+        // no edges: where the pointer is
         var free = ScreenDropMotion()
         free.aim(at: CGPoint(x: 2, y: 160))
         free.setVisible(true, animated: false)
-        let unbounded = free.shape(radius: r, magnification: m)
-        #expect(unbounded.area == nil && unbounded.rho(at: CGPoint(x: 0, y: 160)) == unbounded.dropRho(at: CGPoint(x: 0, y: 160)))
-        // it never folds the picture: the map's Jacobian stays positive all over the drop on the picture, at the edge too
-        let h: CGFloat = 0.01
-        for d in [mid, s, edge, across, close] {
-            for i in 0..<48 {
-                let angle = Double(i) * .pi / 24
-                for k in 1..<26 {
-                    let f = Double(k) / 20
-                    let p = CGPoint(x: d.center.x + CGFloat(cos(angle) * f) * r, y: d.center.y + CGFloat(sin(angle) * f) * r)
-                    guard d.rho(at: p) < 0.999, picture.insetBy(dx: 1, dy: 1).contains(p) else { continue }
-                    let sx = d.source(at: CGPoint(x: p.x + h, y: p.y)), sx0 = d.source(at: CGPoint(x: p.x - h, y: p.y))
-                    let sy = d.source(at: CGPoint(x: p.x, y: p.y + h)), sy0 = d.source(at: CGPoint(x: p.x, y: p.y - h))
-                    let det = (sx.x - sx0.x) * (sy.y - sy0.y) - (sx.y - sx0.y) * (sy.x - sy0.x)
-                    #expect(det > 0, "folds at \(p) for a drop at \(d.center)")
+        #expect(free.shape(radius: 70, magnification: 2).center == CGPoint(x: 2, y: 160))
+    }
+
+    @Test func inACornerTheDropTightensOnlyThatCornerAndTheEdgeReadsStraight() {
+        let place = Self.dropPlaces[0], a = place.area, r = Double(place.radius), m = Double(place.m)
+        let corners = [CGPoint(x: a.minX, y: a.minY), CGPoint(x: a.maxX, y: a.minY), CGPoint(x: a.minX, y: a.maxY), CGPoint(x: a.maxX, y: a.maxY)]
+        for (i, c) in corners.enumerated() {
+            let s = restingDrop(place, at: c)
+            for k in 0..<4 { #expect(k == i ? s.corners[k] < 1e-9 : s.corners[k] > (k == 3 - i ? 0.99 : 0.7), "\(s.corners) at \(c)") }
+            // along both edges out of the corner, right on the rim: the picture evenly magnified, not bent
+            let (dx, dy) = (c.x == a.minX ? 1.0 : -1.0, c.y == a.minY ? 1.0 : -1.0)
+            for d in stride(from: 2.0, to: r, by: 5) {
+                let along = s.source(at: CGPoint(x: c.x + dx * (ScreenDrop.margin + d), y: c.y + dy * (ScreenDrop.margin + 0.5)))
+                #expect(abs(abs(along.x - c.x) - d / m) < 0.5 && abs(along.y - c.y) < 0.5, "\(along) at \(d)")
+            }
+        }
+        // not drawn to the edges yet, it stops short of them, round
+        let near = restingDrop(place, at: CGPoint(x: a.minX + 0.9 * place.radius, y: a.minY + 0.9 * place.radius))
+        let gap = ScreenDrop.standoff * r - 0.1
+        #expect(Double(near.frame.minX - a.minX) > gap && Double(near.frame.minY - a.minY) > gap && near.corners.min() > 0.97)
+    }
+
+    /// The picture's point at the drop's left, right, top and bottom.
+    private func view(_ s: ScreenDropShape) -> (left: Double, right: Double, top: Double, bottom: Double) {
+        let f = s.frame, m = s.magnification
+        return (Double(s.focus.x + (f.minX - s.tip.x) / m), Double(s.focus.x + (f.maxX - s.tip.x) / m),
+                Double(s.focus.y + (f.minY - s.tip.y) / m), Double(s.focus.y + (f.maxY - s.tip.y) / m))
+    }
+
+    @Test func nearAnEdgeOrACornerTheDropShowsItBeforeThePointerIsThere() {
+        // a portrait phone, a 2056 × 1329 Mac: 34 pt from the left and the top, both edges are in view, the drop's
+        // corner there square enough for what is in the picture's corner, the others round
+        let phone = Self.dropPlaces[0], a = phone.area
+        for (i, c) in [CGPoint(x: a.minX, y: a.minY), CGPoint(x: a.maxX, y: a.minY), CGPoint(x: a.minX, y: a.maxY), CGPoint(x: a.maxX, y: a.maxY)].enumerated() {
+            let right = c.x == a.maxX, below = c.y == a.maxY
+            let s = restingDrop(phone, at: CGPoint(x: right ? c.x - 34 : c.x + 34, y: below ? c.y - 34 : c.y + 34)), v = view(s)
+            let (x, y) = (right ? Double(a.maxX) - v.right : v.left, below ? Double(a.maxY) - v.bottom : v.top)
+            #expect(abs(x) < 0.4 && abs(y) < 0.4, "\(x), \(y) from the corner \(c)")
+            for k in 0..<4 { #expect(k == i ? s.corners[k] < 0.1 : s.corners[k] > (k == 3 - i ? 0.99 : 0.7), "\(s.corners) at \(c)") }
+            // 1.5 display points into the picture's corner show in the drop, close to its corner
+            let corner = CGPoint(x: s.tip.x + (c.x + (right ? -1.5 : 1.5) - s.focus.x) * s.magnification,
+                                 y: s.tip.y + (c.y + (below ? -1.5 : 1.5) - s.focus.y) * s.magnification)
+            #expect(s.rho(at: corner) < 1)
+            // the pointer well inside
+            #expect(s.rho(at: s.tip) < 0.9)
+        }
+        // every edge and corner of every picture: in view well before the pointer is there
+        for place in Self.dropPlaces {
+            let a = place.area, r = Double(place.radius)
+            // (numbers, not the constants: no change to those may bring an edge into view later than this)
+            let fits = place.m > 2 ? 0.33 : 0.55
+            // and it is, but for a hair, wherever the edges draw the drop
+            let snaps = place.snaps(across: a.width) - 0.1, tight = view(restingDrop(place, at: CGPoint(x: a.minX + snaps, y: a.midY)))
+            #expect(Double(snaps) > fits * r && tight.left - Double(a.minX) < 1, "\(tight) at \(snaps)")
+            for part in [0.0, 0.25, 0.5, 0.75, 1] {
+                let d = CGFloat(fits * r * part)
+                let left = view(restingDrop(place, at: CGPoint(x: a.minX + d, y: a.midY))), right = view(restingDrop(place, at: CGPoint(x: a.maxX - d, y: a.midY)))
+                let top = view(restingDrop(place, at: CGPoint(x: a.midX, y: a.minY + d))), bottom = view(restingDrop(place, at: CGPoint(x: a.midX, y: a.maxY - d)))
+                for v in [left.left - Double(a.minX), Double(a.maxX) - right.right, top.top - Double(a.minY), Double(a.maxY) - bottom.bottom] {
+                    #expect(abs(v) < 1e-6, "\(v) at \(d)")
+                }
+                let tl = view(restingDrop(place, at: CGPoint(x: a.minX + d, y: a.minY + d))), br = view(restingDrop(place, at: CGPoint(x: a.maxX - d, y: a.maxY - d)))
+                for v in [tl.left - Double(a.minX), tl.top - Double(a.minY), Double(a.maxX) - br.right, Double(a.maxY) - br.bottom] {
+                    #expect(abs(v) < 1e-6, "\(v) at \(d)")
                 }
             }
         }
+    }
+
+    /// Runs the drop for a pointer going from `path[0]` to the next points and on at `speed` (points per second), then
+    /// resting for `rest` seconds, at 120 Hz; `each`: the motion, its shape and the pointer after every frame.
+    @discardableResult
+    private func run(_ place: DropPlace, _ path: [CGPoint], speed: Double, rest: Double = 0.8, reduce: Bool = false,
+                     _ each: (ScreenDropMotion, ScreenDropShape, CGPoint) -> Void = { _, _, _ in }) -> ScreenDropMotion {
+        var motion = ScreenDropMotion()
+        motion.room = place.room
+        motion.aim(at: path[0])
+        motion.setVisible(true, animated: false)
+        func frame(_ p: CGPoint) {
+            motion.aim(at: p, jump: reduce)
+            motion.step(1.0 / 120, reduceMotion: reduce)
+            each(motion, motion.shape(radius: place.radius, magnification: place.m, inside: place.area), p)
+        }
+        for (a, b) in zip(path, path.dropFirst()) {
+            let n = max(Int((Double(hypot(b.x - a.x, b.y - a.y)) / speed * 120).rounded(.up)), 1)
+            for i in 1...n { let t = CGFloat(i) / CGFloat(n); frame(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)) }
+        }
+        for _ in 0..<Int(rest * 120) { frame(path[path.count - 1]) }
+        return motion
+    }
+
+    /// For each edge (left, right, top, bottom): the point `d` from its middle, and that edge's gap to a shape.
+    private static var edges: [(at: (CGRect, CGFloat) -> CGPoint, gap: (CGRect, CGRect) -> CGFloat, corners: [Int], across: (CGRect) -> CGFloat)] { [
+        ({ CGPoint(x: $0.minX + $1, y: $0.midY) }, { $1.minX - $0.minX }, [0, 2], { $0.width }),
+        ({ CGPoint(x: $0.maxX - $1, y: $0.midY) }, { $0.maxX - $1.maxX }, [1, 3], { $0.width }),
+        ({ CGPoint(x: $0.midX, y: $0.minY + $1) }, { $1.minY - $0.minY }, [0, 1], { $0.height }),
+        ({ CGPoint(x: $0.midX, y: $0.maxY - $1) }, { $0.maxY - $1.maxY }, [2, 3], { $0.height }),
+    ] }
+
+    @Test func everyEdgeDrawsTheDropToLieAlongItItsOtherSideRound() {
+        for place in Self.dropPlaces {
+            let a = place.area, r = Double(place.radius)
+            for edge in Self.edges {
+                let snaps = place.snaps(across: edge.across(a))
+                // just before: short of the edge, round
+                let off = restingDrop(place, at: edge.at(a, snaps + 1))
+                #expect(Double(edge.gap(a, off.frame)) > ScreenDrop.standoff * r - 0.1 && off.corners.min() > 0.8 && off.pull == .zero)
+                // from there on: along the edge, flat between its corners there; the far side round
+                for d in [snaps - 0.1, snaps * 0.7, snaps * 0.3] {
+                    let s = restingDrop(place, at: edge.at(a, d))
+                    #expect(abs(Double(edge.gap(a, s.frame)) - ScreenDrop.margin) < 0.02, "\(edge.gap(a, s.frame)) at \(d)")
+                    for k in 0..<4 {
+                        #expect(edge.corners.contains(k) ? s.corners[k] <= ScreenDrop.cornerAtEdge + 1e-9 && s.corners[k] > 0.3 : s.corners[k] == 1, "\(s.corners) at \(d)")
+                    }
+                    #expect(s.radius == place.radius)
+                }
+            }
+            // along an edge it stays on it, and follows the pointer one to one
+            var last: CGPoint?
+            run(place, [CGPoint(x: a.midX - 0.2 * place.radius, y: a.minY + 20), CGPoint(x: a.midX + 0.2 * place.radius, y: a.minY + 20)], speed: 80, rest: 0) { _, s, p in
+                #expect(abs(Double(s.frame.minY - a.minY) - ScreenDrop.margin) < 0.05)
+                if let last { #expect(abs(Double(s.center.y - last.y)) < 0.4 && abs(Double(s.center.x - p.x)) < 6) }
+                last = s.center
+            }
+        }
+    }
+
+    @Test func aTremblingHandDoesntMakeTheDropFlap() {
+        for place in Self.dropPlaces {
+            let a = place.area
+            for edge in Self.edges {
+                let snaps = place.snaps(across: edge.across(a)), releases = place.releases(across: edge.across(a))
+                #expect(releases - snaps > 0.1 * place.radius, "\(snaps), \(releases)")
+                for around in [snaps, releases] {
+                    var motion = ScreenDropMotion(), changes = 0
+                    motion.room = place.room
+                    motion.aim(at: edge.at(a, around > snaps ? snaps - 1 : releases + 1))
+                    motion.setVisible(true, animated: false)
+                    var side = motion.snap.side
+                    let amplitude = (releases - snaps) * 0.45
+                    for i in 0..<480 {
+                        motion.aim(at: edge.at(a, around + amplitude * CGFloat(sin(Double(i) * 0.7))))
+                        motion.step(1.0 / 120, reduceMotion: false)
+                        if motion.snap.side != side { changes += 1; side = motion.snap.side }
+                    }
+                    #expect(changes == 1, "\(changes) times around \(around)")
+                }
+            }
+        }
+    }
+
+    @Test func turnedBackOnTheWayTheSnapGoesOnFromWhereItIsAndAsFast() {
+        let dt = 1.0 / 120
+        for place in Self.dropPlaces {
+            let a = place.area
+            for edge in Self.edges {
+                let near = edge.at(a, place.snaps(across: edge.across(a)) - 2), off = edge.at(a, place.releases(across: edge.across(a)) + 2)
+                func springs(_ m: ScreenDropMotion) -> [ScreenSpring] { [m.snap.x.lo, m.snap.x.hi, m.snap.y.lo, m.snap.y.hi] }
+                func shape(_ m: ScreenDropMotion) -> ScreenDropShape { m.shape(radius: place.radius, magnification: place.m, inside: a) }
+                for turns in [[6, 14, 22], [10, 16, 40, 47], [3, 6, 9, 12, 15]] {
+                    var motion = ScreenDropMotion()
+                    motion.room = place.room
+                    motion.aim(at: off)
+                    motion.setVisible(true, animated: false)
+                    motion.aim(at: near)
+                    var last = shape(motion), speed = SIMD2<Double>.zero, inwards = true
+                    for frame in 0..<120 {
+                        if turns.contains(frame) {
+                            let before = springs(motion), was = shape(motion)
+                            inwards.toggle()
+                            motion.aim(at: inwards ? near : off)
+                            // told to turn back, nothing jumps: the same place, the same speed, another target
+                            #expect(zip(before, springs(motion)).allSatisfy { $0.value == $1.value && $0.velocity == $1.velocity })
+                            let now = shape(motion)
+                            #expect(before.map(\.target) != springs(motion).map(\.target) && now.center == was.center && now.corners == was.corners)
+                        }
+                        motion.step(dt, reduceMotion: false)
+                        let s = shape(motion), now = SIMD2(Double(s.center.x - last.center.x), Double(s.center.y - last.center.y)) / dt
+                        // no faster change of its speed than the springs' own (a jump of 1 pt would be 120 pt/s, and back)
+                        #expect(simd_length(now - speed) < 130, "\(speed) → \(now) at \(frame)")
+                        #expect(simd_reduce_max(simd_abs(s.corners - last.corners)) < 0.08)
+                        (last, speed) = (s, now)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func drawnToAnEdgeItNeitherBouncesNorLeavesThePictureHoweverFastThePointerComes() {
+        for place in Self.dropPlaces {
+            let a = place.area, middle = CGPoint(x: a.midX, y: a.midY)
+            for edge in Self.edges {
+                for speed in [60.0, 400, 3000, 12000] {
+                    var least = CGFloat.infinity, most = 0.0
+                    run(place, [middle, edge.at(a, 5)], speed: speed) { motion, s, p in
+                        least = min(least, edge.gap(a, s.frame))
+                        most = max(most, motion.snap.x.lo.value, motion.snap.x.hi.value, motion.snap.y.lo.value, motion.snap.y.hi.value)
+                        expectWhole(s, on: place, pointer: p, sampled: false)
+                    }
+                    #expect(Double(least) > ScreenDrop.margin - 0.5, "\(least) at \(speed)")
+                    #expect(most > 0.999 && most < 1.01, "\(most)")
+                }
+                // out in the open again, flung across to the far edge: never off the picture
+                run(place, [edge.at(a, 5), CGPoint(x: 2 * middle.x - edge.at(a, 5).x, y: 2 * middle.y - edge.at(a, 5).y)], speed: 5000) { _, s, p in
+                    expectWhole(s, on: place, pointer: p, sampled: false)
+                }
+            }
+        }
+    }
+
+    @Test func allTheWayToAnEdgeAndOffItThePointerIsDrawnOnWhatItPointsAt() {
+        for place in Self.dropPlaces {
+            let a = place.area, middle = CGPoint(x: a.midX, y: a.midY)
+            for edge in Self.edges {
+                let near = edge.at(a, place.snaps(across: edge.across(a)) - 1)
+                var worst = 0.0, frames = 0
+                let motion = run(place, [middle, near, middle], speed: 60) { motion, s, p in
+                    let under = s.source(at: s.tip)
+                    #expect(s.rho(at: s.tip) < 0.96, "\(s.rho(at: s.tip)) at \(p)")
+                    #expect(s.focus == p)
+                    worst = max(worst, Double(hypot(under.x - p.x, under.y - p.y)))
+                    if s.pull.max() > 0.01, s.pull.max() < 0.99 { frames += 1 }
+                    // the pointer itself, where a click goes, is never touched
+                    #expect(motion.x.target == Double(p.x) && motion.y.target == Double(p.y))
+                }
+                #expect(frames > 20)
+                #expect(worst < 0.1, "\(worst)")
+                #expect(motion.settled || motion.presence.value == 1)
+            }
+        }
+    }
+
+    // MARK: The arrow under the drop: only the hand moves it
+
+    /// Where the pointer rests or the drop pops up: the middle, below it, near each edge, near and in each corner.
+    private static func spots(_ a: CGRect) -> [CGPoint] {
+        [(0.5, 0.5), (0.5, 0.6), (0.45, 0.68), (0.5, 0.76), (0.3, 0.4),
+         (0.04, 0.5), (0.15, 0.5), (0.96, 0.5), (0.85, 0.5), (0.5, 0.06), (0.5, 0.2), (0.5, 0.94), (0.5, 0.86),
+         (0.05, 0.06), (0.95, 0.06), (0.05, 0.94), (0.95, 0.94), (0.14, 0.2), (0.86, 0.2), (0.14, 0.8), (0.86, 0.8), (0, 0), (1, 1)]
+            .map { CGPoint(x: a.minX + a.width * $0.0, y: a.minY + a.height * $0.1) }
+    }
+
+    @Test func aTouchThatDoesntMoveThePointerDoesntMoveTheArrow() {
+        // portrait, landscape and an iPad; opened, held and closed; closed again before it is open; tapped quickly over
+        // and over, each before the last is gone: (frames down, frames up)
+        let touches: [[(down: Int, up: Int)]] = [[(90, 60)], [(5, 40)], [(9, 7), (9, 7), (12, 20), (4, 4), (4, 40)]]
+        for place in Self.dropPlaces {
+            for reduce in [false, true] {
+                for p in Self.spots(place.area) {
+                    for course in touches {
+                        var motion = ScreenDropMotion(), most = 0.0
+                        motion.room = place.room
+                        for touch in course {
+                            for frame in 0..<(touch.down + touch.up) {
+                                if frame < touch.down { motion.aim(at: p, jump: reduce) }
+                                if frame == 0 { motion.setVisible(true, reduceMotion: reduce) }
+                                if frame == touch.down { motion.setVisible(false, reduceMotion: reduce) }
+                                motion.step(1.0 / 120, reduceMotion: reduce)
+                                let s = motion.shape(radius: place.radius, magnification: place.m, inside: place.area)
+                                most = max(most, Double(hypot(s.tip.x - p.x, s.tip.y - p.y)))
+                                guard s.radius > 0.5 else { continue }
+                                let under = s.source(at: s.tip), rho = s.rho(at: s.tip)
+                                if rho > 1 + 1e-4 { Issue.record("outside (\(rho)) at \(p), \(frame)") }
+                                if rho < 1 - 1e-9, hypot(under.x - p.x, under.y - p.y) * s.magnification > 0.75 { Issue.record("points beside \(p), \(frame)") }
+                                if !place.area.insetBy(dx: -0.01, dy: -0.01).contains(s.frame) { Issue.record("\(s.frame) off the picture for \(p), \(frame)") }
+                            }
+                        }
+                        #expect(most <= 0.5, "the arrow goes \(most) for a tap at \(p) (\(reduce))")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func aTremblingFingerTakesTheArrowAlongAndNoFurther() {
+        for place in Self.dropPlaces {
+            for p in Self.spots(place.area) where place.area.insetBy(dx: 4, dy: 4).contains(p) {
+                let rest = restingDrop(place, at: p, tapped: true)
+                guard rest.tip == p, abs(ScreenDrop.arrow(for: p, in: place.area, radius: Double(place.radius), magnification: Double(place.m)).x - p.x) > 1 else { continue }
+                var motion = ScreenDropMotion()
+                motion.room = place.room
+                motion.aim(at: p)
+                motion.setVisible(true)
+                for i in 0..<120 {
+                    let at = CGPoint(x: p.x + 3 * CGFloat(sin(Double(i) * 0.9)), y: p.y + 3 * CGFloat(sin(Double(i) * 1.3)))
+                    motion.aim(at: at)
+                    motion.step(1.0 / 120, reduceMotion: false)
+                    #expect(motion.lean.share.x == 0, "\(motion.lean.share) at \(p)")
+                    #expect(abs(motion.shape(radius: place.radius, magnification: place.m, inside: place.area).tip.x - at.x) < 1e-6)
+                }
+            }
+        }
+    }
+
+    /// The pointer's way over `path` at `speed`, touched down at its first point (the drop popping up): the arrow, frame by
+    /// frame, checked against the pointer along both axes; returns the last shape.
+    @discardableResult
+    private func drag(_ place: DropPlace, _ path: [CGPoint], speed: Double, _ each: (ScreenDropShape, CGPoint) -> Void = { _, _ in }) -> ScreenDropMotion {
+        var motion = ScreenDropMotion(), last = (tip: path[0], p: path[0], went: SIMD2(0.0, 0.0), way: SIMD2(0.0, 0.0))
+        motion.room = place.room
+        motion.aim(at: path[0])
+        motion.setVisible(true)
+        let m = Double(place.m)
+        for (a, b) in zip(path, path.dropFirst()) {
+            let n = max(Int((Double(hypot(b.x - a.x, b.y - a.y)) / speed * 120).rounded(.up)), 1)
+            for i in 1...n {
+                let t = CGFloat(i) / CGFloat(n), p = CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+                motion.aim(at: p)
+                motion.step(1.0 / 120, reduceMotion: false)
+                let s = motion.shape(radius: place.radius, magnification: place.m, inside: place.area)
+                let way = SIMD2(Double(p.x - last.p.x), Double(p.y - last.p.y)), went = SIMD2(Double(s.tip.x - last.tip.x), Double(s.tip.y - last.tip.y))
+                for k in 0..<2 {
+                    // with the finger, always: no slower than its own least pace, no faster than the picture under a drop
+                    // that stands; still when the finger is
+                    if way[k] * went[k] < -1e-9 || abs(went[k]) < 0.25 * abs(way[k]) - 1e-6 || abs(went[k]) > 1.01 * m * abs(way[k]) + 1e-6 {
+                        Issue.record("goes \(went) for \(way) at \(p), from \(path[0])")
+                    }
+                    // and not by a jump: its pace changes with the way (but where the finger turns)
+                    if way[k] * last.way[k] > 0, abs(way[k] - last.way[k]) < 1e-6 {
+                        let change = abs(went[k] - last.went[k]), least = 0.75 * m * way[k] * way[k] + 0.02
+                        if change > least { Issue.record("jerks \(last.went[k]) → \(went[k]) for \(way[k]) at \(p), from \(path[0])") }
+                    }
+                }
+                let under = s.source(at: s.tip), rho = s.rho(at: s.tip)
+                if rho > 1 + 1e-4 { Issue.record("outside (\(rho)) at \(p)") }
+                if rho < 1 - 1e-9, hypot(under.x - p.x, under.y - p.y) * s.magnification > 0.75 { Issue.record("points beside \(p)") }
+                if !place.area.insetBy(dx: -0.01, dy: -0.01).contains(s.frame) { Issue.record("\(s.frame) off the picture at \(p)") }
+                each(s, p)
+                last = (s.tip, p, went, way)
+            }
+        }
+        return motion
+    }
+
+    @Test func draggedToAnEdgeFromATouchNearItOrFarOffTheArrowNeverTurnsAndTheEdgeShows() {
+        for place in Self.dropPlaces {
+            let a = place.area
+            for edge in Self.edges {
+                let snaps = place.snaps(across: edge.across(a))
+                for from in [12, 20, snaps - 1, snaps + 8, 1.2 * place.radius, edge.across(a) / 2] {
+                    for speed in [30.0, 240] {
+                        // how far from the edge what the drop shows starts, the pointer `d` from it
+                        var missing: [(d: Double, off: Double)] = []
+                        var motion = drag(place, [edge.at(a, from), edge.at(a, 0)], speed: speed) { s, p in
+                            let v = view(s), off = edge.corners == [0, 2] ? v.left - Double(a.minX) : edge.corners == [1, 3] ? Double(a.maxX) - v.right
+                                : edge.corners == [0, 1] ? v.top - Double(a.minY) : Double(a.maxY) - v.bottom
+                            missing.append((Double(edge.gap(a, CGRect(origin: p, size: .zero))), off))
+                        }
+                        for _ in 0..<120 { motion.step(1.0 / 120, reduceMotion: false) }
+                        // all of it by the time the pointer is there; slowly enough for the drop to keep up, well before
+                        let there = motion.shape(radius: place.radius, magnification: place.m, inside: a)
+                        #expect(abs(edge.gap(a, CGRect(origin: there.focus, size: .zero))) < 1e-6 && Double(edge.gap(a, there.frame)) < ScreenDrop.margin + 0.05)
+                        #expect(abs(missing.last!.off) < 0.75, "\(missing.last!) from \(from)")
+                        if speed == 30, let first = missing.first(where: { $0.off < 1 }) {
+                            #expect(first.d > min(0.2 * Double(from), 0.3 * Double(snaps)) - 2, "only from \(first.d) on, touched at \(from)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func turnedBackAndRoundNearTheEdgesTheArrowStillGoesWithTheFinger() {
+        for place in Self.dropPlaces {
+            let a = place.area
+            func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: a.minX + x, y: a.minY + y) }
+            for speed in [40.0, 400] {
+                drag(place, [at(40, 45), at(22, 45), at(38, 40), at(10, 30), at(30, 12), at(8, 8), at(60, 50), at(15, 60), at(0, 0), at(70, 70)], speed: speed)
+                drag(place, [at(20, 100), at(12, 100), at(20, 100), at(9, 90), at(20, 100), at(4, 100), at(90, 100), at(4, 100)], speed: speed)
+            }
+            // the same way, told in one go or in many: the same place
+            let ends = [1, 7, 90].map { n in
+                var motion = ScreenDropMotion()
+                motion.room = place.room
+                motion.aim(at: at(40, 45))
+                motion.setVisible(true, animated: false)
+                for i in 1...n { motion.aim(at: at(40 - 24 * CGFloat(i) / CGFloat(n), 45 - 30 * CGFloat(i) / CGFloat(n))) }
+                return motion.shape(radius: place.radius, magnification: place.m, inside: a).tip
+            }
+            for end in ends { #expect(hypot(end.x - ends[0].x, end.y - ends[0].y) < 0.5, "\(ends)") }
+        }
+    }
+
+    @Test func liftedAfterADragTheArrowGoesBackToThePointerAndNotPastIt() {
+        for place in Self.dropPlaces {
+            let a = place.area
+            for reduce in [false, true] {
+                for p in Self.spots(a) {
+                    var motion = run(place, [CGPoint(x: a.midX, y: a.midY), p], speed: 600, rest: 0.2, reduce: reduce)
+                    let from = motion.shape(radius: place.radius, magnification: place.m, inside: a).tip
+                    motion.setVisible(false, reduceMotion: reduce)
+                    var last = Double(hypot(from.x - p.x, from.y - p.y))
+                    for _ in 0..<90 {
+                        motion.step(1.0 / 120, reduceMotion: reduce)
+                        let tip = motion.shape(radius: place.radius, magnification: place.m, inside: a).tip, left = Double(hypot(tip.x - p.x, tip.y - p.y))
+                        #expect(left <= last + 1e-6 && (tip.x - p.x) * (from.x - p.x) >= 0 && (tip.y - p.y) * (from.y - p.y) >= 0)
+                        last = left
+                    }
+                    #expect(last < 0.1)
+                }
+            }
+        }
+    }
+
+    @Test func whileThePointerRestsNothingOfTheDropMovesTheArrow() {
+        for place in [Self.dropPlaces[0], Self.dropPlaces[3]] {
+            let a = place.area
+            for edge in Self.edges {
+                let snaps = place.snaps(across: edge.across(a)), releases = place.releases(across: edge.across(a))
+                // stopped just across the line where an edge draws it, and where it lets it go, at any speed
+                for (from, to) in [(releases + 25, snaps - 1), (snaps - 15, releases + 1), (releases + 25, 0), (0, releases + 25), (snaps - 1, 0.3 * snaps)] {
+                    for (speed, reduce) in [(60.0, false), (3000, false), (400, true)] {
+                        let stop = edge.at(a, to)
+                        var arrows: [CGPoint] = [], glass: [CGRect] = []
+                        run(place, [edge.at(a, from), stop], speed: speed, rest: 0.5, reduce: reduce) { _, s, p in
+                            #expect(s.rho(at: s.tip) <= 1 + 1e-4, "outside at \(p)")
+                            guard p == stop else { return }
+                            arrows.append(s.tip)
+                            glass.append(s.frame)
+                        }
+                        let off = arrows.map { hypot($0.x - arrows[0].x, $0.y - arrows[0].y) }.max()!
+                        #expect(off <= 1e-6, "the arrow goes \(off) by itself, \(from) → \(to) at \(speed)")
+                        // (the glass does go)
+                        if to == snaps - 1 || to == releases + 1 { #expect(glass.contains { $0 != glass[0] }) }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func movedEvenlyOverAnEdgesLinesTheArrowGoesEvenlyToo() {
+        for place in Self.dropPlaces + [4.5, 6].map({ DropPlace(area: Self.dropPlaces[0].area, picture: Self.dropPlaces[0].area, radius: 90, m: $0) }) {
+            let a = place.area, m = Double(place.m)
+            for edge in Self.edges {
+                for inwards in [true, false] {
+                    let length = Double(edge.across(a)), speed = 120.0, inner = edge.at(a, edge.across(a) / 2), outer = edge.at(a, 0)
+                    var last: Double?, step: Double?, sides = 0, side = SIMD2<Int>(repeating: 9)
+                    run(place, inwards ? [inner, outer] : [outer, inner], speed: speed, rest: 0) { motion, s, _ in
+                        if motion.snap.side != side { sides += 1; side = motion.snap.side }
+                        // how far the arrow is from the edge
+                        let at = Double(edge.gap(a, CGRect(origin: s.tip, size: .zero)))
+                        defer { last = at }
+                        guard let last else { return }
+                        let moved = (at - last) * (inwards ? -1 : 1), pointer = speed / 120
+                        // never back, never faster than the picture under a drop that stands
+                        if moved < 0.25 * pointer || moved > m * pointer * 1.01 { Issue.record("moves \(moved) at \(at) of \(length), m \(m)") }
+                        // nor by a jump: a change of a small part of the pointer's own step
+                        if let step, abs(moved - step) > 8 * m * pointer * pointer / Double(place.radius) { Issue.record("jerks \(step) → \(moved) at \(at), m \(m)") }
+                        step = moved
+                    }
+                    #expect(sides == 2, "an edge draws it, or lets it go, on the way: \(sides)")
+                }
+            }
+        }
+    }
+
+    @Test func howeverThePointerGetsThereTheArrowIsOnWhatItPointsAtUnderTheGlass() {
+        for place in Self.dropPlaces {
+            let a = place.area
+            func at(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: a.minX + a.width * x, y: a.minY + a.height * y) }
+            // to each edge, along it into the corners and out of them, across, flung or slowly
+            let path = [at(0.5, 0.5), at(0.5, 0.05), at(0.02, 0.05), at(0.02, 0.98), at(0.9, 0.98), at(0.98, 0.1), at(0.5, 0.5), at(0, 0), at(1, 1), at(0.5, 0.7), at(1, 0), at(0, 1), at(0.5, 0.5)]
+            for speed in [240.0, 6000] {
+                run(place, path, speed: speed, rest: 0.3) { motion, s, p in
+                    let rest = ScreenDrop.arrow(for: p, in: a, radius: ScreenDrop.resting(radius: place.radius, on: a), magnification: Double(place.m))
+                    if hypot(s.tip.x - rest.x, s.tip.y - rest.y) > 1e-6 || s.focus != p { Issue.record("\(s.tip), not \(rest), for \(p)") }
+                    if motion.x.target != Double(p.x) || motion.y.target != Double(p.y) { Issue.record("a click would go elsewhere") }
+                    let rho = s.rho(at: s.tip), under = s.source(at: s.tip)
+                    if rho > 1 + 1e-4 { Issue.record("outside (\(rho)) at \(p), \(speed)") }
+                    let off = Double(hypot(under.x - p.x, under.y - p.y) * s.magnification)
+                    if rho < 1 - 1e-9, off > 0.75 { Issue.record("points \(off) beside \(p), \(speed)") }
+                    if !a.insetBy(dx: -0.01, dy: -0.01).contains(s.frame) { Issue.record("\(s.frame) off the picture at \(p), \(speed)") }
+                }
+            }
+        }
+    }
+
+    @Test func reducedMotionStillDrawsTheDropToTheEdgeShortlyWithoutBounceOrStretch() {
+        for place in Self.dropPlaces {
+            let a = place.area
+            for edge in Self.edges {
+                let near = edge.at(a, place.snaps(across: edge.across(a)) - 2), off = edge.at(a, place.releases(across: edge.across(a)) + 2)
+                var frames = [Bool: Int]()
+                for reduce in [true, false] {
+                    var pulls: [Double] = [], last: ScreenDropShape?
+                    run(place, [off, near], speed: 100_000, reduce: reduce) { _, s, _ in
+                        pulls.append(s.pull.max())
+                        if reduce { #expect(abs(Double(s.frame.width / s.radius) - 2) < 0.01 && abs(Double(s.frame.height / s.radius) - 2) < 0.01) }
+                        last = s
+                    }
+                    frames[reduce] = pulls.firstIndex { $0 > 0.95 }
+                    if reduce { #expect(zip(pulls, pulls.dropFirst()).allSatisfy { $0 <= $1 + 1e-9 } && pulls[0] > 0 && pulls[0] < 0.5) }
+                    // the same in the end
+                    let rest = restingDrop(place, at: near)
+                    if let last { #expect(hypot(last.center.x - rest.center.x, last.center.y - rest.center.y) < 0.1 && simd_reduce_max(simd_abs(last.corners - rest.corners)) < 0.01) }
+                }
+                #expect(frames[true]! <= 18 && frames[true]! < frames[false]!, "\(frames)")
+            }
+        }
+    }
+
+    @Test func goingToAnEdgeOrACornerWhatTheDropShowsOnlyEverMovesThere() {
+        for place in Self.dropPlaces + [4.5, 6].map({ DropPlace(area: Self.dropPlaces[0].area, picture: Self.dropPlaces[0].area, radius: 90, m: $0) }) {
+            let a = place.area, m = Double(place.m), r = Double(place.radius)
+            let targets = [(0, 0.5), (1, 0.5), (0.5, 0), (0.5, 1), (0, 0), (1, 0), (0, 1), (1, 1), (0.1, 0), (0, 0.2)]
+            for (tx, ty) in targets {
+                let from = CGPoint(x: a.midX, y: a.midY), to = CGPoint(x: a.minX + a.width * tx, y: a.minY + a.height * ty)
+                var last: (view: SIMD2<Double>, speed: SIMD2<Double>, tip: CGPoint)?
+                run(place, [from, to], speed: 90) { _, s, _ in
+                    // what shows at its sides that go there
+                    let v = view(s), at = SIMD2(tx < 0.5 ? v.left : v.right, ty < 0.5 ? v.top : v.bottom)
+                    let speed = (at - (last?.view ?? at)) * 120
+                    defer { last = (at, speed, s.tip) }
+                    guard let last else { return }
+                    for k in 0..<2 {
+                        // never back (but for the little a drop being stretched to the other axis's edge narrows)
+                        let other = s.pull[1 - k], back = other > 0 && other < 0.999 ? 60.0 : 15
+                        let way = k == 0 ? to.x - from.x : to.y - from.y
+                        if way != 0, speed[k] * (way < 0 ? -1 : 1) < -back { Issue.record("goes back \(speed) at \(s.focus), m \(m)") }
+                        // no sudden change of speed: the spring's own, over the way it draws what shows (a radius at most)
+                        if abs(speed[k] - last.speed[k]) > r { Issue.record("jerks \(last.speed) → \(speed) at \(s.focus), m \(m)") }
+                    }
+                    let moved = Double(hypot(s.tip.x - last.tip.x, s.tip.y - last.tip.y))
+                    if moved > 0.12 * r { Issue.record("the pointer jumps \(moved) at \(s.focus), m \(m)") }
+                }
+            }
+        }
+    }
+
+    @Test func appearingMovingAndGoingThePointerNeitherJumpsNorLeavesTheDrop() {
+        for place in Self.dropPlaces {
+            let a = place.area, r = place.radius
+            for (reduce, start) in [false, true].flatMap({ x in [CGPoint(x: a.minX + 54, y: a.minY + 69), CGPoint(x: a.maxX - 40, y: a.maxY - 40), CGPoint(x: a.minX, y: a.maxY)].map { (x, $0) } }) {
+                var motion = ScreenDropMotion(), pointer = start
+                motion.room = place.room
+                motion.aim(at: pointer)
+                // it starts where the pointer is
+                #expect(motion.shape(radius: r, magnification: place.m, inside: a).tip == pointer)
+                var last = pointer, lately = 0.0
+                // it pops up, the pointer still; is then moved about (some of it fast), rests, and goes
+                for frame in 0..<330 {
+                    if frame == 0 { motion.setVisible(true, reduceMotion: reduce) }
+                    if frame == 210 { motion.setVisible(false, reduceMotion: reduce) }
+                    var moved = 0.0
+                    if frame >= 60, frame < 150 {
+                        let angle = Double(frame - 60) / 90 * 2 * .pi
+                        let next = CGPoint(x: min(max(start.x + 90 * CGFloat(sin(angle)), a.minX), a.maxX), y: min(max(start.y + 60 * CGFloat(sin(2 * angle)), a.minY), a.maxY))
+                        moved = Double(hypot(next.x - pointer.x, next.y - pointer.y))
+                        pointer = next
+                        motion.aim(at: pointer, jump: reduce)
+                    }
+                    motion.step(1.0 / 120, reduceMotion: reduce)
+                    let s = motion.shape(radius: r, magnification: place.m, inside: a), arrow = s.tip
+                    if s.presence > 0.8 { #expect(s.rho(at: arrow) <= 1 + 1e-4, "outside at \(frame)") }
+                    let jump = Double(hypot(arrow.x - last.x, arrow.y - last.y))
+                    // it goes to its place in the drop with the swelling; moved, with the picture
+                    lately = max(moved, lately * 0.9)
+                    let room = Double(r) * (reduce ? 0.25 : 0.15) + lately * 2.5 * Double(place.m)
+                    #expect(jump < room, "jumps \(jump) in a frame, \(frame) (\(reduce))")
+                    // it ends where the pointer is, and at rest it is on what it points at
+                    if frame == 329 { #expect(hypot(arrow.x - pointer.x, arrow.y - pointer.y) < 0.5, "\(arrow) for \(pointer)") }
+                    if frame == 209, s.rho(at: arrow) < 1 - 1e-9 {
+                        let shown = s.source(at: arrow)
+                        #expect(hypot(shown.x - pointer.x, shown.y - pointer.y) < 0.2)
+                    }
+                    last = arrow
+                }
+            }
+        }
+    }
+
+    /// The loupe draws the pointer elsewhere on the picture; where it is, and so where a click goes, doesn't change.
+    @Test @MainActor func drawnWhereTheLoupeShowsItThePointerStaysWhereItIs() {
+        let session = YoyoScreenSession(backend: ScreenViewerFirstTests.Backend(controller: .none))
+        let picture = YoyoScreenPictureView(session: session)
+        picture.frame = CGRect(x: 0, y: 0, width: 390, height: 300)
+        picture.layoutIfNeeded()
+        picture.showVideo(size: CGSize(width: 1792, height: 1158))
+        picture.applyCursor(ScreenCursorUpdate(x: 0.12, y: 0.2, visible: true, shapeId: nil, shape: nil))
+        picture.moveCursor(to: CGPoint(x: 0.13, y: 0.25))
+        let place = picture.pointerTip
+        picture.loupe.onLens?(2.4, CGVector(dx: 80, dy: 100))
+        #expect(abs(picture.pointerTip.x - place.x - 80) < 1e-6 && abs(picture.pointerTip.y - place.y - 100) < 1e-6)
+        #expect(picture.currentPointer == CGPoint(x: 0.13, y: 0.25) && picture.pointer == CGPoint(x: 0.13, y: 0.25))
+        picture.loupe.onLens?(1, .zero)
+        #expect(picture.pointerTip == place)
+    }
+
+    @Test func theDropFollowsThePointerContinuouslyAlongTheEdgesAndThroughTheCorners() {
+        for place in Self.dropPlaces {
+            let a = place.area
+            func at(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: a.minX + a.width * x, y: a.minY + a.height * y) }
+            let path = [at(0.5, 0.5), at(0, 0), at(1, 0), at(1, 1), at(0, 1), at(0, 0.5), at(0.5, 0.5), at(0.5, 0), at(0.02, 0.98), at(0.5, 0.5)]
+            var last: ScreenDropShape?
+            run(place, path, speed: 240) { _, s, p in
+                defer { last = s }
+                expectWhole(s, on: place, pointer: p, sampled: false)
+                guard let last else { return }
+                // the pointer's 2 pt a frame, and an edge drawing it over the gap
+                let moved = Double(hypot(s.center.x - last.center.x, s.center.y - last.center.y))
+                if moved > 2 * 1.6 + 0.02 * Double(place.radius) { Issue.record("jumps \(moved) at \(s.focus)") }
+                let turned = simd_reduce_max(simd_abs(s.corners - last.corners))
+                if turned > 0.12 { Issue.record("a corner jumps \(turned) at \(s.focus)") }
+            }
+        }
+    }
+
+    @Test func movingAppearingAndGoingTheDropStaysWholeToo() {
+        for place in Self.dropPlaces.prefix(2) + Self.dropPlaces.suffix(1) {
+            for reduce in [false, true] {
+                let a = place.area
+                var motion = ScreenDropMotion()
+                motion.room = place.room
+                // it pops up in a corner, is flung round the others, shakes in the last, and goes
+                let stops = [CGPoint(x: a.minX, y: a.minY), CGPoint(x: a.maxX, y: a.minY), CGPoint(x: a.maxX, y: a.maxY),
+                             CGPoint(x: a.minX, y: a.midY), CGPoint(x: a.midX, y: a.midY), CGPoint(x: a.minX, y: a.maxY)]
+                motion.aim(at: stops[0])
+                motion.setVisible(true, reduceMotion: reduce)
+                var last: ScreenDropShape?, followed = stops[0]
+                for (i, stop) in stops.enumerated() {
+                    if i > 0 { motion.aim(at: stop, jump: reduce) }
+                    if i == stops.count - 1 { motion.setVisible(false, reduceMotion: reduce) }
+                    for k in 0..<60 {
+                        motion.step(1.0 / 120, reduceMotion: reduce)
+                        let s = motion.shape(radius: place.radius, magnification: place.m, inside: a)
+                        let follows = CGPoint(x: motion.x.value, y: motion.y.value), went = hypot(follows.x - followed.x, follows.y - followed.y)
+                        followed = follows
+                        guard s.radius > 1 else { continue }
+                        expectWhole(s, on: place, pointer: s.focus, sampled: k % 6 == 0, still: false)
+                        if let last, !reduce {
+                            // no faster than what drives it: the pointer's move, the swelling, the wobble
+                            let driven = went + hypot(s.tip.x - last.tip.x, s.tip.y - last.tip.y) + abs(s.radius - last.radius) * 1.5 + 6
+                            let moved = hypot(s.center.x - last.center.x, s.center.y - last.center.y)
+                            #expect(moved < driven * 1.5, "\(moved) in a frame at \(s.focus)")
+                        }
+                        last = s
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func theDropNeverFoldsThePicture() {
+        let h: CGFloat = 0.01
+        let place = Self.dropPlaces[0], a = place.area
+        for at in [CGPoint(x: a.midX, y: a.midY), CGPoint(x: 0, y: a.midY), CGPoint(x: a.midX, y: 0), .zero, CGPoint(x: a.maxX, y: a.maxY),
+                   CGPoint(x: 20, y: 30), CGPoint(x: a.maxX - 8, y: 60), CGPoint(x: 54, y: 69), CGPoint(x: 80, y: 80)] {
+            let d = restingDrop(place, at: at), box = d.frame
+            for i in 1..<50 {
+                for j in 1..<50 {
+                    let p = CGPoint(x: box.minX + box.width * CGFloat(i) / 50, y: box.minY + box.height * CGFloat(j) / 50)
+                    guard d.rho(at: p) < 0.995 else { continue }
+                    let sx = d.source(at: CGPoint(x: p.x + h, y: p.y)), sx0 = d.source(at: CGPoint(x: p.x - h, y: p.y))
+                    let sy = d.source(at: CGPoint(x: p.x, y: p.y + h)), sy0 = d.source(at: CGPoint(x: p.x, y: p.y - h))
+                    let det = (sx.x - sx0.x) * (sy.y - sy0.y) - (sx.y - sx0.y) * (sy.x - sy0.x)
+                    #expect(det > 0, "folds at \(p) for the pointer at \(at)")
+                }
+            }
+        }
+    }
+
+    @Test func aRingMarksThePointerWhereItsImageRunsOffThePicture() {
+        let area = CGRect(x: 0, y: 0, width: 420, height: 271)
+        func spot(_ x: CGFloat, _ y: CGFloat, lens: CGFloat = 2.5) -> Float {
+            YoyoScreenPictureView.spotOpacity(image: CGRect(x: x, y: y, width: 30, height: 50), area: area, lensScale: lens)
+        }
+        #expect(spot(200, 100) == 0 && spot(0, 0) == 0)
+        #expect(spot(419, 100) == 1 && spot(200, 270) == 1 && spot(420, 271) == 1)
+        #expect(spot(420, 271, lens: 1) == 0, "only under the loupe")
     }
 
     @Test func theDropShaderCompiles() throws {

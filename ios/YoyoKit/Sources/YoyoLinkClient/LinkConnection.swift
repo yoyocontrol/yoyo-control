@@ -59,6 +59,16 @@ public final class YoyoLinkConnection: YoyoScreenLink, @unchecked Sendable {
         /// Who waits in `ended()`.
         var endWaiters: [CheckedContinuation<Void, Never>] = []
         var pulse = Pulse()
+        var quiet = Quiet()
+        /// Discrete input handed to the link and not acknowledged yet, oldest first (at most 64: the link takes no more).
+        var unacked: [(seq: UInt32, json: Data)] = []
+    }
+    /// Whether the computer answers at all (`askForAnswer`, `unansweredMs`).
+    private struct Quiet {
+        /// The session's received bytes when last looked at: any packet of the computer's adds to them.
+        var received: UInt64?
+        /// The first ask since they last grew.
+        var askedAt: TimeInterval?
     }
     /// The pings of this session and their answers (`ping()`, `health`).
     private struct Pulse {
@@ -152,6 +162,32 @@ public final class YoyoLinkConnection: YoyoScreenLink, @unchecked Sendable {
         }
     }
 
+    /// `ping`, to every computer: one that doesn't know the message ignores it (every server does with messages it
+    /// doesn't know), and its end of the session still acknowledges the packet, which is all `unansweredMs` looks for.
+    public func askForAnswer() {
+        guard !isClosed else { return }
+        _ = unansweredMs
+        let now = KitClock.now
+        state.withLock { if $0.quiet.askedAt == nil { $0.quiet.askedAt = now } }
+        guard serverHas("ping") else { send(["t": "ping", "n": 0]); return }
+        // the client's own pulse (two roads) may have just asked
+        if now - (lastPing ?? 0) >= 0.15 { ping() }
+    }
+
+    /// From the session's received bytes, not the pictures (a still screen sends none for seconds) nor `pong` (an older
+    /// computer doesn't answer it).
+    public var unansweredMs: Double? {
+        let received = session.stats().bytesReceived
+        let now = KitClock.now
+        return state.withLock { s in
+            if s.quiet.received != received {
+                s.quiet.received = received
+                s.quiet.askedAt = nil
+            }
+            return s.quiet.askedAt.map { (now - $0) * 1000 } ?? 0
+        }
+    }
+
     private func pong(_ n: Int?) {
         let steady = steadyMs
         state.withLock { s in
@@ -226,7 +262,13 @@ public final class YoyoLinkConnection: YoyoScreenLink, @unchecked Sendable {
 
     public func sendInput(_ json: Data, move: Bool) throws {
         do {
-            _ = try session.sendInput(kind: move ? .move : .discrete, json: json)
+            let seq = try session.sendInput(kind: move ? .move : .discrete, json: json)
+            guard !move else { return }
+            state.withLock { s in
+                // a seq acknowledged before it got here is dropped by the next acknowledgement
+                s.unacked.append((seq, json))
+                if s.unacked.count > 64 { s.unacked.removeFirst() }
+            }
         } catch let LinkError.Media(message) where message.lowercased().contains("overflow") {
             throw YoyoError.http(429, "too many input events waiting")
         } catch {
@@ -507,10 +549,13 @@ public final class YoyoLinkConnection: YoyoScreenLink, @unchecked Sendable {
             state.withLock { $0.streams[p.stream] }?.audio?(.packet(seq: Int(p.aseq), timeMs: Double(p.timeUs) / 1000, data: p.data))
         case let .cursor(stream, _, json):
             state.withLock { $0.streams[stream] }?.video?(.cursor(json))
-        case .inputAcked:
-            break
-        case .inputFailed:
-            inputError(URLError(.timedOut, userInfo: [NSLocalizedDescriptionKey: "input not acknowledged"]))
+        case .inputAcked(let through):
+            state.withLock { $0.unacked.removeAll { $0.seq <= through } }
+        case .inputFailed(let seq):
+            let json = state.withLock { s -> Data? in
+                s.unacked.firstIndex { $0.seq == seq }.map { s.unacked.remove(at: $0).json }
+            }
+            inputError(YoyoUnconfirmedInput.error(.timedOut, input: json ?? Data()))
         }
     }
 
@@ -529,6 +574,12 @@ public final class YoyoLinkConnection: YoyoScreenLink, @unchecked Sendable {
         }
         guard let waiting else { return }
         for w in waiting { w.resume() }
+        // input still on its way: nobody will say any more whether it got there (a new session doesn't repeat it)
+        let unsaid = state.withLock { s in
+            defer { s.unacked = [] }
+            return s.unacked
+        }
+        for input in unsaid { inputError(YoyoUnconfirmedInput.error(.networkConnectionLost, input: input.json)) }
         let c = frameCounts
         if c.frames > 0 {
             YoyoLinkClient.emit("link[phone]: frames \(c.frames) (\(c.keys) key, \(c.recoveries) recovery), decoded \(c.decoded), "

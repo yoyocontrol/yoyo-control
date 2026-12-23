@@ -73,7 +73,7 @@ ios/App/testflight.sh                                              # Release 归
 整页之外，屏幕页就是用下面三层拼的，别的 App 可以用它们拼自己的页面（布局、按钮、什么时候能操作都自己定）：
 
 - **`YoyoScreenSession`**（没有视图，`@MainActor`）：`init(backend:controlPolicy:)`。流、播放、声音和音画同步、走哪条路、连接状态
-  （`isLive` / `hasPicture`）、统计行（`statsText()`）；状态（`status`，活动时每 10 s 问一次，加后端事件）、显示器（`displays`、
+  （`isLive` / `hasPicture`；链路约 1 s 没有回答、画面可能是旧的：`isStalled`）、统计行（`statsText()`）；状态（`status`，活动时每 10 s 问一次，加后端事件）、显示器（`displays`、
   `selectDisplay`）、是谁的电脑（`computer`）、声音（`audioOn` / `setAudioOn` / `hasAudio`）；控制权（`controlModel`、`isControlling`、
   `isTakingControl`、`takeControl() async throws`、`releaseControl()`）；输入（`send`、`click` / `movePointer` / `scroll`、
   `beginDrag` / `moveDrag` / `endDrag`、`type` / `pressKey`、粘滞修饰键 `toggleModifier`）、剪贴板（`pasteOnComputer` /
@@ -96,7 +96,7 @@ ios/App/testflight.sh                                              # Release 归
 - **`YoyoScreenPictureView`**（`UIView`，`init(session:)`）：画面（视频、断线时变暗的静止画面、客户端画的指针、点击的圆环），
   在 bounds 减去 `contentInsets` 里 aspect-fit，`pictureFrame` 是显示器实际画在哪；捏合放大、双击回到适配（`zoomEnabled`），
   `onTap(zoomed)` 是单击（永远不点电脑）；只接画面上的触摸。坐标：`viewPoint(fromNormalized:)` / `normalizedPoint(fromView:)`；
-  `showRipple(at:)` 在画面上画别人（比如 agent）的一下点击。连接覆盖层（重连中 / 显示不了 + Retry）默认开，`showsConnectionOverlay`。
+  `showRipple(at:)` 在画面上画别人（比如 agent）的一下点击。连接覆盖层（重连中 / 显示不了 + Retry，链路停住时底边一条轻的提示）默认开，`showsConnectionOverlay`。
   转场用 `pictureContentView`（画画面的那个 view）或 `snapshotView()`。一个 session 同一时间由最后建（或最后进窗口）的那个画面显示；
   正在显示的那个换父视图、换窗口、改 frame 都还是它显示，视频层不重新挂接、不清空（宿主可以整通电话只用一个画面，在小窗和全屏之间挪）。
   `videoDisplayLayer`：视频解码进去的那个 `AVSampleBufferDisplayLayer`（这个 view 活着就一直是它），给宿主做画中画

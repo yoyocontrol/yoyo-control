@@ -16,6 +16,10 @@ import YoyoCore
 /// A reopen is held: when the page reopens a stream that showed pictures (`reopening`: the Mac ended it cleanly, or
 /// the page moved it), the last picture stays as it is, live and undimmed, for up to `reopenHold` from the moment it
 /// stopped being live; only then does the reconnecting overlay show (most reopens bring the next picture well within it).
+///
+/// A link that stopped answering (`link(stalled:)`, `ScreenLinkWatch`) is said beside a live phase (`Output.stalled`: a
+/// light hint, the picture stays undimmed). If the stream ends in the middle of it, the hint stays until the overlay
+/// takes over or a new picture comes.
 @available(iOS 26.0, *)
 struct ScreenConnectionModel: Sendable {
     typealias Instant = ContinuousClock.Instant
@@ -38,6 +42,8 @@ struct ScreenConnectionModel: Sendable {
         var console: ScreenConsole?
         /// A reopen is held (the phase says live while the picture is on its way back).
         var holding = false
+        /// Live, but the link under it stopped answering: the picture may be old.
+        var stalled = false
     }
 
     /// An unexplained gap (the stream ended, no picture since) shows "Reconnecting" after this long: a reopen that
@@ -79,6 +85,8 @@ struct ScreenConnectionModel: Sendable {
     private var reopenSince: Instant?
     /// A state that isn't a reopen's came since the last picture (it showed at once): nothing is held after it.
     private var unheld = false
+    /// The link under the picture doesn't answer.
+    private var linkStalled = false
 
     init() {}
 
@@ -101,7 +109,18 @@ struct ScreenConnectionModel: Sendable {
         notLiveSince = nil
         reopenSince = nil
         unheld = false
+        linkStalled = false
     }
+
+    /// The link under the picture stopped answering, or answers again. Once the stream has ended only a new picture says
+    /// that this one isn't old.
+    mutating func link(stalled: Bool) {
+        guard stalled || gapSince == nil else { return }
+        linkStalled = stalled
+    }
+
+    /// The page stops: the next visit's link starts afresh.
+    mutating func forgetLink() { linkStalled = false }
 
     mutating func streamOpened() {
         stream += 1
@@ -131,6 +150,7 @@ struct ScreenConnectionModel: Sendable {
         notLiveSince = nil
         reopenSince = nil
         unheld = false
+        linkStalled = false
     }
 
     /// A status part of the open stream.
@@ -174,7 +194,8 @@ struct ScreenConnectionModel: Sendable {
             phase = .live
             holding = true
         }
-        return Output(phase: phase, state: cur?.state, console: console, holding: holding)
+        return Output(phase: phase, state: cur?.state, console: console, holding: holding,
+                      stalled: phase.isLive && linkStalled && lastPicture != nil)
     }
 
     /// The phase before any hold, and the state it stands on.
@@ -271,6 +292,13 @@ enum ScreenConnectionText {
         }
     }
 
+    /// The hint over a picture whose link stopped answering.
+    static var stalled: String { L("Connection stalled. This picture may be old.") }
+    /// Input that wasn't sent because of it.
+    static var notSent: String { L("Not sent: the connection stalled. Try again.") }
+    /// Input that was sent and never acknowledged.
+    static var unconfirmed: String { L("The connection stalled. Your last input may not have gone through.") }
+
     /// A reason code's text; nil for codes without one (`starting`, unknown ones).
     static func text(_ reason: String) -> String? {
         switch reason {
@@ -290,6 +318,7 @@ enum ScreenConnectionText {
         case .live:
             parts.append(o.state.map { "live \($0.phase.rawValue)" } ?? "live")
             if o.holding { parts[parts.count - 1] += " (holding)" }
+            if o.stalled { parts[parts.count - 1] += " (stalled)" }
         case .reconnecting(let reason): parts.append("reconnecting" + (reason.map { " \($0)" } ?? ""))
         case .unavailable(let reason, _): parts.append("unavailable" + (reason.map { " \($0)" } ?? ""))
         }

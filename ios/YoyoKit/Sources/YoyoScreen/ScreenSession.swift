@@ -208,6 +208,16 @@ final class ScreenSession {
     private(set) var keyframeRequests = 0
     /// The uu Link session the last stream went on (a new one on the same way is a new chance for a failed stream).
     private weak var streamLink: (any YoyoScreenLink)?
+    /// The last stream went on a uu Link session.
+    private var streamOnLink = false
+    /// Whether that session still answers (`ScreenLinkWatch`), looked at by `linkTimer` while the page is active.
+    private var linkWatch = ScreenLinkWatch()
+    /// The session `linkWatch` is about.
+    private weak var watchedLink: (any YoyoScreenLink)?
+    private var watchedOne = false
+    private var linkTimer: Timer?
+    /// The link was looked at again (what input waits for: `ScreenInputQueue.retry`).
+    var onLinkWatched: (@MainActor () -> Void)?
     /// Which way the current stream goes (the sound goes the same way).
     private(set) var streamRoute: YoyoRoute
     /// The current stream answered (its response headers came): a stream on a shortcut that doesn't within the
@@ -335,6 +345,7 @@ final class ScreenSession {
         audio?.stop()
         audioOutput?.stop()
         syncTimer?.invalidate()
+        linkTimer?.invalidate()
         audioRetryTask?.cancel()
         retryTask?.cancel()
         interactivityTask?.cancel()
@@ -392,7 +403,9 @@ final class ScreenSession {
     /// `timer`: each step's time (the stop's log line).
     func deactivate(timer: ScreenStepTimer? = nil) {
         active = false
+        stopWatchingLink()
         stopFrames(timer: timer)
+        connection.forgetLink()
         stopAudio(releasingOutput: true)
         timer?.mark("audio")
         connectionTimer?.cancel()
@@ -599,6 +612,8 @@ final class ScreenSession {
         // a way that carries the media itself (uu Link): the same query, without acks (its media layer paces the stream)
         let link = backend.screenLink(for: route)
         streamLink = link
+        streamOnLink = link != nil
+        watchLink()
         var options = ScreenStreamOptions.live()
         if link != nil { options.ack = false }
         let width = pointerOnly ? Self.pointerOnlyWidth : ScreenStreamOptions.videoMaxWidth
@@ -748,6 +763,7 @@ final class ScreenSession {
     /// A new picture shows: the still and the overlay go.
     private func pictureShown() {
         connection.picture(at: .now)
+        linkWatch.picture()
         if !hasFrame {
             hasFrame = true
             host?.sessionConnectionChanged()
@@ -775,6 +791,73 @@ final class ScreenSession {
         if wasLive, !o.phase.isLive { host?.sessionFreezePicture() }
         host?.sessionConnectionChanged()
     }
+
+    // MARK: The link's answers
+
+    /// Looks at the link every `ScreenLinkWatch.tick` from the first stream on one until the page stops.
+    private func watchLink() {
+        guard active, streamOnLink, linkTimer == nil else { return }
+        let t = Timer(timeInterval: Double(ScreenLinkWatch.tick.components.attoseconds) / 1e18, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.linkTick() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        linkTimer = t
+        linkTick()
+    }
+
+    private func linkTick() {
+        let now = ContinuousClock.now
+        guard let link = lookAtLink(at: now) else {
+            onLinkWatched?()
+            // the stream goes another way now: nothing to look at until one is on a link again
+            if !streamOnLink { stopWatchingLink() }
+            return
+        }
+        if linkWatch.shouldAsk(at: now) { link.askForAnswer() }
+        connection.link(stalled: linkWatch.stalled)
+        updateConnection()
+        onLinkWatched?()
+    }
+
+    private func stopWatchingLink() {
+        linkTimer?.invalidate()
+        linkTimer = nil
+        linkWatch = ScreenLinkWatch()
+        watchedLink = nil
+        watchedOne = false
+    }
+
+    /// `linkWatch` as of now, for the way in use's session (a new session starts it afresh); nil: there is none.
+    private func lookAtLink(at now: ContinuousClock.Instant) -> (any YoyoScreenLink)? {
+        guard let link = backend.screenLink(for: way) else { return nil }
+        if watchedLink !== link {
+            if watchedOne { linkStalls += 1 }
+            watchedOne = true
+            watchedLink = link
+            linkWatch = ScreenLinkWatch()
+        }
+        let was = linkWatch.stalls
+        linkWatch.observe(unansweredMs: link.unansweredMs, at: now)
+        if linkWatch.stalls != was { linkStalls += 1 }
+        return link
+    }
+
+    /// How input finds the way now. No link where the last stream had one (its session ended, the next is being dialed,
+    /// and nothing else has taken over): stalled too, the picture is what was there before.
+    func inputRoad() -> ScreenLinkWatch.Road {
+        guard linkTimer != nil else { return .open }
+        guard let link = backend.screenLink(for: way) else {
+            return streamOnLink && currentRoute == streamRoute ? .stalled : .open
+        }
+        // a link that answered a moment ago (every tick looks): no need to look again for every move
+        if link === watchedLink, linkWatch.road == .open { return .open }
+        _ = lookAtLink(at: .now)
+        return linkWatch.road
+    }
+
+    /// How many times the link stalled, or gave way to a new session, so far: an input that waited for an answer (a take
+    /// of control) through one is stale by then.
+    private(set) var linkStalls = 0
 
     private func scheduleConnectionUpdate(at deadline: ContinuousClock.Instant?) {
         guard deadline != connectionDeadline else { return }
@@ -1115,13 +1198,19 @@ final class ScreenSession {
         routing?.ackAnswered(on: route, status: status)
     }
 
+    var clock: () -> ContinuousClock.Instant = { .now }
+
     /// `op` on the way in use; when it fails, the routing may name another way to send the same request on (once).
-    private func run<T: Sendable>(_ route: YoyoRoute, _ op: @escaping @Sendable (YoyoRoute) async throws -> T) async throws -> T {
+    /// `within`: not when the first try took longer than this to fail (by `clock`; tests set it).
+    private func run<T: Sendable>(_ route: YoyoRoute, within limit: Duration? = nil,
+                                  _ op: @escaping @Sendable (YoyoRoute) async throws -> T) async throws -> T {
+        let start = clock()
         do {
             return try await op(route)
         } catch {
             if Task.isCancelled { throw error }
             guard let routing, let next = await routing.fallback(from: route, after: error), next != route else { throw error }
+            if let limit, clock() - start >= limit { throw error }
             return try await op(next)
         }
     }
@@ -1179,7 +1268,8 @@ final class ScreenSession {
     // MARK: Input
 
     /// One input to the computer, the way in use; when that fails and the routing names another way, the same input at
-    /// once there (a click is never lost). Each try is timed for the network report: an answered one is a round trip of
+    /// once there (a click is never lost), unless the first try took so long to fail that the click is stale by now
+    /// (`ScreenInputQueue.staleAfter`; the `up` of a drag always goes). Each try is timed for the network report: an answered one is a round trip of
     /// the way it went, one that failed on the way a failure.
     func deliver(_ input: ScreenInput) async throws {
         if let send = linkInput() {
@@ -1188,7 +1278,7 @@ final class ScreenSession {
         }
         let backend = self.backend
         let stats = self.stats
-        try await run(way) { route in
+        try await run(way, within: input.type == .up ? nil : ScreenInputQueue.staleAfter) { route in
             let start = CACurrentMediaTime()
             do {
                 try await backend.input(input, route: route)

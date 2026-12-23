@@ -257,6 +257,22 @@
         }
       }
     },
+    "Connection stalled. This picture may be old." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connection stalled. This picture may be old."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接停住了，画面可能是旧的"
+          }
+        }
+      }
+    },
     "Control key" : {
       "localizations" : {
         "en" : {
@@ -722,6 +738,22 @@
         }
       }
     },
+    "Not sent: the connection stalled. Try again." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent: the connection stalled. Try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有送到：连接停住了，请重试"
+          }
+        }
+      }
+    },
     "Open clipboard" : {
       "localizations" : {
         "en" : {
@@ -1166,6 +1198,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Agent 正在使用屏幕。触摸即可接管。"
+          }
+        }
+      }
+    },
+    "The connection stalled. Your last input may not have gone through." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The connection stalled. Your last input may not have gone through."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接停住了，刚才的操作可能没有送到"
           }
         }
       }

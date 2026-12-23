@@ -195,7 +195,13 @@ public final class YoyoScreenSession {
     private lazy var input = ScreenInputQueue(
         send: { [weak self] input in try await self?.inner.deliver(input) },
         failed: { [weak self] error in self?.inputFailed(error) },
-        link: { [weak self] in self?.inner.linkInput() })
+        link: { [weak self] in self?.inner.linkInput() },
+        road: { [weak self] in self?.inner.inputRoad() ?? .open },
+        lost: { [weak self] _ in self?.sayStalled(ScreenConnectionText.notSent) })
+    /// When it was last said that input didn't get through.
+    private var saidStalled: ContinuousClock.Instant?
+    /// Said again only this long after the last time (a word typed key by key is one toast, which stays up meanwhile).
+    static let stalledNoticeEvery: Duration = .seconds(1)
     /// A live drag pressed the computer's left button (its display and where the pointer is): lifted on `endDrag`, or
     /// straight away (past the queue) when the session stops.
     private var dragHeld: (display: UInt32?, point: CGPoint)?
@@ -241,7 +247,8 @@ public final class YoyoScreenSession {
         computer = YoyoComputer.of(platform: YoyoCapabilities.platform(scope: backend.cacheScope), hint: backend.platformHint)
         self.inner = inner ?? ScreenSession(backend: backend, videoOutput: videoOutput)
         self.inner.host = self
-        self.inner.onInputError = { [weak self] error in self?.inputFailed(error) }
+        self.inner.onInputError = { [weak self] error in self?.linkInputFailed(error) }
+        self.inner.onLinkWatched = { [weak self] in self?.input.retry() }
         updateClipboardCapability(YoyoCapabilities.features(scope: backend.cacheScope))
         let nc = NotificationCenter.default
         observers.append(nc.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] note in
@@ -579,6 +586,11 @@ public final class YoyoScreenSession {
 
     /// The picture is live (not on its way back, not unavailable).
     public var isLive: Bool { inner.shownConnection.phase.isLive }
+    /// The link under the picture stopped answering about a second ago, so the picture may be old (still `isLive`: it isn't
+    /// known to be gone; a still screen alone never says this). Clicks and keys aren't sent meanwhile, and a
+    /// `Notice.message` says so. A `YoyoScreenPictureView` shows a hint over the picture (`showsConnectionOverlay`); for a
+    /// host that shows its own. Changes come as `Changes.connection`.
+    public var isStalled: Bool { inner.shownConnection.stalled }
     /// A picture was shown since the display was chosen.
     public var hasPicture: Bool { inner.hasFrame }
 
@@ -652,6 +664,7 @@ public final class YoyoScreenSession {
             changed(.control)
         }
         let held = heldByMe
+        let stalls = inner.linkStalls
         let s: ScreenStatus
         do {
             s = try await inner.control(.user)
@@ -669,6 +682,8 @@ public final class YoyoScreenSession {
         // what asked for control goes now (a key typed while the take was on its way)
         let waiting = afterTake
         afterTake = []
+        // the link stalled on the way: what was asked for then is stale by now (as in `ScreenInputQueue`)
+        if !waiting.isEmpty, inner.linkStalls != stalls { sayStalled(ScreenConnectionText.notSent); return }
         if isControlling { waiting.forEach { $0() } }
     }
 
@@ -903,6 +918,22 @@ public final class YoyoScreenSession {
         if e.atComputer { return L("Someone is using the computer itself. Try again in a moment.") }
         if let app = e.app { return L("Someone is using the computer through \(app). Try again in a moment.") }
         return L("Someone else is using the computer. Try again in a moment.")
+    }
+
+    /// The link was handed an input and says it was refused, or was never acknowledged: then whether it got there isn't
+    /// known (it isn't repeated; an `up` is: `ScreenInputQueue.unconfirmed`).
+    private func linkInputFailed(_ error: Error) {
+        guard let kind = YoyoUnconfirmedInput.kind(error) else { inputFailed(error); return }
+        guard isActive else { return }
+        if (error as? URLError)?.code == .timedOut { input.unconfirmed(kind) }
+        if kind != .scroll { sayStalled(ScreenConnectionText.unconfirmed) }
+    }
+
+    private func sayStalled(_ text: String) {
+        let now = ContinuousClock.now
+        if let saidStalled, now - saidStalled < Self.stalledNoticeEvery { return }
+        saidStalled = now
+        notice(.message(text))
     }
 
     private func inputFailed(_ error: Error) {

@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import QuartzCore
 import Testing
 import UIKit
 @testable import YoyoClipboard
@@ -75,6 +76,34 @@ struct LinkScreenSessionTests {
         func setInputErrorHandler(_ handler: (@Sendable (Error) -> Void)?) { lock.withLock { _inputError = handler } }
 
         func reject(_ error: Error) { lock.withLock { _inputError }?(error) }
+
+        /// How the computer answers `askForAnswer()`: after this long (seconds; nil, the default: this link can't say).
+        var answersAfter: Double? {
+            get { lock.withLock { _answersAfter } }
+            set { lock.withLock { _answersAfter = newValue } }
+        }
+        /// Nothing gets through either way, until it is false again.
+        var silent: Bool {
+            get { lock.withLock { _silent } }
+            set { lock.withLock { _silent = newValue } }
+        }
+        private var _answersAfter: Double?
+        private var _silent = false
+        private var asks: [Double] = []
+        private var _asked = 0
+        var asked: Int { lock.withLock { _asked } }
+
+        func askForAnswer() { lock.withLock { asks.append(CACurrentMediaTime()); _asked += 1 } }
+
+        var unansweredMs: Double? {
+            lock.withLock {
+                guard let after = _answersAfter else { return nil }
+                let now = CACurrentMediaTime()
+                // the last answer that is in by now: what was asked before it came is answered
+                if !_silent, let heard = asks.last(where: { $0 + after <= now }).map({ $0 + after }) { asks.removeAll { $0 <= heard } }
+                return asks.first.map { (now - $0) * 1000 } ?? 0
+            }
+        }
     }
 
     /// A backend whose one way is the link (its HTTP requests are only asked for their queries).

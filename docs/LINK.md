@@ -110,7 +110,7 @@ packages/link-web         @yoyocontrol/link-web（浏览器：WebRTC 上的会�
 | `report` | c→s | 现在 ack 里的 `report` 对象，每 2 s | |
 | `control.take` / `control.release` | c→s | `rid` | 要 / 放控制权 |
 | `visit` | c→s | | 提前拨的会话（`hello.features` 有 `standby`）现在用上了（「提前拨号」） |
-| `ping` / `pong` | c→s / s→c | `n` | 这条路还通不通（「另一条路」）；`pong` 原样带回 `n`。待命的会话也答，不算 `visit`。答的服务端在 `welcome.features` 里列 `ping` |
+| `ping` / `pong` | c→s / s→c | `n` | 这条路还通不通（「另一条路」）、画面下面的链路停没停住（「客户端：iOS」）；`pong` 原样带回 `n`。待命的会话也答，不算 `visit`。答的服务端在 `welcome.features` 里列 `ping` |
 | `road` | c→s | `road`, `why` | 手机把这个会话放在哪条路上（`main` / `cellular`）、为什么（它自己的话）；服务端只记一行日志和跟踪 |
 | `control` | s→c | `rid?`, `granted`, `holder` | 回答 + 每次变化 |
 | `input.rejected` | s→c | `seq`, `status`, `code`, `message` | 某个输入被拒 |
@@ -1118,7 +1118,10 @@ configuration:)` 存配置并打开（第一次系统会问用户允不允许加
   `video.open`（`/stream` 的查询，没有 `ack`），画面直接进解码器和平滑播放（不走 multipart 解析、没有确认），每帧解码结果
   回 `frame_decoded`，解码失败要关键帧，每 2 s 发 `report`；链路的 RTT 代替确认的 RTT 给触摸预算；声音 `audio.open`
   进同一个声音输出；指针位置 + `cursor.shape`；输入不等回答直接 `send_input`（`move` = 1，其余 = 0），`input.rejected`
-  走页面现在的错误处理；统计行的路写 `link lan / direct / punched / relay`，第三行是链路自己的 `link:` 数字。
+  走页面现在的错误处理；没确认的（2 s 放弃、或会话先断了）报成带那条输入 JSON 的 `URLError`（`YoyoUnconfirmedInput`）；
+  电脑还答不答：`askForAnswer()` 发一个 `ping`，`unansweredMs` 看会话收到的字节数（`stats().bytesReceived`）之后涨没涨——对每个服务端都发，
+  不看 `welcome.features`：不认识 `ping` 的（Linux / Windows 服务端现在就是）忽略它，但它那端的 QUIC 照样确认这个包，这就够了
+  （`PROTOCOL.md`「链路停住」）；统计行的路写 `link lan / direct / punched / relay`，第三行是链路自己的 `link:` 数字。
 - YoyoConnect：候选种类 `.link`（排在 `lan` 前面）。`ConnectPolicy.offsets[.link] = −250 ms`：它先起跑，别的晚 250 ms，
   250 ms 内连上就不起别的；别的先连上就先用，`linkGrace`（1.5 s）内 Link 连上还是换过去（流跟着搬）；Link 在跑时要开的流
   最多等 `decisionWait`。`YoyoConnector.linkPossible`（宿主设）让它在任何别的路上都去试 Link，之后每 `retryInterval` 30 s 再试
@@ -1142,6 +1145,9 @@ TEST_RUNNER_YOYO_LINK_SMOKE=$TMPDIR/serve.json TEST_RUNNER_YOYO_LINK_SMOKE_SECON
   YOYO_KIT_TESTS=1 xcodebuild test -scheme YoyoKit-Package -destination "id=<模拟器>" -collect-test-diagnostics never \
   -only-testing:YoyoKitTests/LinkSmokeTests
 ```
+
+链路停住（`docs/PROTOCOL.md`「链路停住」，`LinkSmokeTests.aLinkThatStopsStallsThePage`）：netem 加 `--fade-file $TMPDIR/fade`，kit 那边加
+`TEST_RUNNER_YOYO_LINK_STALL=$TMPDIR/fade`。
 
 两条路（「另一条路」，`LinkSmokeTests.twoRoads`）：主路经一个掐得断的 netem，`127.0.0.1` 充当蜂窝网卡的地址，经另一个 netem——
 

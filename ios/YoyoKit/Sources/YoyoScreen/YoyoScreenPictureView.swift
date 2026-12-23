@@ -51,7 +51,8 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
     /// The picture zoomed in (true, from fitted) or went back to fitted (false).
     public var onZoomChange: ((_ zoomed: Bool) -> Void)?
     /// Says over the picture when it is on its way back (a spinner and why) or the display can't be shown (why, and
-    /// Retry), and shows a spinner before the first picture.
+    /// Retry), and shows a spinner before the first picture; a light hint when its link stopped answering
+    /// (`YoyoScreenSession.isStalled`).
     public var showsConnectionOverlay = true { didSet { renderConnection() } }
     /// The view that draws the picture (it clips the zoomed picture to `pictureFrame`): for a host's transition.
     public var pictureContentView: UIView { pictureClip }
@@ -85,6 +86,7 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
     /// By the pointer while a drag holds the button or two fingers scroll.
     let pointerBadge = ScreenPointerBadge()
     private let connectionOverlay = ScreenConnectionOverlay()
+    let stallHint = ScreenStallHint()
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let pictureGuide = UILayoutGuide()
     private var pictureGuideConstraints: [NSLayoutConstraint] = []
@@ -133,7 +135,7 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
         dimView.isUserInteractionEnabled = false
         imageView.addSubview(dimView)
         pictureClip.addSubview(loupe)
-        loupe.onMagnification = { [weak self] m in self?.setLensScale(m) }
+        loupe.onLens = { [weak self] m, offset in self?.setLens(m, offset: offset) }
         overlay.isUserInteractionEnabled = false
         pictureClip.addSubview(overlay)
         cursorLayer.isHidden = true
@@ -141,12 +143,27 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
         cursorLayer.contentsGravity = .resize
         cursorLayer.magnificationFilter = .linear
         overlay.layer.addSublayer(cursorLayer)
+        spotLayer.bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
+        spotLayer.path = CGPath(ellipseIn: spotLayer.bounds.insetBy(dx: 1, dy: 1), transform: nil)
+        spotLayer.fillColor = UIColor.black.withAlphaComponent(0.25).cgColor
+        spotLayer.strokeColor = UIColor.white.cgColor
+        spotLayer.lineWidth = 2
+        spotLayer.shadowOpacity = 0.6
+        spotLayer.shadowRadius = 1.5
+        spotLayer.shadowOffset = .zero
+        spotLayer.zPosition = 1
+        spotLayer.opacity = 0
+        overlay.layer.addSublayer(spotLayer)
+        clickLayer.zPosition = 2
+        overlay.layer.addSublayer(clickLayer)
         overlay.addSubview(pointerBadge)
 
         addLayoutGuide(pictureGuide)
         spinner.translatesAutoresizingMaskIntoConstraints = false
         spinner.hidesWhenStopped = true
         addSubview(spinner)
+        stallHint.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stallHint)
         connectionOverlay.translatesAutoresizingMaskIntoConstraints = false
         connectionOverlay.isHidden = true
         connectionOverlay.onRetry = { [weak session] in session?.retryConnection() }
@@ -160,6 +177,10 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
         NSLayoutConstraint.activate(pictureGuideConstraints + [
             spinner.centerXAnchor.constraint(equalTo: pictureGuide.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: pictureGuide.centerYAnchor),
+            // clear of what a page keeps in the picture's corners (the full-screen button)
+            stallHint.centerXAnchor.constraint(equalTo: pictureGuide.centerXAnchor),
+            stallHint.bottomAnchor.constraint(equalTo: pictureGuide.bottomAnchor, constant: -10),
+            stallHint.widthAnchor.constraint(lessThanOrEqualTo: pictureGuide.widthAnchor, constant: -112),
             connectionOverlay.centerXAnchor.constraint(equalTo: pictureGuide.centerXAnchor),
             connectionOverlay.centerYAnchor.constraint(equalTo: pictureGuide.centerYAnchor),
             connectionOverlay.widthAnchor.constraint(lessThanOrEqualTo: pictureGuide.widthAnchor, constant: -24),
@@ -370,6 +391,7 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
         setDimmed(showing && hasFrame && !o.phase.isLive, animated: true)
         if overlay { connectionOverlay.set(o.phase, host: session.computer) }
         connectionOverlay.isHidden = !overlay
+        stallHint.setShown(showsConnectionOverlay && showing && hasFrame && o.stalled)
         if showsConnectionOverlay, showing, !hasFrame, !overlay { spinner.startAnimating() } else { spinner.stopAnimating() }
     }
 
@@ -509,11 +531,20 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
     // MARK: Cursor (drawn here when the server sends cursor parts instead of drawing the pointer into the picture)
 
     private let cursorLayer = CALayer()
+    /// A small ring at the hotspot under the loupe, where the pointer's image runs off the picture (the right and bottom
+    /// edges): it still shows where the pointer is.
+    private let spotLayer = CAShapeLayer()
     private var cursor = ScreenCursorState()
     /// The loupe's magnification at the pointer now (1: none): the pointer grows as much around its hotspot.
     private var lensScale: CGFloat = 1
-    /// The pointer's size before `lensScale`.
+    /// How far from its place on the picture the loupe shows the pointer now: it is drawn there (its tip on what it
+    /// points at, as the loupe shows it). What is clicked is its place (`currentPointer`).
+    private var lensOffset: CGVector = .zero
+    /// The pointer's size before `lensScale`, and its place before `lensOffset`.
     private var cursorSize: CGSize = .zero
+    private var cursorPlace: CGPoint = .zero
+    /// The clicks' rings, moved by `lensOffset`: they spread from the pointer's tip.
+    private let clickLayer = CALayer()
     /// Decoded cursor images by shape id.
     private var cursorImages: [Int: CGImage] = [:]
     /// Shape ids whose PNG didn't decode (the built-in arrow stands in).
@@ -552,6 +583,9 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
 
     /// Whether a client-drawn pointer shows now.
     var pointerDrawn: Bool { !cursorLayer.isHidden }
+
+    /// Where the pointer's tip is drawn (its hotspot, the overlay's points): where the loupe shows it, while it shows.
+    var pointerTip: CGPoint { cursorLayer.position }
 
     /// The display's size the trackpad moves in (its points; before the status says, the picture's pixels).
     var trackpadDisplay: CGSize {
@@ -629,6 +663,7 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
         defer { CATransaction.commit() }
         defer { updateLoupe() }
         defer { updatePointerBadge() }
+        defer { layoutSpot() }
         let b = overlay.bounds
         guard cursor.received, cursor.visible, b.width > 0, b.height > 0, imageSize.width > 0, imageSize.height > 0 else {
             cursorLayer.isHidden = true
@@ -667,8 +702,9 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
         cursorLayer.anchorPoint = anchor
         cursorSize = CGSize(width: w * b.width, height: h * b.height)
         cursorLayer.bounds = CGRect(x: 0, y: 0, width: cursorSize.width * lensScale, height: cursorSize.height * lensScale)
-        cursorLayer.position = CGPoint(x: (p.x - hotFX * w) * b.width + anchor.x * w * b.width,
-                                       y: (p.y - hotFY * h) * b.height + anchor.y * h * b.height)
+        cursorPlace = CGPoint(x: (p.x - hotFX * w) * b.width + anchor.x * w * b.width,
+                              y: (p.y - hotFY * h) * b.height + anchor.y * h * b.height)
+        cursorLayer.position = CGPoint(x: cursorPlace.x + lensOffset.dx, y: cursorPlace.y + lensOffset.dy)
         cursorLayer.isHidden = false
     }
 
@@ -716,16 +752,42 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
         if let loupeSink { session.videoOutput.setSink(loupeSink, active: false) }
     }
 
-    /// The loupe magnified this much at the pointer this frame: the pointer, anchored at its hotspot, grows as much
-    /// (its place doesn't change).
-    private func setLensScale(_ m: CGFloat) {
+    /// The loupe magnified this much this frame and showed the pointer this far from its place on the picture: the
+    /// pointer, anchored at its hotspot, grows as much and is drawn there.
+    private func setLens(_ m: CGFloat, offset: CGVector) {
         lensScale = m
-        guard !cursorLayer.isHidden, cursorSize.width > 0 else { return }
+        lensOffset = offset
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        clickLayer.position = CGPoint(x: offset.dx, y: offset.dy)
+        guard !cursorLayer.isHidden, cursorSize.width > 0 else { return }
+        cursorLayer.position = CGPoint(x: cursorPlace.x + offset.dx, y: cursorPlace.y + offset.dy)
         cursorLayer.bounds = CGRect(x: 0, y: 0, width: cursorSize.width * m, height: cursorSize.height * m)
-        CATransaction.commit()
+        layoutSpot()
     }
+
+    /// The ring comes as the pointer's image leaves the picture, with the loupe.
+    private func layoutSpot() {
+        guard !cursorLayer.isHidden, lensScale > 1, cursorLayer.bounds.width > 0, cursorLayer.bounds.height > 0 else {
+            spotLayer.opacity = 0
+            return
+        }
+        let size = cursorLayer.bounds.size, at = cursorLayer.position, anchor = cursorLayer.anchorPoint
+        let image = CGRect(x: at.x - anchor.x * size.width, y: at.y - anchor.y * size.height, width: size.width, height: size.height)
+        spotLayer.position = at
+        spotLayer.opacity = Self.spotOpacity(image: image, area: overlay.convert(pictureClip.bounds, from: pictureClip), lensScale: lensScale)
+    }
+
+    /// 0 while enough of the pointer's `image` is on the picture (`area`), 1 once hardly any is.
+    nonisolated static func spotOpacity(image: CGRect, area: CGRect, lensScale: CGFloat) -> Float {
+        let seen = image.intersection(area)
+        let hidden = seen.isNull ? 1 : 1 - Double(seen.width * seen.height / (image.width * image.height))
+        return Float(ScreenDrop.smoothstep(0.5, 0.95, hidden) * min(max(Double(lensScale - 1) / 0.6, 0), 1))
+    }
+
+    /// The clicks showing now (`showClick`), for the tests.
+    var clickRings: Int { (clickLayer.sublayers?.count ?? 0) + (overlay.layer.sublayers ?? []).filter { $0 is CAShapeLayer }.count }
 
     /// Whether the loupe shows now.
     var loupeShown: Bool { loupe.visible }
@@ -777,7 +839,8 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
             grow.timingFunction = CAMediaTimingFunction(name: .easeOut)
             ring.add(grow, forKey: "grow")
         }
-        overlay.layer.addSublayer(ring)
+        // the pointer's own click: where the loupe shows the pointer
+        (dipsPointer ? clickLayer : overlay.layer).addSublayer(ring)
         CATransaction.commit()
     }
 }

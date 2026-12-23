@@ -120,6 +120,73 @@ final class ScreenConnectionOverlay: UIView {
     }
 }
 
+/// Over the picture's bottom edge while its link doesn't answer: a small glass capsule (a spinner, "Connection stalled…"),
+/// the picture undimmed; the overlay takes over once it is really on its way back.
+@available(iOS 26.0, *)
+final class ScreenStallHint: UIView {
+    private let glass = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let label = UILabel()
+    private(set) var shown = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        isHidden = true
+        glass.cornerConfiguration = .uniformCorners(radius: 17)
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(glass)
+        spinner.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
+        spinner.setContentCompressionResistancePriority(.required, for: .horizontal)
+        label.font = .preferredFont(forTextStyle: .footnote)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = Theme.text
+        label.numberOfLines = 2
+        label.text = ScreenConnectionText.stalled
+        let stack = UIStackView(arrangedSubviews: [spinner, label])
+        stack.spacing = 6
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        glass.contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            glass.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glass.trailingAnchor.constraint(equalTo: trailingAnchor),
+            glass.topAnchor.constraint(equalTo: topAnchor),
+            glass.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor, constant: 10),
+            stack.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor, constant: -14),
+            stack.topAnchor.constraint(equalTo: glass.contentView.topAnchor, constant: 7),
+            stack.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor, constant: -7),
+        ])
+        isAccessibilityElement = true
+        accessibilityLabel = label.text
+        accessibilityIdentifier = "screen.stalled"
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// Fades in and out (Reduce Motion: a cut).
+    func setShown(_ on: Bool) {
+        guard on != shown else { return }
+        shown = on
+        if on {
+            isHidden = false
+            spinner.startAnimating()
+            UIAccessibility.post(notification: .announcement, argument: label.text)
+            ScreenPictureReveal.fadeIn(self)
+            return
+        }
+        let gone = { [weak self] in
+            guard let self, !self.shown else { return }
+            self.isHidden = true
+            self.spinner.stopAnimating()
+        }
+        guard ScreenPictureReveal.animates else { gone(); return }
+        UIView.animate(withDuration: ScreenPictureReveal.fade, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+            self.alpha = 0
+        } completion: { _ in gone() }
+    }
+}
+
 /// A glass note over the picture's bottom edge with a button (the missing Accessibility permission).
 @available(iOS 26.0, *)
 final class ScreenNoteView: UIView {

@@ -411,9 +411,28 @@ struct ScreenSessionTests {
         let t = Setup(routing: routing)
         t.session.activate()
         t.backend.failInputOn = "lan"
+        let now = ContinuousClock.now
+        t.session.clock = { now }
         try await t.session.deliver(ScreenInput(.click, x: 0.5, y: 0.5))
         #expect(t.backend.routes.filter { $0.hasPrefix("input") } == ["input@lan", "input@tunnel"])
         #expect(t.backend.inputs.count == 1)
+        t.session.deactivate()
+    }
+
+    /// The first way took a second to fail: the click is stale by now, the `up` of a drag still goes.
+    @Test func inputThatTookLongToFailDoesNotGoTheOtherWayUnlessItIsAnUp() async throws {
+        let routing = Routing()
+        routing.current = Routing.lan
+        let t = Setup(routing: routing)
+        t.session.activate()
+        t.backend.failInputOn = "lan"
+        var now = ContinuousClock.now
+        t.session.clock = { defer { now += .seconds(1) }; return now }
+        await #expect(throws: URLError.self) { try await t.session.deliver(ScreenInput(.click, x: 0.5, y: 0.5)) }
+        #expect(t.backend.routes.filter { $0.hasPrefix("input") } == ["input@lan"] && t.backend.inputs.isEmpty)
+        routing.current = Routing.lan
+        try await t.session.deliver(ScreenInput(.up, x: 0.5, y: 0.5))
+        #expect(t.backend.inputs.map(\.type) == [.up])
         t.session.deactivate()
     }
 

@@ -52,7 +52,7 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
     private let threeFingerTap = UITapGestureRecognizer()
     private let twoFingerTap = UITapGestureRecognizer()
     private let trackpadPan = ScreenTrackpadPan()
-    private let touchObserver = ScreenTouchObserver()
+    let touchObserver = ScreenTouchObserver()  // (not private: the tests tap it)
     private var observation: YoyoScreenObservation?
     /// Whether gestures become input (the session controls the screen).
     private(set) var controlling = false {
@@ -345,9 +345,12 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
             if xy.count == 2 { picture.pointer = CGPoint(x: xy[0], y: xy[1]) }
         }
         // `-<namespace>LoupePath YES` (recordings): the pointer runs `ScreenDropCourse`, lifting and touching as it says
-        if course == nil, UserDefaults.standard.bool(forKey: YoyoHost.key("LoupePath")) { startCourse() }
+        // (`edges`: along the picture's edges and through its corners; `slow`: slowly to each of them and back; `fling`,
+        // `slide`, `turn`: flicked at them, along them, turning back on the way; `steady`: touches in one place, slowly
+        // on and off the edges)
+        let path = UserDefaults.standard.string(forKey: YoyoHost.key("LoupePath"))
+        if course == nil, ["edges", "slow", "fling", "slide", "turn", "steady"].contains(path) || UserDefaults.standard.bool(forKey: YoyoHost.key("LoupePath")) { startCourse(path) }
         if let coursePoint {
-            picture.pointer = coursePoint.point
             pinned = coursePoint.down
             if !coursePoint.down { picture.hideLoupe(animated: true); return }
         }
@@ -360,7 +363,7 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
         let quiet = quietTap && !quietMoved
         guard (fingersDown && !quiet) || picture.loupe.visible || pinned else { return }
         let display = picture.trackpadDisplay
-        let m = ScreenLoupe.magnification(pictureScale: display.width > 0 ? pic.width / display.width : 1)
+        let m = ScreenLoupe.magnification(picture: pic.size, displayWidth: display.width)
         let p = loupePoint
         let wasVisible = picture.loupe.visible
         picture.loupe.aim(at: CGPoint(x: pic.minX + p.x * pic.width, y: pic.minY + p.y * pic.height), picture: pic,
@@ -373,7 +376,10 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
     private var courseStart: CFTimeInterval?
     private var coursePoint: (point: CGPoint, down: Bool)?
 
-    private func startCourse() {
+    private var coursePath: String?
+
+    private func startCourse(_ path: String?) {
+        coursePath = path
         let l = CADisplayLink(target: self, selector: #selector(courseTick(_:)))
         l.add(to: .main, forMode: .common)
         course = l
@@ -383,8 +389,18 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
         guard window != nil else { l.invalidate(); course = nil; return }
         let start = courseStart ?? l.targetTimestamp
         courseStart = start
-        coursePoint = ScreenDropCourse.at((l.targetTimestamp - start).truncatingRemainder(dividingBy: ScreenDropCourse.duration))
-        updateLoupe()
+        let t = l.targetTimestamp - start
+        let at = switch coursePath {
+        case "edges": ScreenDropCourse.edges(t.truncatingRemainder(dividingBy: ScreenDropCourse.edgesDuration))
+        case "slow": ScreenDropCourse.slow(t.truncatingRemainder(dividingBy: ScreenDropCourse.slowDuration))
+        case "fling": ScreenDropCourse.along(ScreenDropCourse.fling, t.truncatingRemainder(dividingBy: ScreenDropCourse.duration(ScreenDropCourse.fling)))
+        case "slide": ScreenDropCourse.along(ScreenDropCourse.slide, t.truncatingRemainder(dividingBy: ScreenDropCourse.duration(ScreenDropCourse.slide)))
+        case "turn": ScreenDropCourse.along(ScreenDropCourse.turn, t.truncatingRemainder(dividingBy: ScreenDropCourse.duration(ScreenDropCourse.turn)))
+        case "steady": ScreenDropCourse.steady(t.truncatingRemainder(dividingBy: ScreenDropCourse.steadyTouches + ScreenDropCourse.duration(ScreenDropCourse.steady)))
+        default: ScreenDropCourse.at(t.truncatingRemainder(dividingBy: ScreenDropCourse.duration))
+        }
+        coursePoint = at
+        picture.moveCursor(to: at.point)   // lays the loupe out as well
     }
     #endif
 

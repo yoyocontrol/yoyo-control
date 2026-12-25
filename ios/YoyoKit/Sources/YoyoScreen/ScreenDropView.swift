@@ -56,6 +56,10 @@ final class ScreenDropView: UIView {
 
     /// Shown, or on its way in (false: shrinking away or gone).
     var visible: Bool { motion.visible }
+    /// An edge of the picture as it shows (or two: a corner) draws it: the pointer is there.
+    var atEdge: Bool { motion.snap.side != .zero }
+    /// Where it draws the pointer, how much it magnifies there and how far it has swelled (the tests).
+    var drawn: ScreenDropShape { motion.shape(radius: radius, magnification: magnification, inside: area) }
     /// How much it magnifies the pointer right now (1 when gone) and how far from its place on the picture it shows it
     /// (points), every frame it draws: the pointer over it is drawn that much bigger, there, as if seen through it.
     var onLens: ((CGFloat, CGVector) -> Void)?
@@ -120,9 +124,17 @@ final class ScreenDropView: UIView {
     /// The picture as it shows (zoomed in: the part of it on screen), which the drop stays on.
     private var area: CGRect { picture.intersection(superview?.bounds ?? picture) }
 
+    /// Off the screen (no window, the app in the background) it goes at once: no display link runs there.
     func setVisible(_ on: Bool, animated: Bool) {
         guard on != visible else { return }
+        let animated = animated && window != nil && window?.windowScene?.activationState != .background
         motion.setVisible(on, animated: animated, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+        if !on, !animated {
+            link?.invalidate()
+            link = nil
+            hide()
+            return
+        }
         if on {
             isHidden = false
             if !showsVideo, imageTexture == nil || loadedGeneration != imageGeneration { loadImage() }

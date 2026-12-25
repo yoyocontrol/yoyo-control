@@ -13,7 +13,8 @@ import YoyoCore
 /// picture aren't its (they go to what is under it), nor are any while a trackpad has a finger on it. Over the picture
 /// it says when the connection is on its way back or the display can't be shown, with a Retry
 /// (`showsConnectionOverlay`). A `YoyoTrackpadView` driving this picture shows a liquid drop that magnifies around the
-/// pointer while its fingers work (`ScreenDrop`), and a badge by the pointer while it drags or scrolls.
+/// pointer while its fingers work and a moment after (`ScreenDrop`), and a badge by the pointer while it drags or
+/// scrolls.
 ///
 /// The session's pictures go to the picture view made (or moved into a window) last: one shows a session at a time.
 /// Moving the one that shows it to another superview or window keeps it showing (it takes nothing from its layer).
@@ -198,6 +199,8 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
             g.delegate = self
             addGestureRecognizer(g)
         }
+        // a pinch, a double tap: the loupe left from the trackpad's last move is out of the way
+        pictureObserver.onFirstDown = { [weak self] in self?.driver?.endLoupeLinger() }
 
         loupeSink = session.videoOutput.addSink(active: false) { [frames = loupe.frames] in frames.receive($0) }
         attach()
@@ -224,6 +227,16 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
     public override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil, session.picture !== self { attach() }
+        if window == nil { hiddenChanged() }
+    }
+
+    public override var isHidden: Bool { didSet { if isHidden != oldValue { hiddenChanged() } } }
+    public override var alpha: CGFloat { didSet { if (alpha > 0) != (oldValue > 0) { hiddenChanged() } } }
+
+    /// It isn't on the screen any more: nor is the loupe (nothing else lays it out then).
+    private func hiddenChanged() {
+        guard loupe.visible else { return }
+        updateLoupe()
     }
 
     private func sessionChanged(_ c: YoyoScreenSession.Changes) {
@@ -418,7 +431,10 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
         for (c, v) in zip(pictureGuideConstraints, values) where c.constant != v { c.constant = v }
         layoutZoom()
         layoutCursor()
-        if changed { onPictureFrameChange?() }
+        if changed {
+            driver?.endLoupeLinger()
+            onPictureFrameChange?()
+        }
     }
 
     // MARK: Zoom
@@ -580,6 +596,9 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
         guard cursor.received, cursor.visible else { return nil }
         return CGPoint(x: cursor.x, y: cursor.y)
     }
+
+    /// The computer says it shows no pointer (it hides one while someone types, it is on another display).
+    var pointerGone: Bool { cursor.received && !cursor.visible && localCursor == nil }
 
     /// Whether a client-drawn pointer shows now.
     var pointerDrawn: Bool { !cursorLayer.isHidden }

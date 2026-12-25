@@ -516,8 +516,16 @@ enum ScreenLoupe {
     static let follow = ScreenSpring.Parameters(response: 0.11, dampingRatio: 0.72)
     /// Popping in on a touch: quick, springy.
     static let appear = ScreenSpring.Parameters(response: 0.30, dampingRatio: 0.58)
-    /// Collapsing when the last finger lifts: quick, no bounce.
+    /// Collapsing when it goes: quick, no bounce.
     static let disappear = ScreenSpring.Parameters(response: 0.20, dampingRatio: 1)
+
+    /// It stays this long (seconds) after the last finger lifts, once the finger has moved the pointer: long enough to
+    /// put the finger back in the middle of the trackpad and go on (`ScreenLoupeLinger`).
+    static let linger = 0.8
+    /// The same with the pointer at an edge or in a corner of the picture, where it is moved bit by bit.
+    static let edgeLinger = 1.5
+    /// After a tap: the first tap of two is told from one alone by then, and the click goes out as the loupe goes.
+    static let tapLinger = 0.35
 
     /// How much it magnifies a picture of `picture` points showing a display `displayWidth` of its own points wide
     /// (0 or unknown: the minimum): `targetScale` phone points per display point, within `minMagnification`…
@@ -532,6 +540,42 @@ enum ScreenLoupe {
     /// radius).
     static func diameter(picture: CGSize) -> CGFloat {
         min(max(min(picture.width, picture.height) * diameterShare, minDiameter), maxDiameter)
+    }
+}
+
+/// How long the loupe stays once the last finger has lifted (`YoyoTrackpadView`), so that lifting the finger to put it
+/// down elsewhere on the trackpad and move on is one go, with the loupe there all along. Only for a pointer that was
+/// moved since the loupe came: a tap by itself, or a touch that only rested, doesn't keep it.
+@available(iOS 26.0, *)
+struct ScreenLoupeLinger: Equatable, Sendable {
+    /// The pointer was moved since the loupe came.
+    private(set) var moved = false
+    /// When the last finger lifted, while the loupe stays.
+    private(set) var liftedAt: TimeInterval?
+    /// The touch that lifted was a tap.
+    private var tapped = false
+
+    /// A finger came down (again): the loupe is there for as long as it is.
+    mutating func touched() { liftedAt = nil; tapped = false }
+
+    /// The finger moves the pointer.
+    mutating func movedPointer() { moved = true }
+
+    /// The last finger lifted; whether the loupe stays.
+    mutating func lifted(at time: TimeInterval) -> Bool {
+        liftedAt = moved ? time : nil
+        return moved
+    }
+
+    /// What just lifted was a tap.
+    mutating func tap() { tapped = true }
+
+    /// The loupe went.
+    mutating func ended() { self = Self() }
+
+    /// When it goes by itself, the pointer at an edge (`atEdge`) or out in the open; nil: not of its own.
+    func due(atEdge: Bool) -> TimeInterval? {
+        liftedAt.map { $0 + (tapped ? ScreenLoupe.tapLinger : atEdge ? ScreenLoupe.edgeLinger : ScreenLoupe.linger) }
     }
 }
 

@@ -12,7 +12,7 @@ import simd
 /// lying on the screen. It moves on springs (`ScreenDropMotion`): it swells from a point on a touch, fading in, drawn
 /// up tall, then bouncing through a squash into round (`pop`), follows the pointer with a little give, stretches along
 /// a fast move with a tail behind it, wobbles and sloshes forward when it stops, and squashes flat as it shrinks and
-/// fades away when the fingers lift.
+/// fades away, a moment after the fingers lift (`ScreenLoupeLinger`).
 ///
 /// The arrow is the user's hand, so only the hand moves it. Where it is drawn, and with it what shows round it, follows
 /// from the pointer's place and the way the pointer went in this touch (`ScreenDropLean`), and from nothing that swings
@@ -22,8 +22,9 @@ import simd
 /// A touch that doesn't move the pointer doesn't move the arrow: the drop comes up with it exactly on the pointer, in
 /// the drop's middle out in the open, off it near an edge, where the drop has to stay on the picture. Dragged towards an
 /// edge, the arrow falls behind the pointer, inwards, more and more, until the drop has the room to show all of the edge
-/// (`inset`). From a touch near the edge that comes in with the way the pointer goes there. When the fingers lift, the
-/// arrow goes back to the pointer with the drop, without overshoot (`ScreenDropMotion.stay`). The drop always stays whole
+/// (`inset`). From a touch near the edge that comes in with the way the pointer goes there. As long as the drop stays, so
+/// does the arrow, fingers or not; when it goes, the arrow goes back to the pointer with it, without overshoot
+/// (`ScreenDropMotion.stay`). The drop always stays whole
 /// on the picture: near an edge it first stops short of it (`hold`). Once it can show the edge (`snapDistance`), the edge
 /// draws it in (`ScreenDropSnap`): on one spring, the same for every edge, it goes to lie along the edge and its side
 /// there flattens, so that all that is there shows; it stays there, following the pointer along the edge, until the
@@ -514,7 +515,7 @@ struct ScreenDropMotion: Equatable, Sendable {
     var presence = ScreenSpring(0)
     /// How far the magnification round the arrow has come: as `presence`, but never past it and back.
     var glide = ScreenSpring(0)
-    /// How much of the inset the hand brought in (`lean`) the arrow still has: all of it as long as the fingers are down,
+    /// How much of the inset the hand brought in (`lean`) the arrow still has: all of it as long as the drop shows,
     /// then it goes back to the pointer, with the drop, without overshoot.
     private(set) var stay = ScreenSpring(1)
     private(set) var lean = ScreenDropLean()

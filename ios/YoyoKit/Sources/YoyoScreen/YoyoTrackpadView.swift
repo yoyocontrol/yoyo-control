@@ -12,8 +12,9 @@ import YoyoCore
 /// going: `ScreenEdgeMove`), a three-finger tap is the host's (`onThreeFingerTap`). A touch must land on the panel;
 /// more fingers may then come down anywhere in its superview, and a finger that wanders off keeps working but says so
 /// (a buzz, the rim lights up, `onLeftPad`). While the fingers work, a liquid drop on the picture magnifies around the
-/// pointer (`ScreenDrop`); while a drag holds the button or two fingers scroll, a small glass badge by the pointer says
-/// which (`ScreenPointerBadge`).
+/// pointer (`ScreenDrop`), and stays a moment once they have moved it and lifted, so that they can be put back down and
+/// go on (`ScreenLoupeLinger`); while a drag holds the button or two fingers scroll, a small glass badge by the pointer
+/// says which (`ScreenPointerBadge`).
 ///
 /// The gestures become input only while the session controls the screen (`isControlling`). The first finger down
 /// otherwise is a real input that asks for control (`YoyoScreenSession.requestInput`: under `.takeOnInput` it takes
@@ -60,7 +61,7 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
             guard controlling != oldValue else { return }
             updateGestures()
             surface.active = controlling
-            if !controlling { picture.hideLoupe(animated: true) }
+            if !controlling { hideLoupe(animated: true) }
         }
     }
     /// The live drag (a tap then a moving touch, or three fingers) and which of them began it (a lock is carried on
@@ -105,11 +106,16 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
     /// The slow finger's tremor taken out of the pans' moves.
     private var fingerSmoother = ScreenFingerSmoother()
     private var twoFingerScroll = ScreenTwoFingerScroll()
-    /// A finger is down (the loupe shows while one is).
+    /// A finger is down (the loupe shows while one is, and a moment after: `linger`).
     private var fingersDown = false
     /// Two fingers or more came down in this touch (a scroll, a right-click, a three-finger drag or tap): no loupe until
     /// they all lift.
     private var multiFingerTouch = false
+    /// The loupe after the last finger lifted, and what takes it away when nothing more comes.
+    private var linger = ScreenLoupeLinger()
+    private var lingerTask: Task<Void, Never>?
+    /// The loupe is staying on by itself, no finger down (the tests).
+    var loupeLingers: Bool { lingerTask != nil }
     /// Two fingers are scrolling now (their axis, once decided, is `twoFingerScroll.axis`).
     private var scrolling = false
 
@@ -180,6 +186,18 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    isolated deinit {
+        hideLoupe(animated: true)
+    }
+
+    // the trackpad goes: the loupe doesn't stay for a finger that can't come back
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { endLoupeLinger() }
+    }
+
+    public override var isHidden: Bool { didSet { if isHidden { endLoupeLinger() } } }
+
     /// A trackpad with no picture to look at: the computer's screen is in front of the user (a projector, a big screen,
     /// the computer on the desk), and the phone is only what drives it. The panel stands for the screen (the pointer
     /// moves across the display as a finger moves across the display fitted into the panel). Give the session
@@ -193,7 +211,10 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
     private func sessionChanged() {
         controlling = session.isControlling
         // the session stopped: a drag under way ends here (the session lifted its button)
-        if !session.isActive { cancelDrag() }
+        if !session.isActive {
+            cancelDrag()
+            endLoupeLinger()
+        }
     }
 
     /// No system three-finger editing gestures (undo swipes, copy pinches): three fingers drag here.
@@ -303,6 +324,8 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
             // a tap then a touch that never moved: the tap's click goes now
             if heldTapClick { heldTapClick = false; if !drag.isPressed { click(.click, at: syncPointer()) } }
         }
+        // the tap that put the keyboard away shows no loupe, nor does it keep one
+        let quiet = !down && quietTap && !quietMoved
         if down {
             quietTap = false
             quietMoved = false
@@ -327,14 +350,57 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
         }
         if !down { stopEdgeMove() }
         touches(down)
-        // it comes with the first finger and goes with the last, at once
-        if down { updateLoupe() } else { picture.hideLoupe(animated: true) }
+        // it comes with the first finger; with the last it goes, or stays a moment if they moved the pointer
+        if down {
+            stopLinger()
+            if picture.loupe.visible { linger.touched() } else { linger.ended() }
+            updateLoupe()
+        } else if !quiet, controlling, picture.loupe.visible, linger.lifted(at: CACurrentMediaTime()) {
+            waitOutLinger()
+        } else {
+            hideLoupe(animated: true)
+        }
     }
 
-    /// Shows the loupe at the pointer while a finger is down (moves it when it shows already).
+    /// The loupe goes when its time is up (`ScreenLoupeLinger.due`), unless a finger comes first. Meanwhile it is as it
+    /// was: it shows new pictures and follows the pointer, wherever the computer has it.
+    private func waitOutLinger() {
+        stopLinger()
+        lingerTask = Task { [weak self] in
+            // looked at again when it wakes: the pointer may have come to an edge or left it
+            while !Task.isCancelled, let due = self.flatMap({ $0.linger.due(atEdge: $0.picture.loupe.atEdge) }) {
+                let wait = due - CACurrentMediaTime()
+                guard wait > 0.002 else { break }
+                try? await Task.sleep(for: .seconds(wait))
+            }
+            guard !Task.isCancelled else { return }
+            self?.hideLoupe(animated: true)
+        }
+    }
+
+    private func stopLinger() {
+        lingerTask?.cancel()
+        lingerTask = nil
+    }
+
+    /// Every way the loupe goes: what kept it goes with it.
+    private func hideLoupe(animated: Bool) {
+        stopLinger()
+        linger.ended()
+        picture.hideLoupe(animated: animated)
+    }
+
+    /// The loupe goes now if it is only staying on (no finger down).
+    func endLoupeLinger() {
+        if loupeLingers { hideLoupe(animated: true) }
+    }
+
+    /// Shows the loupe at the pointer while a finger is down (moves it when it shows already, also once they lifted).
     func updateLoupe() {
         let pic = picture.imageView.frame
-        guard controlling, showsPicture, pic.width > 0, pic.height > 0 else { picture.hideLoupe(animated: false); return }
+        guard controlling, showsPicture, pic.width > 0, pic.height > 0 else { hideLoupe(animated: false); return }
+        // nobody holds it, and there is no pointer any more to look at
+        if loupeLingers, picture.pointerGone { hideLoupe(animated: true); return }
         #if DEBUG
         // `-<namespace>Loupe YES` (screenshots): the loupe shows while controlling, fingers or not; `-<namespace>Loupe
         // 0.3,0.2`: with the pointer there
@@ -352,13 +418,13 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
         if course == nil, ["edges", "slow", "fling", "slide", "turn", "steady"].contains(path) || UserDefaults.standard.bool(forKey: YoyoHost.key("LoupePath")) { startCourse(path) }
         if let coursePoint {
             pinned = coursePoint.down
-            if !coursePoint.down { picture.hideLoupe(animated: true); return }
+            if !coursePoint.down { hideLoupe(animated: true); return }
         }
         #else
         let pinned = false
         #endif
         // a drag or a scroll shows its badge instead (two fingers or more: neither, nor the taps, magnifies)
-        guard !drag.isPressed, !multiFingerTouch else { picture.hideLoupe(animated: true); return }
+        guard !drag.isPressed, !multiFingerTouch else { hideLoupe(animated: true); return }
         // the touch that puts the keyboard away: no loupe unless it pans (a tap of it only buzzes)
         let quiet = quietTap && !quietMoved
         guard (fingersDown && !quiet) || picture.loupe.visible || pinned else { return }
@@ -560,6 +626,8 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
     /// have decided between a click and a double click), with a light tap.
     private func tappedAtOnce(_ fingers: Int) {
         let now = CACurrentMediaTime()
+        // a tap where the loupe was staying: it goes soon, what the click does is what counts now
+        if loupeLingers { linger.tap(); waitOutLinger() }
         guard controlling, fingers <= 2 else { tapGate.other(at: now); return }
         // the tap that let go of a locked drag or put the keyboard away clicks nothing: no click to show
         if let until = swallowClicksUntil, now < until { tapGate.other(at: now); return }
@@ -618,6 +686,7 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
         let speed = touchObserver.finger.speed
         switch g.state {
         case .began:
+            linger.movedPointer()
             gestureBegan()
             // a touch that moves is no tap (its tap recognizers' answers click nothing)
             touchObserver.spoil()
@@ -704,6 +773,7 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
     /// One finger's pan moved by `step`: a held move when it drags, else the pointer.
     private func panned(by step: CGPoint, speed: CGFloat) {
         let p = movePointer(by: step, speed: speed)
+        if fingersDown, picture.loupe.visible { linger.movedPointer() }
         guard drag.isDragging else { session.movePointer(to: p); return }
         dragPoint = p
         dragStep { $0.moved(to: p) }

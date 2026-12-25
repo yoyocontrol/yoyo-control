@@ -106,7 +106,11 @@ ios/App/testflight.sh                                              # Release 归
 - **输入**：`YoyoTrackpadView(session:picture:)`（不显示画面时用 `YoyoTrackpadView(session:)`：面板就当屏幕，手指按「把显示器
   缩进面板」的比例移动指针，没有放大镜和指针徽章；session 配 `streamMode = .pointer`）：触控板面板和它全部的手势（移动、点击、双击、右键、滚动、拖拽、贴边继续、
   三指点击 `onThreeFingerTap`），手指滑出面板时震一下、亮边（`onLeftPad`），放大镜和指针旁的徽章画在画面上；移动过指针再抬手，放大镜停一会儿才收
-  （约 0.8 秒，指针在画面边缘或角落 1.5 秒，`ScreenLoupe.linger` / `edgeLinger`），这时手指放回来就接着用；只有 session 在控制时
+  （约 0.8 秒，指针在画面边缘或角落 1.5 秒，`ScreenLoupe.linger` / `edgeLinger`），这时手指放回来就接着用。
+  放大镜开着时手指推的是手机上看到的箭头，在中间、靠边、贴边、角落都一样快，电脑上的指针反算成箭头所指的那一点
+  （`ScreenDropMotion.pointer(from:arrowBy:)`）：贴边时指针只走箭头的 1 / 放大倍数，中间过渡的一段走得比箭头多一点（竖屏上下方向最多约 2.2 倍）；
+  放大镜停着的这段时间里箭头和指针的位置一一对应，手指原样来回就回到原处。慢速（每秒 25 pt 以下）的增益按放大后的画面算
+  （`ScreenTrackpad.glassPreciseGain`），每秒 150 pt 起和原来一样。拖拽、不显示画面时没有放大镜，照旧用 `ScreenTrackpad.gain`。只有 session 在控制时
   手势才变成输入，否则第一下触摸按策略请求输入（`.explicit` 下只 `nudge`）。`hint` / `topInset` 是面板上的字和顶上留的空。
   手势说明卡：`YoyoTrackpadView.makeGestureCard(computer:showsClipboard:)`、`showGestureCardOnce(from:)`（记在
   `<namespace>GestureCard2Shown`）。`YoyoScreenKeyboard(session:)`：一个看不见的小 view，放进哪个视图层级由宿主定，`show()` /

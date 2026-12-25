@@ -4,7 +4,7 @@ import YoyoClipboard
 import YoyoCore
 
 // The Screen page's gestures as plain values (YoyoTrackpadView and YoyoScreenPictureView drive them, the tests check
-// them): the phone is only ever a trackpad (one finger moves the pointer, relative and accelerated over the picture, at the finger's own speed;
+// them): the phone is only ever a trackpad (one finger moves the pointer, relative and accelerated over the picture, at the finger's own speed, finer when slow under the loupe;
 // taps click where the pointer is), the live drag — a touch held still then moved, a tap then a moving touch, or three
 // fingers — (with its drag lock and its move at the edges), which taps may click (`ScreenTapGate`), the
 // two-finger scroll's phases, the gesture card's "seen" flag, the playout's switch to showing pictures at once while a
@@ -304,6 +304,10 @@ enum ScreenTrackpad {
     /// The curve's values there (dimensionless: picture points per phone point).
     static let preciseGain: CGFloat = 0.55
     static let fastGain: CGFloat = 2.6
+    /// Under the loupe, `preciseGain` counts over what its glass shows, not over the picture: at `preciseSpeed` and below
+    /// the pointer goes this much of the finger's way there (about 0.8 of the display's points per phone point where
+    /// arrow and pointer go as far, whatever the display's size: `ScreenLoupe.targetScale`).
+    static let glassPreciseGain: CGFloat = 0.38
 
     /// The rise is a smoothstep over the log of the speed (from `preciseSpeed` to `fastSpeed`), raised to this power so
     /// that it passes through 1 at `normalSpeed` (about 1.74 with the constants above): smooth, flat at both ends.
@@ -320,6 +324,17 @@ enum ScreenTrackpad {
         guard speed < fastSpeed else { return fastGain }
         let rise = pow(smoothstep(logPosition(speed)), risePower)
         return preciseGain + (fastGain - preciseGain) * rise
+    }
+
+    /// The same under a loupe that magnifies `m` times (1: none): finer the slower the finger, from `glassPreciseGain`
+    /// over the magnified picture up to the plain curve at `normalSpeed`. From there on nothing changes: a flick goes as
+    /// far.
+    static func curve(speed: CGFloat, magnification m: CGFloat) -> CGFloat {
+        let plain = curve(speed: speed)
+        guard m.isFinite, m > 1, !(speed >= normalSpeed && speed.isFinite) else { return plain }
+        let fine = min(glassPreciseGain / (preciseGain * m), 1)
+        let t = speed.isFinite && speed > preciseSpeed ? log(speed / preciseSpeed) / log(normalSpeed / preciseSpeed) : 0
+        return plain * pow(fine, 1 - smoothstep(t))
     }
 
     /// Display points per point on the phone the picture is drawn at: the display's width over the picture's (the

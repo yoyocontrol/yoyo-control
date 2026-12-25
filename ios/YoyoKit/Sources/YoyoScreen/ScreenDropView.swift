@@ -116,13 +116,19 @@ final class ScreenDropView: UIView {
         self.picture = picture
         magnification = m
         radius = r
-        motion.room = .init(radius: r, magnification: m, area: area)
+        motion.room = .init(radius: r, magnification: m, area: area, picture: picture)
         motion.aim(at: point, jump: UIAccessibility.isReduceMotionEnabled)
         run()
     }
 
     /// The picture as it shows (zoomed in: the part of it on screen), which the drop stays on.
     private var area: CGRect { picture.intersection(superview?.bounds ?? picture) }
+
+    /// Where the pointer goes from `p` for the arrow, as the drop draws it, to go `way` (the superview's points); nil: the
+    /// arrow is on the pointer, no drop shows.
+    func pointer(from p: CGPoint, arrowBy way: CGVector) -> CGPoint? {
+        ready ? motion.pointer(from: p, arrowBy: way) : nil
+    }
 
     /// Off the screen (no window, the app in the background) it goes at once: no display link runs there.
     func setVisible(_ on: Bool, animated: Bool) {
@@ -158,7 +164,7 @@ final class ScreenDropView: UIView {
         let dt = min(lastTick.map { now - $0 } ?? (1.0 / 120), 1.0 / 30)
         lastTick = now
         // nothing to show yet (the shader compiling, the picture's texture on its way): it pops up when there is
-        if visible, motion.presence.value <= 0, !ready { return }
+        if visible, motion.presence.value <= 0, !ready { motion.wait(); return }
         motion.step(dt, reduceMotion: UIAccessibility.isReduceMotionEnabled)
         draw()
         if motion.settled {

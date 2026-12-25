@@ -996,7 +996,6 @@ struct ScreenGestureTests {
                     let at = CGPoint(x: p.x + 3 * CGFloat(sin(Double(i) * 0.9)), y: p.y + 3 * CGFloat(sin(Double(i) * 1.3)))
                     motion.aim(at: at)
                     motion.step(1.0 / 120, reduceMotion: false)
-                    #expect(motion.lean.share.x == 0, "\(motion.lean.share) at \(p)")
                     #expect(abs(motion.shape(radius: place.radius, magnification: place.m, inside: place.area).tip.x - at.x) < 1e-6)
                 }
             }

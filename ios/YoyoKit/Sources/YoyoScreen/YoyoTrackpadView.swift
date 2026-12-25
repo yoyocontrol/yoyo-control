@@ -5,7 +5,8 @@ import YoyoCore
 /// A trackpad for a session's computer (`YoyoScreenSession`), drawn as a rounded panel (a hint in the middle, its rim
 /// lights up while a finger is off it), driving the pointer of a `YoyoScreenPictureView`. One finger moves the pointer
 /// (relative, accelerated over the picture: `ScreenTrackpad.gain`, at the speed the finger's own touches give:
-/// `ScreenFingerSpeed`), a tap / double tap clicks where the pointer is, a two-finger tap right-clicks, two fingers
+/// `ScreenFingerSpeed`; under the loupe it moves the arrow this shows, as far for the finger everywhere, and the pointer
+/// goes to what the arrow is on: `ScreenDropMotion.pointer(from:arrowBy:)`), a tap / double tap clicks where the pointer is, a two-finger tap right-clicks, two fingers
 /// scroll there, a touch held still for a moment then moved drags (selects), so does a tap then a touch that moves, and
 /// so do three fingers (lifting keeps the button down for a moment, so the drag can go on with another swipe of the
 /// same kind: `ScreenDrag`, `ScreenHoldToDrag`, `ScreenTapToDrag`; fingers resting near an edge keep the pointer
@@ -413,9 +414,9 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
         // `-<namespace>LoupePath YES` (recordings): the pointer runs `ScreenDropCourse`, lifting and touching as it says
         // (`edges`: along the picture's edges and through its corners; `slow`: slowly to each of them and back; `fling`,
         // `slide`, `turn`: flicked at them, along them, turning back on the way; `steady`: touches in one place, slowly
-        // on and off the edges)
+        // on and off the edges; `hand`: not the pointer's course but a finger's, on the trackpad)
         let path = UserDefaults.standard.string(forKey: YoyoHost.key("LoupePath"))
-        if course == nil, ["edges", "slow", "fling", "slide", "turn", "steady"].contains(path) || UserDefaults.standard.bool(forKey: YoyoHost.key("LoupePath")) { startCourse(path) }
+        if course == nil, ["edges", "slow", "fling", "slide", "turn", "steady", "hand"].contains(path) || UserDefaults.standard.bool(forKey: YoyoHost.key("LoupePath")) { startCourse(path) }
         if let coursePoint {
             pinned = coursePoint.down
             if !coursePoint.down { hideLoupe(animated: true); return }
@@ -456,6 +457,7 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
         let start = courseStart ?? l.targetTimestamp
         courseStart = start
         let t = l.targetTimestamp - start
+        if coursePath == "hand" { handTick(t.truncatingRemainder(dividingBy: ScreenDropCourse.handDuration)); return }
         let at = switch coursePath {
         case "edges": ScreenDropCourse.edges(t.truncatingRemainder(dividingBy: ScreenDropCourse.edgesDuration))
         case "slow": ScreenDropCourse.slow(t.truncatingRemainder(dividingBy: ScreenDropCourse.slowDuration))
@@ -467,6 +469,22 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
         }
         coursePoint = at
         picture.moveCursor(to: at.point)   // lays the loupe out as well
+    }
+
+    private var handLast: CGPoint?
+
+    private func handTick(_ t: Double) {
+        let at = ScreenDropCourse.hand(t)
+        guard at.down, let last = handLast else {
+            // a new go, from the middle
+            handLast = at.down ? at.finger : nil
+            coursePoint = (CGPoint(x: 0.5, y: 0.5), at.down)
+            picture.moveCursor(to: CGPoint(x: 0.5, y: 0.5))
+            return
+        }
+        handLast = at.finger
+        let step = CGPoint(x: at.finger.x - last.x, y: at.finger.y - last.y)
+        if step != .zero { _ = movePointer(by: step, speed: ScreenDropCourse.handSpeed) }
     }
     #endif
 
@@ -672,13 +690,31 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
     }
 
     /// The pointer moved by the finger's `step` (points on the phone) at `speed` (points per second): accelerated over
-    /// the picture as it is drawn now.
+    /// the picture as it is drawn now. Under the loupe the finger moves the arrow it shows, as far wherever on the picture
+    /// that is, and the pointer goes to what the arrow is on then.
     private func movePointer(by step: CGPoint, speed: CGFloat) -> CGPoint {
+        if let p = pointerUnderLoupe(by: step, speed: speed) {
+            picture.moveCursor(to: p)
+            return p
+        }
         let size = picture.trackpadDisplay
         let gain = ScreenTrackpad.gain(speed: speed, display: size, picture: movePicture, scale: Preferences.screenTrackpadGain)
         let p = ScreenTrackpad.moved(picture.pointer, by: CGVector(dx: step.x, dy: step.y), display: size, gain: gain)
         picture.moveCursor(to: p)
         return p
+    }
+
+    /// Nil: no loupe shows (a drag, none yet).
+    private func pointerUnderLoupe(by step: CGPoint, speed: CGFloat) -> CGPoint? {
+        let pic = picture.imageView.frame
+        guard showsPicture, !drag.isPressed, pic.width > 0, pic.height > 0 else { return nil }
+        let m = ScreenLoupe.magnification(picture: pic.size, displayWidth: picture.trackpadDisplay.width)
+        let gain = ScreenTrackpad.curve(speed: speed, magnification: m) * Preferences.screenTrackpadGain
+        let from = CGPoint(x: pic.minX + picture.pointer.x * pic.width, y: pic.minY + picture.pointer.y * pic.height)
+        guard let to = picture.loupe.pointer(from: from, arrowBy: CGVector(dx: step.x * gain, dy: step.y * gain)) else { return nil }
+        // (an axis the arrow doesn't go along stays exactly where it is)
+        return ScreenTrackpad.clamp(CGPoint(x: step.x == 0 ? picture.pointer.x : (to.x - pic.minX) / pic.width,
+                                            y: step.y == 0 ? picture.pointer.y : (to.y - pic.minY) / pic.height))
     }
 
     @objc private func trackpadPanned(_ g: UIPanGestureRecognizer) {

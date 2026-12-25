@@ -22,6 +22,7 @@ thiserror.workspace = true
 tracing.workspace = true
 n0-future.workspace = true
 n0-watcher.workspace = true
+netwatch.workspace = true
 async-trait.workspace = true
 str0m.workspace = true
 noq-udp.workspace = true

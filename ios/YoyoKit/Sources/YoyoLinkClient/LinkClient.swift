@@ -63,6 +63,8 @@ public final class YoyoLinkClient: Sendable {
         var endpoint: Task<LinkEndpoint, Error>?
         var monitor: NWPathMonitor?
         var iface: Iface?
+        /// What the log last said about the phone's network (`networkLine`).
+        var networkLine: String?
         /// The sessions dialed ahead (`dialAhead`) or kept beside the one in use (the road not taken), until a `dial`
         /// takes one or their time runs out.
         var ahead: Ahead?
@@ -671,7 +673,15 @@ public final class YoyoLinkClient: Sendable {
         guard let monitor else { return }
         monitor.pathUpdateHandler = { [weak self] path in
             let iface = Self.iface(of: path)
-            self?.state.withLock { $0.iface = iface }
+            let line = Self.networkLine(satisfied: path.status == .satisfied, iface: iface,
+                                        interfaces: path.availableInterfaces.map(\.name), ipv4: path.supportsIPv4,
+                                        ipv6: path.supportsIPv6, expensive: path.isExpensive, constrained: path.isConstrained)
+            let new = self?.state.withLock { s -> Bool in
+                s.iface = iface
+                defer { s.networkLine = line }
+                return s.networkLine != line
+            }
+            if new == true { Self.emit(line) }
             Task { await endpoint.networkChanged(iface: iface) }
             self?.roadsChanged()
         }
@@ -682,6 +692,25 @@ public final class YoyoLinkClient: Sendable {
     private func watchCellular() {
         cellular.onChange = { [weak self] in self?.roadsChanged() }
         cellular.start()
+    }
+
+    /// The phone's network as iOS sees it, for the log: beside the core's `link path: …` lines it says whether a break
+    /// came with a change of network (docs/LINK.md「直连不通时换路」). Interface names, no addresses.
+    static func networkLine(satisfied: Bool, iface: Iface?, interfaces: [String], ipv4: Bool, ipv6: Bool,
+                            expensive: Bool, constrained: Bool) -> String {
+        guard satisfied else { return "link[phone]: network: none" }
+        let name = switch iface {
+        case .wifi: "wifi"
+        case .cellular: "cellular"
+        case .wired: "wired"
+        case .other, nil: "other"
+        }
+        var words = [name, interfaces.joined(separator: "+")]
+        if ipv4 { words.append("ipv4") }
+        if ipv6 { words.append("ipv6") }
+        if expensive { words.append("expensive") }
+        if constrained { words.append("low data mode") }
+        return "link[phone]: network: " + words.filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     static func iface(of path: NWPath) -> Iface? {

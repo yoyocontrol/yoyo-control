@@ -265,6 +265,8 @@ pub(super) struct PathData {
     /// timer firing while the sent packet is in-fight. See
     /// <https://www.rfc-editor.org/rfc/rfc9000.html#section-10.1>.
     pub(super) permit_idle_reset: bool,
+    /// uu patch: whether the path answers (`path_watch.rs`)
+    pub(super) liveness: super::path_watch::PathLiveness,
 
     /// Whether we're currently draining the path after having abandoned it.
     ///
@@ -343,6 +345,7 @@ impl PathData {
             idle_timeout: config.default_path_max_idle_timeout,
             keep_alive: config.default_path_keep_alive_interval,
             permit_idle_reset: true,
+            liveness: super::path_watch::PathLiveness::new(now),
             draining: false,
             #[cfg(feature = "qlog")]
             recovery_metrics: RecoveryMetrics::default(),
@@ -391,6 +394,7 @@ impl PathData {
             idle_timeout: prev.idle_timeout,
             keep_alive: prev.keep_alive,
             permit_idle_reset: true,
+            liveness: super::path_watch::PathLiveness::new(now),
             draining: false,
             #[cfg(feature = "qlog")]
             recovery_metrics: prev.recovery_metrics.clone(),

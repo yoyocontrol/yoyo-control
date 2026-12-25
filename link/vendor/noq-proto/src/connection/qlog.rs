@@ -325,6 +325,7 @@ impl QlogSink {
                 ConnTimer::NatTraversalProbeRetry => {
                     Some(TimerType::custom("nat_traversal_probe_retry"))
                 }
+                ConnTimer::PathWatch => Some(TimerType::custom("path_watch")),
             },
             Timer::PerPath(_, path_timer) => match path_timer {
                 PathTimer::LossDetection => Some(QlogTimerType::LossTimeout.into()),

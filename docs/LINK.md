@@ -71,7 +71,8 @@ packages/link-web         @yoyocontrol/link-web（浏览器：WebRTC 上的会�
   一直用谁。2026-12-16 手机上连开四次，后两次停在 hairpin 上：起步按外网的 3.5 Mbps（局域网是 12 Mbps），50 KB 的关键帧按
   5.5 Mbps 节奏发了 80 ms，路由器的 NAT 丢了 11 % 的包、要了一次恢复。局域网那条真的坏了（慢 30 ms 以上）才让给公网的。
 - 网络变了（iOS 的 `NWPathMonitor` 每次更新）就调 `network_changed(iface)`：立刻重新探测地址和路径；`iface` 记进统计。
-- 保活：连接 5 s、每条路径 5 s；空闲 20 s 断开。连接死了会话就结束，由上层的连接器重新竞速。
+- 保活：连接 5 s、每条路径 5 s；空闲 20 s 断开。连接死了会话就结束，由上层的连接器重新竞速。正在用的那条路不通、别的路还通时，
+  约 1.3 s 换过去，不等这些（下面「直连不通时换路」）。
 - 路径分类（日志、界面）：
 
   | 值 | 含义 |
@@ -82,6 +83,55 @@ packages/link-web         @yoyocontrol/link-web（浏览器：WebRTC 上的会�
   | `punched` | 公网地址，打洞得来的 |
 
   另有客户端的网卡 `wifi` / `cellular` / `wired` / `other`（App 告诉 Link）。100.64/10（CGNAT、Tailscale）按公网算。
+
+### 直连不通时换路
+
+iroh 只在一条路打开或关掉时重新选路，而一条不出声的路要等 15 s 的空闲超时才关：局域网直连突然不通时，画面停十几秒，
+中继那条明明一直开着。所以 noq 里加了一层看守（`link/vendor/noq-proto/src/connection/path_watch.rs`，「拥塞控制」里 noq 的补丁
+之一），由 `MediaCc::path_watch` 打开：
+
+- **起疑**：正在带数据的路，发出去的包 0.5 s 没有回应、这期间也什么都没收到。从这时起每 0.2 s 在每条路上各问一次。问用
+  PATH_CHALLENGE，不用 PING：noq 把所有路的 ACK 都放在它自己首选的那条路上回，首选的正是坏的那条，中继就显得也不通；
+  PATH_CHALLENGE 必须在原路回答，旧版本的对端也一样。问和答不受拥塞窗口限制（断过之后窗口里塞满了丢掉的画面，答不出来就会
+  被当成还没通）。
+- **放弃**：静了 1.2 s（至少 3 个 PTO，最多 3 s），**而且**另一条路在回答、在它回答之后这条又被问了 0.4 s 还是没声音。关掉这条路，
+  PATH_ABANDON 从另一条路告诉对端，两端的 iroh 各自改选。只要一端有看守就行：对端是旧版本也跟着换。
+- **不动**：哪条路都不回答（没有中继、整个 Wi-Fi 停了、App 被挂起）就和以前一样等；检查本身晚了 0.4 s 以上（进程被挂起过）就重新数。
+- **回去**：一条最近 5 分钟内坏过的地址再通时先考察，只问不带数据，也不告诉 iroh（`Established` 事件压着）：连续 3 s 每次都答
+  才放行，中间有 1 s 没答就重新数；接连再坏，考察期翻倍（3、6、12……最多 60 s）。所以不会在两条路之间来回跳。什么时候再去试直连
+  还是 iroh 定的：网络变了马上试，否则每 60 s 一次。考察中的路丢包不算会话的持续拥塞（不然码率会被它拉到底）。
+- **耗电和流量**：没开视频流时不主动问，只在发出去的东西没有回应时才查；开着视频流而路上安静时，每 0.5 s 一个 PING。谁都不答时
+  3 s 后降到每秒一次。
+- `EndpointConfig.path_watch`（Rust，默认开）关掉它，测试拿来和以前比；FFI 没有这一项。
+
+实测（`link/core/tests/failover.rs`：直连经一个能掐断的 UDP 代理，中继在本机；60 fps 的画面数据，直连全丢到画面重新动起来）：
+以前 15.0 s，现在 1.3 s；一端是旧版本（哪一端都行）1.3 s；只断去客户端的方向、画面静止时断，都是 1.3 s 换过去。断 200–800 ms、30 % 丢包、
+150 ms 抖动、静止画面、两条路一起停 1.5 / 3 / 6 s 都不换路。没有中继、断 8 s：和以前一样，通了之后 0.3–3.5 s 画面回来
+（取决于重传定时器正好走到哪）。
+
+已知的限度：断的那一刻会话上没有开着的中继路径时（服务端还没连上它的中继），要等它开了才有地方换；拨的是服务端自己不发布的地址
+（手填的），坏了之后这个会话里不再试它（iroh 只试对端发布的）。
+
+**日志**（两端都记；客户端的行还随下一份 `link.stats` 的 `pathLog` 送到服务端，记成 `link[phone] …`，这样一份日志里有断开的两头。
+`pathLog` 是字符串数组，最多 8 条、每条 300 字；旧服务端不认识就忽略）。只有地址和网卡名，没有钥匙和令牌：
+
+```
+link[server] path: lan (<地址>) is silent; last received: lan (<地址>) 1.0 s ago, relay (<URL>) 0.1 s ago
+link[server] path: lan (<地址>) → relay (<URL>): no answer for 1.3 s, another path answers; last received: …
+link[server] path: one that failed answers again, watched for 3.0 s before it is used
+link[server] path: it answers steadily, may be used again
+link[server] network: utun5 went away
+link[phone]: network: wifi en0+pdp_ip0 ipv4 ipv6
+```
+
+`last received` 是每条路最后一次收到包到现在多久：两头一对就知道是哪个方向断的。换路的原因还有 `the peer gave it up`（对端先放弃的）、
+`nothing received for …`（空闲超时）、`a better path opened`、`first path`。`network:` 是这台机器的网卡来去、地址和默认路由变化（iroh 用的同一个
+`netwatch`），`the app reports a change` 是 App 调了 `network_changed`；最后一行是 iOS 的 `NWPathMonitor` 说的（只进手机自己的日志）。
+
+**还不知道的**：2026-12-24 现场的几次断开（22:33–23:40，Mac 和手机在同一个 Wi-Fi），每次都在 Mac 上一个虚拟网卡（多半是 `utun5`）
+出现或消失后 1–2 s 内开始，常常在它下一次变化后恢复；没有网卡变化的会话没有断。断着的时候中继一直通，Wi-Fi 信号正常。iroh 把任何
+网卡的来去当成网络大变化（重新绑定 UDP 套接字、换连接 ID），但在本机强制它反复这样做（任一端、两端同时）没有重现：都在 1.5 s 内
+恢复。所以时间上对得上，断的机理没查出来，没有改这一处；下次断开看上面这些行。
 
 ## 会话协议
 
@@ -434,8 +484,10 @@ BBR 探带宽时会在瓶颈留一点队列，码率控制按延迟把它当拥�
 - **流重组器把挨着的块当缺口数**（下面「出口」的流窗口）：`Assembler` 里块数超过 2048 就关连接（`too many gaps in stream
   buffer`），而整包的块它从不合并，有没有缺口都一样——一条流有 2.4 MB 没读走连接就断。补丁：超了先把挨着的块并成一块，
   还超才算缺口太多。
+- **不出声的路早点放弃、坏过的路先考察**（`connection/path_watch.rs`）：见「直连不通时换路」。`Controller` 多了两个有默认实现的方法
+  `path_watch` / `on_path_watch`，不实现就和上游一样。
 
-这几处都不是 uu 特有的，还没报给上游；升 noq 时逐个看上游修了没有，修了的就删。
+前四处都不是 uu 特有的，还没报给上游；升 noq 时逐个看上游修了没有，修了的就删。
 
 **只有批量的会话**（`TargetBitrate::set_bulk_only`；出口会话两端都是）：媒体窗口退到最小（16 × MTU），窗口和 pacing 全归
 BBR。否则服务端在局域网 / 回环上起步的媒体目标（12 Mbps）就成了下载的地板，BBR 说了不算。
@@ -707,7 +759,8 @@ RTT 取最近 10 s（每 250 ms 采一次所选路径的 RTT）。媒体字段�
 这一段的（媒体层的 `MediaStats::since`；丢包率由收到 / 没收到的媒体数据报计数 `media_received` / `media_missing` 算，服务端的来自
 反馈。以前读的是 2 s 的窗口，10 s 一行时常常是 0 %，而同一段里 FEC、NACK 补回了分片）；第一行从会话开始算；`link[phone]:` 的计数同样是客户端两次 `link.stats` 之差。`stats()` / `link.stats` 仍是从会话开始累计。
 服务端记两行：`link[server]:`（自己）和 `link[phone]:`（客户端最近一次 `link.stats`）。另有
-`link session opened <设备> <path>`、`link session closed <设备> after <s> s: <原因>`、`link path <旧> → <新> (<地址>)`。
+`link session opened <设备> <path>`、`link session closed <设备> after <s> s: <原因>`、`link path <旧> → <新> (<地址>)`，
+以及路径和网卡的 `path:` / `network:` 行（「直连不通时换路」的「日志」）。
 
 `link.stats` 对象（驼峰）：`path, iface, remote?, rttMinMs, rttP50Ms, rttP90Ms, bytesSent, bytesReceived, packetsLost,
 datagramsSent, datagramsReceived, datagramDrops`，以及有值的媒体字段 `lossPct, fecRecovered, nackRecovered, nackSent, lostFrames,
@@ -1428,6 +1481,7 @@ Rust 的运行时上跑，里面的 panic 变成 `LinkError.Internal`（发布�
   `--fade-file <路径>`：测试说什么时候变坏的网络。文件在时每个包多扣它写的毫秒数（第二个数：再丢这么多 %），空文件 = 全丢；
   每 20 ms 看一次（「另一条路」的端到端测试掐主路用）。
   一串连续丢包最多持续 300 ms（按个数算的一串，在很慢的流上会变成几秒的全黑，那就不是「成串丢包」了）。
+- `link/core/tests/failover.rs`：直连不通时换路（「直连不通时换路」）。`cargo test -p uu-link --test failover -- --nocapture` 打印改前改后的秒数，约 1 分钟。
 - `uu-link-probe serve [--port] [--key] [--token] [--bind <ip>] [--rtc …] [--floor-mbps 40]` / `uu-link-probe dial <id> <ip:port> [--seconds 10]
   [--load-mbps 8] [--video] [--download <MiB>] [--bind <ip>]`（WebRTC：`serve-rtc` / `dial-rtc <signal url> <fingerprint>`，「WebRTC」「拿浏览器试真的服务端」）：握手时间、RPC 往返和 8 MiB 下载、控制消息往返，然后同时跑 50 Hz 的数据报 ping
   （通道 14）和合成的数据报负载（通道 15），打印 `link:` 行和汇总。服务端默认不碰路由器（`--portmap` 才映射）。服务端给每个会话
@@ -1495,6 +1549,7 @@ Rust 的运行时上跑，里面的 panic 变成 `LinkError.Internal`（发布�
 
 ## 还没做
 
+- 局域网直连在 Mac 的虚拟网卡来去时断开的机理（「直连不通时换路」末尾）。
 - 出口：iOS 这一侧（`YoyoExit`）编得过、绑定在 Mac 上端到端测过，**还没在真机的 Packet Tunnel 里跑过**（模拟器跑不了；
   50 MB 的上限下实际占多少、睡眠 / 换网络后重拨得怎样，都要真机上看）。Android 只有绑定（`dialExit` / `startTunnel`），
   VpnService 那层没做；Mac 服务端（`YoyoServer`）的绑定能当出口了（`ServerSettings.exit`），App 里还没开关。ICMP 不带
@@ -1502,7 +1557,7 @@ Rust 的运行时上跑，里面的 panic 变成 `LinkError.Internal`（发布�
   是连接建立时定死的，按读的快慢伸缩要改 noq。
 - 千兆的干净链路上一口气读写的一条流只有 270–480 Mbps、每次差得多（普通 TCP 900；有背压的隧道 770–850）：BBR 起步时冲过
   头丢包，没修。
-- noq 的四处补丁（「拥塞控制」）还没报给上游，`link/vendor/noq-proto` 是整份源码：升 noq 要重新对一遍。
+- noq 的几处补丁（「拥塞控制」）还没报给上游，`link/vendor/noq-proto` 是整份源码：升 noq 要重新对一遍。
 - 很差的链路（`bad`：单向 10 % 的成串丢包）上批量传输只有链路的 5–7 %：丢包率在闸门的 20 % 上下，BBR 时垮时起。
 - 时钟：往另一个方向偏时（单程延迟越走越小）排队被少算，那时只剩丢包和趋势在管；`rtc` 传输没有往返下限（上面「媒体」）。
   Linux 的媒体时钟还是 CLOCK_MONOTONIC（跟着对时走），帧和声音的时间戳也是它的。

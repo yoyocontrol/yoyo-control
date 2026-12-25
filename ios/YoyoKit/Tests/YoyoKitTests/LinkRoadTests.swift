@@ -13,6 +13,15 @@ struct LinkRoadTests {
         LinkHealth(answers: answers, rttMs: rtt, quietMs: quiet, waitingMs: waiting, streak: streak)
     }
 
+    @Test func theNetworkLineOfTheLog() {
+        #expect(YoyoLinkClient.networkLine(satisfied: true, iface: .wifi, interfaces: ["en0", "pdp_ip0"], ipv4: true, ipv6: true,
+                                           expensive: false, constrained: false) == "link[phone]: network: wifi en0+pdp_ip0 ipv4 ipv6")
+        #expect(YoyoLinkClient.networkLine(satisfied: true, iface: .cellular, interfaces: ["pdp_ip0"], ipv4: false, ipv6: true,
+                                           expensive: true, constrained: true) == "link[phone]: network: cellular pdp_ip0 ipv6 expensive low data mode")
+        #expect(YoyoLinkClient.networkLine(satisfied: false, iface: nil, interfaces: [], ipv4: false, ipv6: false,
+                                           expensive: false, constrained: false) == "link[phone]: network: none")
+    }
+
     @Test func whatThePingsSay() {
         #expect(policy.verdict(health()) == .good)
         // just up, nothing asked yet: the handshake was its answer

@@ -39,10 +39,12 @@ pub(crate) enum ConnTimer {
     ///
     /// Fires at initial PTO intervals to retransmit probes that got no PATH_RESPONSE.
     NatTraversalProbeRetry = 6,
+    /// uu patch: when to look at the paths' liveness next (`path_watch.rs`)
+    PathWatch = 7,
 }
 
 impl ConnTimer {
-    const VALUES: [Self; 7] = [
+    const VALUES: [Self; 8] = [
         Self::Idle,
         Self::Close,
         Self::KeyDiscard,
@@ -50,6 +52,7 @@ impl ConnTimer {
         Self::PushNewCid,
         Self::NoAvailablePath,
         Self::NatTraversalProbeRetry,
+        Self::PathWatch,
     ];
 }
 

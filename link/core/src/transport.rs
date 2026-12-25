@@ -175,6 +175,12 @@ impl Conn {
         }
     }
 
+    /// Every open path with the number of packets received on it (QUIC; WebRTC keeps its own paths).
+    pub(crate) fn open_paths(&self, known: &HashSet<SocketAddr>) -> Option<Vec<(PathInfo, u64)>> {
+        let c = self.quic()?;
+        Some(c.paths().iter().map(|p| (path::classify(p.remote_addr(), known), p.stats().udp_rx.datagrams)).collect())
+    }
+
     pub(crate) fn path_events(&self) -> PathEvents {
         match self {
             Conn::Quic(c) => PathEvents::Quic(c.path_events()),

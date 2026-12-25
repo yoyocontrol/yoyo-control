@@ -19,14 +19,14 @@
 use std::{
     any::Any,
     sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use iroh::endpoint::{Controller, ControllerFactory, ControllerMetrics, RttEstimator};
-use noq_proto::congestion::Bbr3Config;
+use noq_proto::congestion::{Bbr3Config, PathWatch, PathWatchEvent};
 
 /// Start rate (StreamFlow's): 3.5 Mbps.
 pub const DEFAULT_TARGET_BPS: u64 = 3_500_000;
@@ -56,6 +56,10 @@ struct TargetInner {
     video: [AtomicU64; 4],
     /// A session of bulk data alone (an exit's): no media window beside the bulk controller's.
     bulk_only: std::sync::atomic::AtomicBool,
+    /// Silent paths are left to their idle timeout (`set_path_watch`).
+    path_watch_off: AtomicBool,
+    /// What the path watch did, for the session's log.
+    path_events: Mutex<Vec<(Instant, PathWatchEvent)>>,
 }
 
 impl Default for TargetBitrate {
@@ -74,6 +78,8 @@ impl TargetBitrate {
             rtt_floor_us: AtomicU64::new(u64::MAX),
             video: Default::default(),
             bulk_only: Default::default(),
+            path_watch_off: Default::default(),
+            path_events: Default::default(),
         }))
     }
 
@@ -87,6 +93,8 @@ impl TargetBitrate {
             rtt_floor_us: AtomicU64::new(u64::MAX),
             video: Default::default(),
             bulk_only: Default::default(),
+            path_watch_off: Default::default(),
+            path_events: Default::default(),
         }))
     }
 
@@ -99,6 +107,16 @@ impl TargetBitrate {
 
     pub fn bulk_only(&self) -> bool {
         self.0.bulk_only.load(Ordering::Relaxed)
+    }
+
+    /// Whether a path that stops answering is given up early (docs/LINK.md「直连不通时换路」); on by default.
+    pub fn set_path_watch(&self, on: bool) {
+        self.0.path_watch_off.store(!on, Ordering::Relaxed);
+    }
+
+    /// What the path watch did since the last call.
+    pub(crate) fn take_path_events(&self) -> Vec<(Instant, PathWatchEvent)> {
+        std::mem::take(&mut *self.0.path_events.lock().unwrap())
     }
 
     /// Bits per second.
@@ -210,6 +228,9 @@ pub struct MediaCc {
     /// window is the larger one.
     bulk: Box<dyn Controller>,
     loss: LossGate,
+    /// The path is being watched before it is used again: it carries probes only, and losing those says nothing
+    /// about the path the video is on.
+    on_probation: bool,
 }
 
 impl Clone for MediaCc {
@@ -220,6 +241,7 @@ impl Clone for MediaCc {
             srtt: self.srtt,
             bulk: self.bulk.clone_box(),
             loss: self.loss,
+            on_probation: self.on_probation,
         }
     }
 }
@@ -263,7 +285,7 @@ impl MediaCc {
     }
 
     pub fn with_bulk(target: TargetBitrate, mtu: u16, bulk: Box<dyn Controller>) -> Self {
-        MediaCc { target, mtu, srtt: INITIAL_RTT, bulk, loss: LossGate::default() }
+        MediaCc { target, mtu, srtt: INITIAL_RTT, bulk, loss: LossGate::default(), on_probation: false }
     }
 
     /// `max(2 × target × srtt, 16 × MTU)` in bytes: the media window.
@@ -294,6 +316,26 @@ impl MediaCc {
 }
 
 impl Controller for MediaCc {
+    /// Pings of its own only while a picture is open; otherwise a path is looked at when it leaves something
+    /// unanswered.
+    fn path_watch(&self) -> Option<PathWatch> {
+        let off = self.target.0.path_watch_off.load(Ordering::Relaxed);
+        (!off).then(|| PathWatch { active: self.target.video_open() })
+    }
+
+    fn on_path_watch(&mut self, event: PathWatchEvent) {
+        match event {
+            PathWatchEvent::OnProbation { .. } => self.on_probation = true,
+            PathWatchEvent::Restored => self.on_probation = false,
+            _ => {}
+        }
+        let mut events = self.target.0.path_events.lock().unwrap();
+        // (taken ten times a second; bounded for a session that is not running yet)
+        if events.len() < 32 {
+            events.push((Instant::now(), event));
+        }
+    }
+
     fn on_sent(&mut self, now: Instant, bytes: u64, largest_pn: u64) {
         self.bulk.on_sent(now, bytes, largest_pn);
     }
@@ -326,7 +368,7 @@ impl Controller for MediaCc {
         lost_bytes: u64,
         largest_lost_pn: u64,
     ) {
-        if is_persistent_congestion {
+        if is_persistent_congestion && !self.on_probation {
             self.target.on_persistent_congestion();
         }
         // (an ECN mark and persistent congestion are congestion whatever the loss rate)
@@ -400,6 +442,31 @@ impl Controller for MediaCc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_on_probation_does_not_cut_the_sessions_rate() {
+        let target = TargetBitrate::new(DEFAULT_TARGET_BPS);
+        let mut cc = MediaCc::new(target.clone(), 1200);
+        let now = Instant::now();
+        cc.on_path_watch(PathWatchEvent::OnProbation { lasts: Duration::from_secs(3) });
+        cc.on_congestion_event(now, now, true, false, 1200, 1);
+        assert_eq!(target.persistent_congestion_events(), 0);
+        cc.on_path_watch(PathWatchEvent::Restored);
+        cc.on_congestion_event(now, now, true, false, 1200, 2);
+        assert_eq!(target.persistent_congestion_events(), 1);
+        assert_eq!(target.take_path_events().len(), 2);
+    }
+
+    #[test]
+    fn the_paths_are_pinged_only_while_a_picture_is_open() {
+        let target = TargetBitrate::new(DEFAULT_TARGET_BPS);
+        let cc = MediaCc::new(target.clone(), 1200);
+        assert_eq!(cc.path_watch(), Some(PathWatch { active: false }));
+        target.set_video_open(1, true);
+        assert_eq!(cc.path_watch(), Some(PathWatch { active: true }));
+        target.set_path_watch(false);
+        assert_eq!(cc.path_watch(), None);
+    }
 
     #[test]
     fn the_round_trip_floor_is_the_lowest_ack_since_it_was_taken() {

@@ -321,6 +321,10 @@ impl<'a, 'b> PacketBuilder<'a, 'b> {
                     conn.reset_idle_timeout(now, space_id.kind(), path_id);
                 }
                 conn.path_data_mut(path_id).permit_idle_reset = false;
+                // uu patch
+                if space_id == SpaceId::Data {
+                    conn.path_watch_sent(now, path_id);
+                }
                 conn.path_data_mut(path_id)
                     .congestion
                     .on_packet_sent(now, size, packet_number)

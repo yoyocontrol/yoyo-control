@@ -79,6 +79,7 @@ mod packet_crypto;
 use packet_crypto::CryptoState;
 pub(crate) use packet_crypto::EncryptionLevel;
 
+mod path_watch;
 mod paths;
 pub use paths::{
     ClosedPath, PathAbandonReason, PathEvent, PathId, PathStatus, RttEstimator, SetPathStatusError,
@@ -307,6 +308,8 @@ pub struct Connection {
     /// [`Connection::local_cid_state`] since some of this has to be kept around for some
     /// time after a path is abandoned.
     abandoned_paths: AbandonedPaths,
+    /// uu patch: gives up on paths that stopped answering
+    path_watch: path_watch::PathWatchState,
 
     /// State for n0's (<https://n0.computer>) nat traversal protocol.
     n0_nat_traversal: n0_nat_traversal::State,
@@ -437,6 +440,7 @@ impl Connection {
             remote_max_path_id: PathId::ZERO,
             max_path_id_with_cids: PathId::ZERO,
             abandoned_paths: Default::default(),
+            path_watch: Default::default(),
 
             n0_nat_traversal: Default::default(),
             qlog,
@@ -661,6 +665,7 @@ impl Connection {
             return Err(ClosePathError::LastOpenPath);
         }
 
+        self.path_watch_closed(now, path_id, &reason); // uu patch
         self.abandon_path(now, path_id, reason);
 
         // When the remote abandons our last path, start a grace timer to allow
@@ -1177,6 +1182,7 @@ impl Connection {
             self.remote_cids.contains_key(path_id)
                 && !self.abandoned_paths.contains(path_id)
                 && path.data.validated
+                && !path.data.liveness.on_probation() // uu patch
                 && path.data.local_status() == PathStatus::Available
         });
 
@@ -1223,6 +1229,16 @@ impl Connection {
                     }
                 }
             };
+
+        // uu patch: a path on probation carries data only when there is no other
+        let may_send_data = may_send_data
+            && !(path_data.liveness.on_probation()
+                && self.paths.iter().any(|(path_id, path)| {
+                    self.remote_cids.contains_key(path_id)
+                        && !self.abandoned_paths.contains(path_id)
+                        && path.data.validated
+                        && !path.data.liveness.on_probation()
+                }));
 
         // CONNECTION_CLOSE is allowed to be sent on a non-validated
         // path. Particularly during the handshake we want to send it before the
@@ -1980,7 +1996,11 @@ impl Connection {
         let bytes_to_send = transmit.segment_size() as u64;
         let need_loss_probe = self.spaces[space_id].for_path(path_id).loss_probes > 0;
 
-        if can_send.other && !need_loss_probe && !can_send.close {
+        // uu patch: nor must the question whether the path works, and its answer: after a gap the window is full of
+        // what was lost in it, and the path would look dead for as long as that takes to clear.
+        let need_path_check = space_id == SpaceId::Data && self.path_check_pending(path_id);
+
+        if can_send.other && !need_loss_probe && !need_path_check && !can_send.close {
             let path = self.path_data(path_id);
             if path.in_flight.bytes + bytes_to_send > path.congestion.window() {
                 trace!(
@@ -2538,6 +2558,7 @@ impl Connection {
                             self.state.move_to_closed(err);
                         }
                     }
+                    ConnTimer::PathWatch => self.on_path_watch_timeout(now), // uu patch
                     ConnTimer::NatTraversalProbeRetry => {
                         self.n0_nat_traversal.queue_retries(self.is_ipv6());
                         if let Some(delay) =
@@ -3824,6 +3845,7 @@ impl Connection {
         self.reset_keep_alive(path_id, now);
         self.reset_idle_timeout(now, space_id, path_id);
         self.path_data_mut(path_id).permit_idle_reset = true;
+        self.path_data_mut(path_id).liveness.on_received(now); // uu patch
 
         // Do not process ECN for off-path packets. If this is a migration we'll get ECN
         // back once we've migrated.
@@ -5673,11 +5695,16 @@ impl Connection {
                     qlog,
                 );
                 let pns = self.spaces[SpaceKind::Data].for_path(path_id);
-                if !matches!(pns.open_status, OpenStatus::Informed) {
-                    if is_multipath_negotiated {
-                        self.events
-                            .push_back(Event::Path(PathEvent::Established { id: path_id }));
-                    }
+                let newly_open = !matches!(pns.open_status, OpenStatus::Informed);
+                if let Some((_, ref mut prev)) = path.prev {
+                    // If an on-path response was received while there is a
+                    // previous path from a migration, then the new path is
+                    // validated and we can stop sending challenges that try to
+                    // re-validate the previous path.
+                    prev.reset_on_path_challenges();
+                }
+                // uu patch: a path that failed lately is on probation first
+                if newly_open && !is_multipath_negotiated {
                     pns.open_status = OpenStatus::Informed;
                     if let Some(observed) = path.data.last_observed_addr_report.as_ref() {
                         self.events.push_back(Event::Path(PathEvent::ObservedAddr {
@@ -5685,13 +5712,8 @@ impl Connection {
                             addr: observed.socket_addr(),
                         }));
                     }
-                }
-                if let Some((_, ref mut prev)) = path.prev {
-                    // If an on-path response was received while there is a
-                    // previous path from a migration, then the new path is
-                    // validated and we can stop sending challenges that try to
-                    // re-validate the previous path.
-                    prev.reset_on_path_challenges();
+                } else if newly_open && !self.begin_probation(now, path_id) {
+                    self.path_established(path_id);
                 }
             }
             paths::OnPathResponseReceived::OnPath => {

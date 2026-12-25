@@ -2298,3 +2298,210 @@ fn regression_discarded_path_stats_are_up_to_date() -> TestResult {
 
     Ok(())
 }
+
+/// uu patch (`connection/path_watch.rs`): a controller that has the paths watched, and keeps what happened to them.
+mod path_watch {
+    use super::*;
+    use crate::congestion::{Controller, ControllerFactory, NewRenoConfig, PathWatch, PathWatchEvent};
+    use crate::connection::RttEstimator;
+    use crate::{Instant, Side};
+    use std::sync::Mutex;
+
+    type Events = Arc<Mutex<Vec<PathWatchEvent>>>;
+
+    #[derive(Debug)]
+    struct Watching {
+        inner: Box<dyn Controller>,
+        events: Events,
+    }
+
+    impl Controller for Watching {
+        fn on_ack(
+            &mut self,
+            now: Instant,
+            sent: Instant,
+            bytes: u64,
+            pn: u64,
+            app_limited: bool,
+            rtt: &RttEstimator,
+        ) {
+            self.inner.on_ack(now, sent, bytes, pn, app_limited, rtt);
+        }
+        fn on_congestion_event(
+            &mut self,
+            now: Instant,
+            sent: Instant,
+            persistent: bool,
+            ecn: bool,
+            lost: u64,
+            pn: u64,
+        ) {
+            self.inner
+                .on_congestion_event(now, sent, persistent, ecn, lost, pn);
+        }
+        fn on_mtu_update(&mut self, new_mtu: u16) {
+            self.inner.on_mtu_update(new_mtu);
+        }
+        fn path_watch(&self) -> Option<PathWatch> {
+            Some(PathWatch { active: false })
+        }
+        fn on_path_watch(&mut self, event: PathWatchEvent) {
+            self.events.lock().unwrap().push(event);
+        }
+        fn window(&self) -> u64 {
+            self.inner.window()
+        }
+        fn clone_box(&self) -> Box<dyn Controller> {
+            Box::new(Self {
+                inner: self.inner.clone_box(),
+                events: self.events.clone(),
+            })
+        }
+        fn initial_window(&self) -> u64 {
+            self.inner.initial_window()
+        }
+        fn into_any(self: Box<Self>) -> Box<dyn core::any::Any> {
+            self
+        }
+    }
+
+    struct Factory(Events);
+
+    impl ControllerFactory for Factory {
+        fn build(self: Arc<Self>, now: Instant, mtu: u16) -> Box<dyn Controller> {
+            Box::new(Watching {
+                inner: Arc::new(NewRenoConfig::default()).build(now, mtu),
+                events: self.0.clone(),
+            })
+        }
+    }
+
+    /// Two paths, the second a backup, both watched when `watched`. Returns the pair, its routes with both paths, its
+    /// routes with the second alone, the first path's addresses and the events.
+    fn two_paths(watched: bool) -> TestResult<(ConnPair, ManyToManyRouting, ManyToManyRouting, FourTuple, Events)> {
+        let events = Events::default();
+        let mut cfg = TransportConfig {
+            initial_rtt: Duration::from_millis(10),
+            default_path_max_idle_timeout: Some(Duration::from_secs(15)),
+            ..TransportConfig::default()
+        };
+        if watched {
+            cfg.congestion_controller_factory(Arc::new(Factory(events.clone())));
+        }
+        let mut pair = ConnPair::builder()
+            .with_transport_cfg(cfg)
+            .enable_multipath()
+            .connect();
+        let (c1, s1) = {
+            let r = pair.routes.as_basic();
+            (r.client_addr, r.server_addr)
+        };
+        let (mut c2, mut s2) = (c1, s1);
+        c2.set_port(c1.port() + 1);
+        s2.set_port(s1.port() + 1);
+        let both = ManyToManyRouting::simple_symmetric([c1, c2], [s1, s2]);
+        let second = ManyToManyRouting::simple_symmetric([c2], [s2]);
+        pair.routes = both.clone().into();
+        let path = |c: SocketAddr, s: SocketAddr| FourTuple {
+            local_ip: Some(c.ip()),
+            remote: s,
+        };
+        pair.open_path(Client, path(c2, s2), PathStatus::Backup)?;
+        pair.drive();
+        for side in [Client, Server] {
+            assert_matches!(pair.poll(side), Some(Event::Path(PathEvent::Established { .. })));
+        }
+        Ok((pair, both, second, path(c1, s1), events))
+    }
+
+    /// Runs for `time`; something is sent every 100 ms.
+    fn run(pair: &mut ConnPair, time: Duration) {
+        let end = pair.time + time;
+        while pair.time < end {
+            pair.ping_path(Client, PathId::ZERO).ok();
+            let next = pair.time + Duration::from_millis(100);
+            while pair.time < next && pair.step() {}
+            pair.time = pair.time.max(next);
+        }
+    }
+
+    fn abandoned(pair: &mut ConnPair, side: Side) -> bool {
+        core::iter::from_fn(|| pair.poll(side))
+            .any(|e| matches!(e, Event::Path(PathEvent::Abandoned { .. })))
+    }
+
+    #[test]
+    fn a_silent_path_is_given_up_while_another_answers() -> TestResult {
+        let _guard = subscribe();
+        for watched in [true, false] {
+            let (mut pair, _, second, _, events) = two_paths(watched)?;
+            pair.routes = second.into();
+            run(&mut pair, Duration::from_millis(1000));
+            assert!(!abandoned(&mut pair, Client), "too early");
+            run(&mut pair, Duration::from_millis(900));
+            assert_eq!(abandoned(&mut pair, Client), watched);
+            assert_eq!(abandoned(&mut pair, Server), watched);
+            let gave_up = |e: &PathWatchEvent| matches!(e, PathWatchEvent::GaveUp { .. });
+            assert_eq!(events.lock().unwrap().iter().any(gave_up), watched);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn nothing_is_given_up_when_nothing_answers() -> TestResult {
+        let _guard = subscribe();
+        let (mut pair, both, second, _, events) = two_paths(true)?;
+        let mut nowhere = second;
+        nowhere = {
+            let c = nowhere.client_addr(0).unwrap();
+            let s = nowhere.server_addr(0).unwrap();
+            ManyToManyRouting::simple_symmetric(
+                [SocketAddr::new(c.ip(), 9)],
+                [SocketAddr::new(s.ip(), 10)],
+            )
+        };
+        pair.routes = nowhere.into();
+        run(&mut pair, Duration::from_secs(6));
+        pair.routes = both.into();
+        run(&mut pair, Duration::from_secs(3));
+        assert!(!abandoned(&mut pair, Client));
+        assert!(!abandoned(&mut pair, Server));
+        assert!(events.lock().unwrap().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_path_that_failed_is_on_probation_when_it_opens_again() -> TestResult {
+        let _guard = subscribe();
+        let (mut pair, both, second, first, events) = two_paths(true)?;
+        for lasts in [3, 6] {
+            pair.routes = second.clone().into();
+            // (the path in use now, whichever its id: all are pinged)
+            let end = pair.time + Duration::from_secs(4);
+            while pair.time < end {
+                pair.ping(Client);
+                let next = pair.time + Duration::from_millis(100);
+                while pair.time < next && pair.step() {}
+                pair.time = pair.time.max(next);
+            }
+            assert!(abandoned(&mut pair, Client));
+            events.lock().unwrap().clear();
+            pair.routes = both.clone().into();
+            let id = pair.open_path(Client, first, PathStatus::Available)?;
+            run(&mut pair, Duration::from_millis(lasts * 1000 - 500));
+            let established = |pair: &mut ConnPair| {
+                core::iter::from_fn(|| pair.poll(Client))
+                    .any(|e| matches!(e, Event::Path(PathEvent::Established { id: i }) if i == id))
+            };
+            assert!(!established(&mut pair), "still watched");
+            let lasts = PathWatchEvent::OnProbation {
+                lasts: Duration::from_secs(lasts),
+            };
+            assert!(events.lock().unwrap().contains(&lasts));
+            run(&mut pair, Duration::from_millis(1500));
+            assert!(established(&mut pair), "steady: used again");
+            assert!(events.lock().unwrap().contains(&PathWatchEvent::Restored));
+        }
+        Ok(())
+    }
+}

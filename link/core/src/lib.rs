@@ -18,6 +18,7 @@ mod hints;
 pub mod log;
 pub mod media;
 pub mod path;
+mod path_log;
 pub mod probe;
 pub mod rpc;
 pub mod rtc;

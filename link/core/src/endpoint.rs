@@ -37,6 +37,7 @@ use crate::{
     log::{debug, info, warn},
     media,
     path::{self, Iface, PathKind},
+    path_log::NetLog,
     rpc::{DEFAULT_BLOCKED_PATHS, DEFAULT_MAX_REQUEST_BODY, RpcHandler, ServeConfig},
     rtc::{self, Hub, IdentitySigner, RtcAnswer, RtcConfig, RtcConn, RtcOffer},
     session::{self, Hello, Parts, ServerInfo, Session, Side, Welcome},
@@ -78,6 +79,9 @@ pub struct EndpointConfig {
     /// Bind only these addresses (one socket each) instead of `0.0.0.0` and `[::]`: a host with several
     /// networks, or a test that must only be reachable through an impairment proxy. The rtc socket(s) too.
     pub bind_ips: Vec<IpAddr>,
+    /// Give up a path that stops answering within about a second when another one answers, instead of after its 15 s
+    /// idle timeout (docs/LINK.md「直连不通时换路」). Default: yes; off for tests against how it was.
+    pub path_watch: bool,
     /// Also open WebRTC socket(s) (`rtc`, docs/LINK.md「WebRTC」): servers accept browsers' offers
     /// (`Listener::accept_rtc_offer`), clients can `dial_rtc`. Default: none.
     pub rtc: Option<RtcConfig>,
@@ -94,6 +98,7 @@ impl EndpointConfig {
             guard: GuardConfig::default(),
             initial_target_bps: DEFAULT_TARGET_BPS,
             bind_ips: Vec::new(),
+            path_watch: true,
             rtc: None,
         }
     }
@@ -267,6 +272,8 @@ struct EndpointInner {
     iface: Arc<Mutex<Iface>>,
     guard: Arc<Guard>,
     initial_target_bps: u64,
+    path_watch: bool,
+    net_log: Arc<NetLog>,
     next_session: AtomicU64,
     listening: Mutex<Option<tokio::task::AbortHandle>>,
     rtc: Option<Arc<Hub>>,
@@ -439,6 +446,8 @@ impl Endpoint {
             },
             None => None,
         };
+        let net_log = Arc::new(NetLog::default());
+        net_log.watch();
         Ok(Endpoint {
             inner: Arc::new(EndpointInner {
                 ep,
@@ -446,6 +455,8 @@ impl Endpoint {
                 iface: Arc::new(Mutex::new(Iface::Other)),
                 guard: Guard::new(config.guard),
                 initial_target_bps: config.initial_target_bps,
+                path_watch: config.path_watch,
+                net_log,
                 next_session: AtomicU64::new(1),
                 listening: Mutex::new(None),
                 rtc,
@@ -507,6 +518,7 @@ impl Endpoint {
         if let Some(i) = iface {
             *self.inner.iface.lock().unwrap() = i;
         }
+        self.inner.net_log.app_said(iface);
         if let Some(h) = &self.inner.rtc {
             h.network_changed();
         }
@@ -585,6 +597,7 @@ impl Endpoint {
         );
         let target_bps = TargetBitrate::new(self.inner.initial_target_bps);
         target_bps.set_bulk_only(opts.exit);
+        target_bps.set_path_watch(self.inner.path_watch);
         let windows = opts.exit.then_some(match opts.compact {
             true => crate::exit::ClientWindows::COMPACT,
             false => crate::exit::ClientWindows::FULL,
@@ -741,6 +754,7 @@ impl Endpoint {
                     rpc: None,
                     exit: None,
                     endpoint: self.inner.ep.clone(),
+                    net_log: self.inner.net_log.clone(),
                     media,
                 }))
             }
@@ -1014,6 +1028,7 @@ async fn handle_incoming(
 ) {
     let server_media = media::ServerMedia::new(a.options.media.clone());
     let target = TargetBitrate::with_media(server_media.target_rate());
+    target.set_path_watch(a.ep.inner.path_watch);
     let server_config =
         a.ep.inner
             .ep
@@ -1296,6 +1311,7 @@ async fn serve(a: Arc<Accepting>, p: Pending, control: impl Future<Output = Resu
                 rpc: a.rpc.clone(),
                 exit,
                 endpoint: a.ep.inner.ep.clone(),
+                net_log: a.ep.inner.net_log.clone(),
                 media: media::Engine::Server(Box::new(server_media)),
             });
             if a.tx.send(session.clone()).await.is_err() {

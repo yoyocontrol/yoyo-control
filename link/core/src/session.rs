@@ -24,6 +24,7 @@ use crate::{
     log::{debug, info},
     media::{self, ClientEvent, Driver, Engine, FrameMeta, InputKind, ServerEvent},
     path::{Iface, PathInfo, PathKind},
+    path_log::{NetLog, Notes, PathLog},
     probe::{self, ProbeReport},
     rpc::{self, RpcHandler, RpcRequest, RpcResponse, ServeConfig},
     stats::{MediaStats, RttWindow, StatsSnapshot},
@@ -196,6 +197,9 @@ pub(crate) struct Inner {
     mux: Mux,
     pub(crate) target: TargetBitrate,
     path: watch::Sender<PathInfo>,
+    path_log: Mutex<PathLog>,
+    /// The client's path lines the server has not been sent yet.
+    path_notes: Notes,
     known: HashSet<SocketAddr>,
     pub(crate) iface: Arc<Mutex<Iface>>,
     /// What the app said with `set_media_stats` (overrides the media layer's numbers field by field).
@@ -240,6 +244,7 @@ pub(crate) struct Parts {
     pub exit: Option<Arc<ExitConfig>>,
     pub media: Engine,
     pub endpoint: iroh::Endpoint,
+    pub net_log: Arc<NetLog>,
 }
 
 impl Session {
@@ -258,6 +263,8 @@ impl Session {
             mux: Mux::new(),
             target: p.target,
             path: watch::channel(initial).0,
+            path_log: Mutex::new(PathLog::new(p.net_log)),
+            path_notes: Notes::default(),
             known: p.known,
             iface: p.iface,
             media_override: Mutex::new(MediaStats::default()),
@@ -869,10 +876,37 @@ impl Inner {
         }
     }
 
+    /// The path lines of the log; the client's go to the server too (the next `link.stats`).
+    fn log_path(&self, line: String) {
+        match self.side {
+            Side::Client => {
+                info!("link {line}");
+                self.path_notes.push(line);
+            }
+            Side::Server => info!("link[server] {line}"),
+        }
+    }
+
+    fn look_at_paths(&self, now: Instant) {
+        let Some(open) = self.conn.open_paths(&self.known) else { return };
+        let events = self.target.take_path_events();
+        let selected = self.path();
+        let lines = self.path_log.lock().unwrap().look(now, open, &selected, self.target.video_open(), events);
+        for l in lines {
+            self.log_path(l);
+        }
+    }
+
     fn update_path(&self) {
         let new = self.conn.path(&self.known);
         let old = self.path();
         if new.kind != PathKind::None && (new.kind != old.kind || new.remote != old.remote) {
+            if self.conn.quic().is_some() {
+                let now = Instant::now();
+                self.look_at_paths(now);
+                let line = self.path_log.lock().unwrap().changed(now, &old, &new);
+                self.log_path(line);
+            }
             if new.kind != old.kind {
                 info!("link path {} → {} ({})", old.kind, new.kind, new.remote.as_deref().unwrap_or("?"));
                 // the path a session opened on is often not the one it settles on (the peer's public address first,
@@ -898,6 +932,11 @@ async fn control_reader(s: Arc<Inner>, mut recv: RecvHalf, tx: mpsc::UnboundedSe
         match framing::read_frame(&mut recv, MAX_CONTROL_FRAME).await {
             Ok(Some(m)) => match m.get("t").and_then(Value::as_str) {
                 Some("link.stats") => {
+                    if s.side == Side::Server {
+                        for l in Notes::from_peer(&m) {
+                            info!("link[phone] {l}");
+                        }
+                    }
                     if let Some(st) = StatsSnapshot::from_message(&Value::Object(m)) {
                         if s.side == Side::Server {
                             s.media.set_network(st.path, st.iface);
@@ -1018,12 +1057,19 @@ async fn monitor(s: Arc<Inner>) {
                     congestion_seen = c;
                     s.media.on_persistent_congestion();
                 }
+                s.look_at_paths(now);
                 if s.path().kind == PathKind::None {
                     s.update_path();
                 }
                 if now.duration_since(last_stats) >= STATS_EVERY {
                     last_stats = now;
-                    let msg = s.stats().to_message();
+                    let mut msg = s.stats().to_message();
+                    if s.side == Side::Client {
+                        let notes = s.path_notes.take();
+                        if !notes.is_empty() {
+                            msg["pathLog"] = notes.into();
+                        }
+                    }
                     let s2 = s.clone();
                     tokio::spawn(async move { let _ = s2.write_control(&msg).await; });
                 }

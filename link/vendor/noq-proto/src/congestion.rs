@@ -105,6 +105,17 @@ pub trait Controller: Send + Sync + core::fmt::Debug {
     ) {
     }
 
+    /// uu patch: whether the connection watches that its paths answer, and gives up early on one that does not
+    ///
+    /// `None`: a silent path is closed by its idle timeout alone.
+    fn path_watch(&self) -> Option<PathWatch> {
+        None
+    }
+
+    /// uu patch: what the watch did to this controller's path
+    #[allow(unused_variables)]
+    fn on_path_watch(&mut self, event: PathWatchEvent) {}
+
     /// Number of ack-eliciting bytes that may be in flight
     fn window(&self) -> u64;
 
@@ -129,6 +140,42 @@ pub trait Controller: Send + Sync + core::fmt::Debug {
 
     /// Returns Self for use in down-casting to extract implementation details
     fn into_any(self: Box<Self>) -> Box<dyn Any>;
+}
+
+/// uu patch: how closely the paths are watched ([`Controller::path_watch`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathWatch {
+    /// Also ping a path in use that is quiet, twice a second. Otherwise only a path that leaves something unanswered
+    /// is looked at.
+    pub active: bool,
+}
+
+/// uu patch: what became of a path ([`Controller::on_path_watch`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PathWatchEvent {
+    /// It stopped answering while another path answered. [`Self::TimedOut`] follows.
+    GaveUp {
+        /// How long a packet had gone unanswered
+        silent: Duration,
+    },
+    /// It was closed because nothing arrived on it (for its idle timeout, or it was given up).
+    TimedOut {
+        /// Since the last packet arrived
+        silent: Duration,
+    },
+    /// The peer closed it.
+    PeerClosed {
+        /// The peer says that it did not work
+        unstable: bool,
+    },
+    /// It works again after a failure: watched for this long before it is used.
+    OnProbation {
+        /// How long it has to answer without a gap
+        lasts: Duration,
+    },
+    /// It passed: it may be used again.
+    Restored,
 }
 
 /// Common congestion controller metrics used both for logging purposes

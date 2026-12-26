@@ -1,10 +1,12 @@
 import CoreGraphics
 import Foundation
 import Testing
+import simd
 @testable import YoyoScreen
 
 /// How the pointer feels under the loupe: a finger on the trackpad and the drop's own motion, frame by frame, as
-/// `YoyoTrackpadView` puts them together (`ScreenTrackpad.curve`, `ScreenDropMotion.pointer(from:arrowBy:)`).
+/// `YoyoTrackpadView` puts them together (`ScreenTrackpad.curve`, `ScreenTrackpad.arrowShare`,
+/// `ScreenDropMotion.pointer(from:by:arrow:)`).
 @Suite("Pointer feel under the loupe")
 struct ScreenPointerFeelTests {
     /// A display drawn as a picture: portrait and landscape phones, an iPad, big displays, and one zoomed in (`area`: the
@@ -30,7 +32,7 @@ struct ScreenPointerFeelTests {
     /// A finger on the trackpad, told 120 times a second (a slow one less often: what counts is its way).
     struct Hand {
         let place: Place
-        var motion = ScreenDropMotion(), pointer: CGPoint, arrow: CGPoint
+        var motion = ScreenDropMotion(), pointer: CGPoint, arrow: CGPoint, reduce = false
         init(_ place: Place, at p: CGPoint) {
             self.place = place
             (pointer, arrow) = (p, p)
@@ -43,15 +45,18 @@ struct ScreenPointerFeelTests {
         }
         /// The last finger lifted long ago: the drop is gone.
         mutating func lift() { motion.setVisible(false); rest(1) }
-        mutating func rest(_ seconds: Double) { for _ in 0..<Int(seconds * 120) { frame(.zero, speed: 0) } }
+        mutating func rest(_ seconds: Double) {
+            for _ in 0..<Int(seconds * 120) { motion.step(1.0 / 120, reduceMotion: reduce) }
+            arrow = shape.tip
+        }
         /// One frame: the finger went `by` at `speed`.
         mutating func frame(_ by: CGVector, speed: Double, _ dt: Double = 1.0 / 120) {
             if by != .zero {
                 let gain = ScreenTrackpad.curve(speed: speed, magnification: place.m), way = CGVector(dx: by.dx * gain, dy: by.dy * gain)
-                pointer = motion.pointer(from: pointer, arrowBy: way) ?? CGPoint(x: pointer.x + way.dx, y: pointer.y + way.dy)
-                motion.aim(at: pointer)
+                pointer = motion.pointer(from: pointer, by: way, arrow: ScreenTrackpad.arrowShare(speed: speed)) ?? CGPoint(x: pointer.x + way.dx, y: pointer.y + way.dy)
+                motion.aim(at: pointer, jump: reduce)
             }
-            motion.step(dt, reduceMotion: false)
+            motion.step(dt, reduceMotion: reduce)
             arrow = shape.tip
         }
         var shape: ScreenDropShape { motion.shape(radius: place.radius, magnification: place.m, inside: place.area) }
@@ -69,64 +74,74 @@ struct ScreenPointerFeelTests {
     }
 
     static let ways = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)].map { CGVector(dx: Double($0.0), dy: Double($0.1)) }
-    /// From the middle of `place`, how far the arrow goes to an edge or into a corner: `ScreenDrop.margin` short of it.
-    static func out(_ place: Place, _ w: CGVector) -> CGVector {
-        CGVector(dx: w.dx * (place.area.width / 2 - ScreenDrop.margin), dy: w.dy * (place.area.height / 2 - ScreenDrop.margin))
-    }
+    /// From the middle of `place`, how far it is to an edge or into a corner.
+    static func out(_ place: Place, _ w: CGVector) -> CGVector { CGVector(dx: w.dx * place.area.width / 2, dy: w.dy * place.area.height / 2) }
     static func middle(_ place: Place) -> CGPoint { CGPoint(x: place.area.midX, y: place.area.midY) }
 
-    // The arrow's speed for one of the finger, from the middle to an edge or a corner, before this was so (the finger moved
-    // the pointer alone): portrait 0.30…2.06, landscape 0.30…1.60.
-    @Test(arguments: places) func theArrowGoesAsFastForTheFingerInTheMiddleAtAnEdgeAndInACorner(_ place: Place) {
-        for w in Self.ways {
-            for speed in [20.0, 60, 150, 600] {
-                let gain = Double(ScreenTrackpad.curve(speed: speed, magnification: place.m)), out = Self.out(place, w)
-                let way = CGVector(dx: out.dx / gain, dy: out.dy / gain)
-                var hand = Hand(place, at: Self.middle(place)), arrows: [Double] = [], pointers: [Double] = []
-                hand.go(way, speed: speed) { arrows.append($1 / gain); pointers.append($2 / gain) }
-                #expect(arrows.min()! > 0.99 && arrows.max()! < 1.01, "\(arrows.min()!)…\(arrows.max()!) at \(speed), \(w)")
-                // the pointer: finely at the edge, not much further than the finger in between, no jump from one to the other
-                #expect(abs(pointers.last! - 1 / Double(place.m)) < 0.01 && pointers.max()! < 1 / ScreenDrop.leastPace + 0.01, "\(pointers.last!), \(pointers.max()!)")
-                let change = zip(pointers, pointers.dropFirst()).map { abs($0 - $1) }.max()!
-                if speed == 20 { #expect(change < 0.45, "\(change), \(w)") }
-                // and the same way back, evenly too, to where it began
-                arrows = []
-                hand.go(CGVector(dx: -way.dx, dy: -way.dy), speed: speed) { arrows.append($1 / gain) ; _ = $2 }
-                #expect(arrows.min()! > 0.99 && arrows.max()! < 1.01)
-                #expect(hypot(hand.pointer.x - place.area.midX, hand.pointer.y - place.area.midY) < 0.01, "back at \(hand.pointer)")
+    /// Phones upright and on their side, a 16:9 picture on each, displays 1728, 2560 and 3840 wide.
+    static let screens = [1728.0, 2560, 3840].flatMap { [Place("upright, \(Int($0))", 384, 216, display: $0), Place("on its side, \(Int($0))", 699, 393, display: $0)] }
+
+    /// Display points the pointer goes for one of the finger, on the way from the middle to the edge at `w`: (its distance
+    /// from the edge in the drop's radii, that).
+    static func paces(_ place: Place, _ w: CGVector, speed: Double) -> [(at: Double, pace: Double)] {
+        let step = 1 / Double(ScreenTrackpad.curve(speed: speed, magnification: place.m)), a = place.area
+        var hand = Hand(place, at: middle(place)), all: [(Double, Double)] = []
+        while true {
+            let was = hand.pointer
+            hand.frame(CGVector(dx: w.dx * step, dy: w.dy * step), speed: speed)
+            let p = hand.pointer, left = min(p.x - a.minX, a.maxX - p.x, p.y - a.minY, a.maxY - p.y)
+            guard left > 0 else { return all }
+            all.append((Double((w.dx != 0 ? min(p.x - a.minX, a.maxX - p.x) : min(p.y - a.minY, a.maxY - p.y)) / place.radius), Double(hypot(p.x - was.x, p.y - was.y)) / step * place.factor))
+        }
+    }
+
+    /// For one point of a slow finger the pointer went, in display points: upright 0.76 sideways and 1.73–1.77 up and down
+    /// in the middle, up to 1.77 on the way to an edge, at an edge 0.34 (1728 wide), 0.23 (2560), 0.15 (3840).
+    @Test func aSlowFingerTakesThePointerAsFarEverywhereOnEveryDisplay() {
+        for place in Self.screens {
+            let all = Self.ways.prefix(4).flatMap { Self.paces(place, $0, speed: 20).map(\.pace) }
+            #expect(all.count > 400 && all.max()! < all.min()! * 1.001, "\(place): \(all.min()!)…\(all.max()!)")
+            #expect(all[0] > 0.55 && all[0] < 0.8, "\(place): \(all[0])")
+        }
+    }
+
+    @Test(arguments: screens + places) func upAndDownIsAsSidewaysAtEverySpeed(_ place: Place) {
+        for speed in [20.0, 40, 60, 100, 150, 600] {
+            let sideways = Self.paces(place, CGVector(dx: -1, dy: 0), speed: speed), up = Self.paces(place, CGVector(dx: 0, dy: -1), speed: speed)
+            for (at, pace) in up {
+                // the same distance from the edge
+                guard let same = sideways.min(by: { abs($0.at - at) < abs($1.at - at) }), abs(same.at - at) < 0.05 else { continue }
+                // (faster, up and down has no room to come to it as softly in the middle)
+                #expect(abs(pace / same.pace - 1) < (speed <= 60 ? 0.2 : 0.35), "\(pace) up, \(same.pace) sideways, \(at) from the edge at \(speed)")
             }
         }
     }
 
-    @Test(arguments: places) func alongAnEdgeAndFromATouchNearOneItGoesEvenlyToo(_ place: Place) {
-        let a = place.area
-        for (x, y) in [(0.0, 0.0), (12, 40), (30, 30), (60, 8), (100, 100)] {
-            var hand = Hand(place, at: CGPoint(x: a.minX + x, y: a.minY + y))
-            for w in [CGVector(dx: 60, dy: 0), CGVector(dx: 0, dy: 50), CGVector(dx: -40, dy: -30), CGVector(dx: 30, dy: 70), CGVector(dx: -30, dy: 0)] {
-                hand.go(w, speed: 150) { hand, arrow, _ in
-                    // (as far as there is an edge in the way)
-                    let p = hand.pointer
-                    guard p.x > a.minX, p.y > a.minY, p.x < a.maxX, p.y < a.maxY else { return }
-                    if abs(arrow - 1) > 0.01 { Issue.record("\(arrow) at \(p), touched at \(x), \(y)") }
+    @Test func aFasterFingerNeverTakesThePointerLessFarAndNeitherItNorTheArrowRunsAway() {
+        for place in Self.screens + Self.places {
+            for w in [CGVector(dx: -1, dy: 0), CGVector(dx: 0, dy: -1)] {
+                var last: [Double]?
+                for speed in [20.0, 30, 40, 50, 65, 80, 100, 125, 150, 300, 1400] {
+                    // in the middle, half way, as good as at the edge
+                    let out = Self.out(place, w), gain = ScreenTrackpad.curve(speed: speed, magnification: place.m), m = Self.middle(place)
+                    let now = [0.0, 0.3, 0.5, 0.7, 0.97].map { part -> Double in
+                        var hand = Hand(place, at: m)
+                        hand.pointer = CGPoint(x: m.x + out.dx * part, y: m.y + out.dy * part)
+                        hand.motion.aim(at: hand.pointer)
+                        hand.rest(0.1)
+                        let (p, a) = (hand.pointer, hand.arrow), step = 0.5 / gain
+                        hand.frame(CGVector(dx: w.dx * step, dy: w.dy * step), speed: speed)
+                        let pointer = Double(hypot(hand.pointer.x - p.x, hand.pointer.y - p.y) / 0.5), arrow = Double(hypot(hand.arrow.x - a.x, hand.arrow.y - a.y) / 0.5)
+                        // for what the finger's speed asks: the pointer no less than half of it at a slow one's…
+                        #expect(pointer > 0.99 / (1 + ScreenTrackpad.arrowShare(speed: speed) * Double(place.m - 1)) && pointer < 1.6, "pointer \(pointer), \(part) out at \(speed), \(place)")
+                        #expect(speed < 150 || (arrow > 0.45 && arrow < 1.7), "arrow \(arrow), \(part) out at \(speed), \(place)")
+                        return pointer * Double(gain)
+                    }
+                    if let last { #expect(zip(last, now).allSatisfy { $1 > $0 * 0.99 }, "\(last) → \(now) at \(speed), \(place)") }
+                    last = now
                 }
             }
         }
-    }
-
-    @Test(arguments: places) func slowlyThePointerGoesInFinerStepsThanItDid(_ place: Place) {
-        // display points for a phone point of a slow finger; it was 0.55 of the picture everywhere
-        let before = 0.55 * place.factor
-        for w in Self.ways {
-            let gain = Double(ScreenTrackpad.curve(speed: 20, magnification: place.m)), out = Self.out(place, w)
-            var hand = Hand(place, at: Self.middle(place)), steps: [Double] = []
-            // (each axis by itself: the pointer's direction isn't quite the finger's)
-            hand.go(CGVector(dx: out.dx / gain, dy: out.dy / gain), speed: 20) { steps.append($2 * place.factor); _ = $1 }
-            #expect(steps.max()! < 0.92 * before, "\(steps.max()!), it was \(before)")
-            #expect(steps.last! < 0.35 * before && steps.last! < 0.6, "\(steps.last!) at the edge, it was \(before)")
-        }
-        // from a touch, to nudge it a little: under a display point
-        var hand = Hand(place, at: CGPoint(x: place.area.midX - 40, y: place.area.midY + 30))
-        hand.go(CGVector(dx: 4, dy: 0), speed: 20) { if $2 * place.factor > 0.9 { Issue.record("\($2 * place.factor)") }; _ = $1 }
     }
 
     @Test(arguments: places) func aFlickStillCrossesTheScreen(_ place: Place) {
@@ -138,7 +153,7 @@ struct ScreenPointerFeelTests {
                 var hand = Hand(place, at: from)
                 let needs = length / ScreenTrackpad.curve(speed: speed)
                 hand.go(CGVector(dx: w.dx * needs, dy: w.dy * needs), speed: speed)
-                #expect(w.dx != 0 ? hand.pointer.x == a.maxX : hand.pointer.y == a.minY, "\(hand.pointer) at \(speed)")
+                #expect(w.dx != 0 ? hand.pointer.x > a.maxX - 1e-6 : hand.pointer.y < a.minY + 1e-6, "\(hand.pointer) at \(speed)")
             }
         }
         // from the normal speed on, the curve is what it was; below, it only ever rises, without a jump
@@ -156,7 +171,7 @@ struct ScreenPointerFeelTests {
             for speed in [20.0, 150, 3000] {
                 var hand = Hand(place, at: Self.middle(place))
                 let gain = Double(ScreenTrackpad.curve(speed: speed, magnification: place.m)), out = Self.out(place, w)
-                hand.go(CGVector(dx: out.dx * 1.1 / gain, dy: out.dy * 1.1 / gain), speed: speed) { hand, _, _ in
+                hand.go(CGVector(dx: out.dx * 1.6 / gain, dy: out.dy * 1.6 / gain), speed: speed) { hand, _, _ in
                     let s = hand.shape, rho = s.rho(at: s.tip), under = s.source(at: s.tip)
                     if s.focus != hand.pointer { Issue.record("shows \(s.focus) for \(hand.pointer)") }
                     if rho > 1 + 1e-4 { Issue.record("outside at \(hand.pointer)") }
@@ -203,7 +218,11 @@ struct ScreenPointerFeelTests {
                     #expect(hypot(hand.shape.tip.x - at.x, hand.shape.tip.y - at.y) < 0.02, "\(at) → \(hand.shape.tip)")
                     let p = hand.pointer
                     for way in [CGVector(dx: -w.dx * 30, dy: -w.dy * 30), CGVector(dx: w.dx * 30, dy: w.dy * 30)] {
-                        hand.go(way, speed: 150) { _, arrow, _ in if abs(arrow - 1) > 0.01 { Issue.record("\(arrow) after \(frames), \(w), \(place)") } }
+                        hand.go(way, speed: 20) { hand, _, pointer in
+                            // evenly from there on, too
+                            let a = place.area, p = hand.pointer
+                            if p.x > a.minX, p.y > a.minY, abs(pointer * Double(place.m) - 0.38) > 0.01 { Issue.record("\(pointer) after \(frames), \(w), \(place)") }
+                        }
                     }
                     #expect(hypot(hand.pointer.x - p.x, hand.pointer.y - p.y) < 0.02)
                 }
@@ -213,7 +232,7 @@ struct ScreenPointerFeelTests {
 
     /// Zoomed in, the picture goes under the arrow once it is near the edge of what shows (`ScreenZoom.follow`).
     @Test func zoomedInThePictureGoesOnUnderTheArrowEvenly() {
-        for canvas in [CGSize(width: 420, height: 271), CGSize(width: 680, height: 440)] {
+        for (canvas, share) in [CGSize(width: 420, height: 271), CGSize(width: 680, height: 440)].flatMap({ c in [0, 0.2, 0.5].map { (c, $0) } }) {
             for w in Self.ways {
                 var zoom = ScreenZoom(scale: 2.5), motion = ScreenDropMotion(), p = CGPoint(x: 0.5, y: 0.5)
                 let r = ScreenDrop.radius(picture: zoom.frame(in: canvas).size), m = ScreenLoupe.magnification(picture: zoom.frame(in: canvas).size, displayWidth: 1728)
@@ -227,7 +246,7 @@ struct ScreenPointerFeelTests {
                 // the finger goes `n` points; how far the pointer goes on the picture for each, and the picture under it
                 func go(_ w: CGVector, _ n: Int) -> [(pointer: SIMD2<Double>, picture: SIMD2<Double>)] {
                     (0..<n).map { _ in
-                        let f = zoom.frame(in: canvas), was = p, q = motion.pointer(from: place(p), arrowBy: w)!
+                        let f = zoom.frame(in: canvas), was = p, q = motion.pointer(from: place(p), by: w, arrow: share)!
                         p = ScreenTrackpad.clamp(CGPoint(x: (q.x - f.minX) / f.width, y: (q.y - f.minY) / f.height))
                         zoom.follow(p)
                         aim()
@@ -241,7 +260,7 @@ struct ScreenPointerFeelTests {
                 let on = go(w, 700)
                 for i in 0..<2 where (i == 0 ? w.dx : w.dy) != 0 {
                     let steps = on.filter { $0.picture[i] > 0 && abs($0.picture[i] - $0.pointer[i]) < 1e-6 }.map { $0.pointer[i] }.dropLast()
-                    #expect(steps.count > 100 && steps.max()! - steps.min()! < 1e-6 && steps[0] > 1 && steps[0] < 1.7, "\(steps.count): \(steps.min() ?? 0)…\(steps.max() ?? 0) for \(w)")
+                    #expect(steps.count > 100 && steps.max()! - steps.min()! < 1e-6 && steps[0] > 0.999 && steps[0] < 1.7, "\(steps.count): \(steps.min() ?? 0)…\(steps.max() ?? 0) for \(w)")
                 }
                 // there and back, over and over: the same place each time
                 let back = CGVector(dx: -w.dx, dy: -w.dy)
@@ -255,6 +274,102 @@ struct ScreenPointerFeelTests {
                 // and all the way to the last pixel
                 _ = go(w, 2500)
                 #expect((w.dx == 0 || p.x == (w.dx > 0 ? 1 : 0)) && (w.dy == 0 || p.y == (w.dy > 0 ? 1 : 0)), "\(p) for \(w)")
+            }
+        }
+    }
+
+    // MARK: Two states
+
+    /// What the drop is along each axis: a whole round one with the arrow in its middle, or lying flush along an edge; nil:
+    /// neither.
+    static func states(_ s: ScreenDropShape, _ place: Place) -> [Int]? {
+        let a = place.area, f = s.frame
+        func along(_ pull: Double, _ lo: CGFloat, _ hi: CGFloat, _ off: CGFloat) -> Int? {
+            if pull < 0.01, abs(off) < 0.6, lo > -0.01, hi > -0.01 { return 0 }
+            if pull > 0.99, min(abs(lo), abs(hi)) < 0.6 { return abs(lo) < abs(hi) ? -1 : 1 }
+            return nil
+        }
+        guard let x = along(s.pull.x, f.minX - a.minX, a.maxX - f.maxX, s.center.x - s.tip.x),
+              let y = along(s.pull.y, f.minY - a.minY, a.maxY - f.maxY, s.center.y - s.tip.y) else { return nil }
+        if x == 0, y == 0, s.corners.min() < 0.99 { return nil }
+        return [x, y]
+    }
+
+    @Test(arguments: screens + places) func whereverTheFingerStopsTheDropSoonIsRoundOrLiesAtTheEdge(_ place: Place) {
+        for w in Self.ways {
+            for (speed, reduce) in [(20.0, false), (150, true), (900, false)] {
+                do {
+                    // stopped at 12 places on the way out, and at the same on the way back
+                    for back in [false, true] {
+                        var hand = Hand(place, at: Self.middle(place))
+                        hand.reduce = reduce
+                        let gain = ScreenTrackpad.curve(speed: speed, magnification: place.m), out = Self.out(place, w)
+                        if back { hand.go(CGVector(dx: out.dx * 1.6 / gain, dy: out.dy * 1.6 / gain), speed: speed) }
+                        for i in 0..<12 {
+                            let k = (back ? -1 : 1.4) / 12 / gain
+                            hand.go(CGVector(dx: out.dx * k, dy: out.dy * k), speed: speed)
+                            var rests = hand
+                            rests.rest(0.5)
+                            let states = Self.states(rests.shape, place)
+                            #expect(states != nil, "\(rests.shape.frame), pull \(rests.shape.pull) at \(rests.pointer), \(w), \(i), back \(back), \(speed)")
+                            // and nothing goes on after that
+                            let was = rests.shape
+                            rests.rest(0.5)
+                            #expect(Self.states(rests.shape, place) == states && hypot(rests.shape.center.x - was.center.x, rests.shape.center.y - was.center.y) < 0.6)
+                        }
+                        // both were there on the way
+                        let end = Self.states({ hand.rest(0.5); return hand.shape }(), place)
+                        #expect(end == (back ? [0, 0] : [Int(w.dx), Int(w.dy)]), "\(String(describing: end))")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lying at an edge, the finger goes about in the drop: along the edge and off it and back, slowly and not so slowly.
+    @Test(arguments: screens + places) func lyingAtAnEdgeItsOutlineThereStaysAsItIsWhateverTheFingerDoes(_ place: Place) {
+        let a = place.area
+        for w in Self.ways {
+            for speed in [15.0, 60, 150] {
+                var hand = Hand(place, at: Self.middle(place))
+                let gain = ScreenTrackpad.curve(speed: speed, magnification: place.m), out = Self.out(place, w), r = place.radius
+                hand.go(CGVector(dx: out.dx * 1.6 / gain, dy: out.dy * 1.6 / gain), speed: speed)
+                hand.rest(1.5)
+                let lies = hand.shape, corners = lies.corners, frame = lies.frame, flat = lies.flat
+                // off the edges it lies at, as far as it stays there, and along them
+                let off = CGVector(dx: -w.dx * r * 0.3 / place.m, dy: -w.dy * r * 0.3 / place.m), along = CGVector(dx: w.dx == 0 ? r * 0.3 / place.m : 0, dy: w.dy == 0 ? r * 0.3 / place.m : 0)
+                for way in [off, along, CGVector(dx: -off.dx, dy: -off.dy), CGVector(dx: -along.dx, dy: -along.dy), off, CGVector(dx: -off.dx, dy: -off.dy)] {
+                    hand.go(CGVector(dx: way.dx / gain, dy: way.dy / gain), speed: speed) { hand, _, _ in
+                        let s = hand.shape, f = s.frame
+                        #expect(simd_reduce_max(simd_abs(s.corners - corners)) < 1e-6 && abs(s.radius - lies.radius) < 1e-6 && s.tail < 1e-4 && abs(s.flat - flat) < 1e-6, "\(s.corners), \(corners), \(s.radius), \(s.tail), \(s.flat), was \(flat) at \(hand.pointer), \(speed)")
+                        #expect(abs(f.width - frame.width) < 0.01 && abs(f.height - frame.height) < 0.01)
+                        if w.dx != 0 { #expect(abs(f.minX - frame.minX) < 0.01, "\(f) at \(hand.pointer)") }
+                        if w.dy != 0 { #expect(abs(f.minY - frame.minY) < 0.01, "\(f) at \(hand.pointer)") }
+                        // the edge itself shows, still
+                        let m = s.magnification
+                        if w.dx < 0 { #expect(abs(s.focus.x - (s.tip.x - f.minX) / m - a.minX) < 0.01) }
+                        if w.dy > 0 { #expect(abs(s.focus.y + (f.maxY - s.tip.y) / m - a.maxY) < 0.01) }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Small pushes
+
+    @Test(arguments: screens) func manySmallPushesGoAsFarAsOneLongOne(_ place: Place) {
+        let a = place.area
+        for from in [CGPoint(x: a.midX, y: a.midY), CGPoint(x: 3, y: a.midY), CGPoint(x: a.midX, y: 3), CGPoint(x: 2, y: 2)] {
+            for w in [CGVector(dx: 1, dy: 0), CGVector(dx: 0, dy: 1)] {
+                var one = Hand(place, at: from), many = one
+                one.go(CGVector(dx: w.dx * 30, dy: w.dy * 30), speed: 20)
+                for _ in 0..<60 {
+                    many.go(CGVector(dx: w.dx * 0.5, dy: w.dy * 0.5), speed: 20)
+                    many.lift()
+                    many.touch()
+                }
+                #expect(hypot(one.pointer.x - many.pointer.x, one.pointer.y - many.pointer.y) * CGFloat(place.factor) < 0.01, "\(one.pointer), \(many.pointer)")
+                #expect(hypot(one.pointer.x - from.x, one.pointer.y - from.y) * CGFloat(place.factor) > 15)
             }
         }
     }

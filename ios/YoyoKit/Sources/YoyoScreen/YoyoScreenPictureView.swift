@@ -567,6 +567,9 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
     private var undecodableShapes = Set<Int>()
     /// Where this phone last sent the pointer, and when: shown until the server's cursor catches up.
     private var localCursor: (point: CGPoint, at: ContinuousClock.Instant)?
+    /// Where this phone last put the pointer, as long as the computer has it there but for its rounding: a computer says
+    /// whole pixels, and going on from those each touch would lose the part of a pixel the one before went.
+    private var exactCursor: CGPoint?
 
     /// A server cursor part.
     func applyCursor(_ update: ScreenCursorUpdate) {
@@ -580,13 +583,15 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
             let caughtUp = Self.caughtUp(server: CGPoint(x: cursor.x, y: cursor.y), local: local.point, display: trackpadDisplay)
             if caughtUp || ContinuousClock.now - local.at > Self.localCursorHold { localCursor = nil }
         }
+        // (moved on from there by someone else, or never got there: where the computer has it)
+        if let exact = exactCursor, localCursor == nil, !Self.caughtUp(server: CGPoint(x: cursor.x, y: cursor.y), local: exact, display: trackpadDisplay) { exactCursor = nil }
         layoutCursor()
     }
 
     /// The pointer goes to `point` (normalized) right away: this phone just sent it there.
     func moveCursor(to point: CGPoint) {
         pointer = point
-        if cursor.received { localCursor = (point, .now) }
+        if cursor.received { localCursor = (point, .now); exactCursor = point }
         layoutCursor()
     }
 
@@ -594,8 +599,11 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
     var currentPointer: CGPoint? {
         if cursor.received, let local = localCursor { return local.point }
         guard cursor.received, cursor.visible else { return nil }
-        return CGPoint(x: cursor.x, y: cursor.y)
+        return cursorPoint
     }
+
+    /// Where the computer has the pointer, exactly where this phone put it when that is there.
+    private var cursorPoint: CGPoint { exactCursor ?? CGPoint(x: cursor.x, y: cursor.y) }
 
     /// The computer says it shows no pointer (it hides one while someone types, it is on another display).
     var pointerGone: Bool { cursor.received && !cursor.visible && localCursor == nil }
@@ -636,6 +644,7 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
     func resetCursor() {
         cursor = ScreenCursorState()
         localCursor = nil
+        exactCursor = nil
         layoutCursor()
     }
 
@@ -688,7 +697,7 @@ public final class YoyoScreenPictureView: UIView, UIGestureRecognizerDelegate {
             cursorLayer.isHidden = true
             return
         }
-        let p = localCursor?.point ?? CGPoint(x: cursor.x, y: cursor.y)
+        let p = localCursor?.point ?? cursorPoint
         // The image, its size in the display's 0…1 space and its hotspot as a fraction of it. No shape yet, or one that
         // doesn't decode: the built-in arrow at the minimum size, so a pointer the computer reports is never undrawn.
         let image: CGImage

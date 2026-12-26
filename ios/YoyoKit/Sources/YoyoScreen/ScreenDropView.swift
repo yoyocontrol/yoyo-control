@@ -124,10 +124,10 @@ final class ScreenDropView: UIView {
     /// The picture as it shows (zoomed in: the part of it on screen), which the drop stays on.
     private var area: CGRect { picture.intersection(superview?.bounds ?? picture) }
 
-    /// Where the pointer goes from `p` for the arrow, as the drop draws it, to go `way` (the superview's points); nil: the
-    /// arrow is on the pointer, no drop shows.
-    func pointer(from p: CGPoint, arrowBy way: CGVector) -> CGPoint? {
-        ready ? motion.pointer(from: p, arrowBy: way) : nil
+    /// Where the pointer goes from `p` for a finger that goes `way` (the superview's points), `share` of it the arrow's way
+    /// as the drop draws it; nil: the arrow is on the pointer, no drop shows.
+    func pointer(from p: CGPoint, by way: CGVector, arrow share: Double) -> CGPoint? {
+        ready ? motion.pointer(from: p, by: way, arrow: share) : nil
     }
 
     /// Off the screen (no window, the app in the background) it goes at once: no display link runs there.
@@ -462,6 +462,7 @@ final class ScreenDropRenderer {
         var area: SIMD4<Float>       // the picture as it shows, which it stays on: origin, size (pt)
         var focus: SIMD4<Float>      // the pointer on the picture, and where the drop shows it (pt)
         var corners: SIMD4<Float>    // the outline's corner radii (unit space): top left, top right, bottom left, bottom right
+        var bends: SIMD4<Float>      // what the bevel may show of the area: origin, size (pt)
     }
 
     /// Draws the drop into `layer` (whose box starts at `origin`, canvas points); no source: a clear layer.
@@ -479,6 +480,7 @@ final class ScreenDropRenderer {
             let yuv = source.yuv
             var o: (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 1)
             outline.getRed(&o.0, green: &o.1, blue: &o.2, alpha: &o.3)
+            let bends = shape.bends ?? area
             var u = Uniforms(
                 box: SIMD4(Float(origin.x), Float(origin.y), Float(pointsPerPixel), 0),
                 center: SIMD4(Float(shape.center.x), Float(shape.center.y), Float(shape.flat), Float(shape.magnification)),
@@ -493,7 +495,8 @@ final class ScreenDropRenderer {
                 outline: SIMD4(Float(o.0), Float(o.1), Float(o.2), 1),
                 area: SIMD4(Float(area.minX), Float(area.minY), Float(area.width), Float(area.height)),
                 focus: SIMD4(Float(shape.focus.x), Float(shape.focus.y), Float(shape.tip.x), Float(shape.tip.y)),
-                corners: SIMD4<Float>(shape.corners))
+                corners: SIMD4<Float>(shape.corners),
+                bends: SIMD4(Float(bends.minX), Float(bends.minY), Float(bends.width), Float(bends.height)))
             encoder.setRenderPipelineState(pipeline)
             encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
             encoder.setFragmentTexture(source.planes[0], index: 0)
@@ -517,7 +520,7 @@ enum ScreenDropShader {
     #include <metal_stdlib>
     using namespace metal;
 
-    struct U { float4 box, center, shape, tail, picture, uv, yuv0, yuv1, yuv2, yuvOffset, light, style, outline, area, focus, corners; };
+    struct U { float4 box, center, shape, tail, picture, uv, yuv0, yuv1, yuv2, yuvOffset, light, style, outline, area, focus, corners, bends; };
     struct V { float4 position [[position]]; };
 
     vertex V dropVertex(uint id [[vertex_id]]) {
@@ -595,10 +598,10 @@ enum ScreenDropShader {
             // `ray`: the way out from the middle to the rim, in points
             float2 ray = d / max(rho, 1e-4);
             float2 dir = normalize(ray);
-            // no further out than the picture shows from what the rim shows: nothing along its edge (`ScreenDropShape.reach`)
+            // no further out than it may show from what the rim shows: nothing along an edge it lies at (`ScreenDropShape.reach`)
             float2 out = ray * u.light.x;
             float2 at = u.focus.xy + (u.center.xy + ray - u.focus.zw) / m;
-            float2 far = select(u.area.xy, u.area.xy + u.area.zw, out > 0.0);
+            float2 far = select(u.bends.xy, u.bends.xy + u.bends.zw, out > 0.0);
             float2 room = select((far - at) / out, float2(1.0), abs(out) < 1e-4);
             float depth = u.light.x * saturate(min(room.x, room.y));
             // how many of the picture's pixels one pixel spans across the bevel: the taps spread over that (no

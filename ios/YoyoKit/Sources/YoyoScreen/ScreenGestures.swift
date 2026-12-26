@@ -305,8 +305,8 @@ enum ScreenTrackpad {
     static let preciseGain: CGFloat = 0.55
     static let fastGain: CGFloat = 2.6
     /// Under the loupe, `preciseGain` counts over what its glass shows, not over the picture: at `preciseSpeed` and below
-    /// the pointer goes this much of the finger's way there (about 0.8 of the display's points per phone point where
-    /// arrow and pointer go as far, whatever the display's size: `ScreenLoupe.targetScale`).
+    /// the pointer goes this much of the finger's way there (about 0.8 of the display's points per phone point,
+    /// whatever the display's size: `ScreenLoupe.targetScale`).
     static let glassPreciseGain: CGFloat = 0.38
 
     /// The rise is a smoothstep over the log of the speed (from `preciseSpeed` to `fastSpeed`), raised to this power so
@@ -333,8 +333,20 @@ enum ScreenTrackpad {
         let plain = curve(speed: speed)
         guard m.isFinite, m > 1, !(speed >= normalSpeed && speed.isFinite) else { return plain }
         let fine = min(glassPreciseGain / (preciseGain * m), 1)
-        let t = speed.isFinite && speed > preciseSpeed ? log(speed / preciseSpeed) / log(normalSpeed / preciseSpeed) : 0
-        return plain * pow(fine, 1 - smoothstep(t))
+        return plain * pow(fine, 1 - normalcy(speed))
+    }
+
+    /// Under the loupe the arrow's way on the screen and the pointer's over the picture aren't the same length near an edge:
+    /// how much of the finger's way counts as the arrow's (the rest as the pointer's: `ScreenDropLean.pointer`). None for a
+    /// slow finger: the pointer goes as far for it everywhere, on every display, sideways as up and down, and the arrow
+    /// evenly over what the glass shows. From the normal speed on `normalArrowShare`: neither runs away from the finger.
+    static func arrowShare(speed: CGFloat) -> Double { Double(normalArrowShare * normalcy(speed)) }
+    static let normalArrowShare: CGFloat = 0.5
+
+    /// 0 for a finger at `preciseSpeed` and below, 1 from `normalSpeed` on.
+    private static func normalcy(_ speed: CGFloat) -> CGFloat {
+        guard speed.isFinite, speed > preciseSpeed else { return 0 }
+        return smoothstep(min(log(speed / preciseSpeed) / log(normalSpeed / preciseSpeed), 1))
     }
 
     /// Display points per point on the phone the picture is drawn at: the display's width over the picture's (the

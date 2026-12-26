@@ -19,24 +19,26 @@ import simd
 /// (the pop, the stretch, the tail, the drop trailing behind, an edge drawing it). All of that moves and bends only the
 /// glass, round the arrow; the glass gives way to it, never the other way (`ScreenDropMotion.keep`).
 ///
-/// A touch that doesn't move the pointer doesn't move the arrow: the drop comes up with it exactly on the pointer, in
-/// the drop's middle out in the open, off it near an edge, where the drop has to stay on the picture. Dragged towards an
-/// edge, the arrow falls behind the pointer, inwards, more and more, until the drop has the room to show all of the edge
-/// (`inset`). As long as the drop stays, so does the arrow, fingers or not; when it goes, the arrow goes back to the
-/// pointer with it, without overshoot (`ScreenDropMotion.stay`).
+/// At rest it is one of two things, along each axis on its own, and nothing in between (`ScreenDropSnap`): a whole round
+/// drop with the arrow in its middle, or lying flush along the picture's edge, its side there flat; in a corner of the
+/// picture it does both, its own corner there square. It lies along an edge as soon as the arrow is so near that a round
+/// drop round it would touch it (`snapGap`), and until the arrow is a little further off (`snapHysteresis`). From one to the
+/// other it goes on one short spring, which runs out by itself wherever the finger stops. Lying there it stands: neither
+/// its place across the edge nor its outline depends on where the arrow is in it, or on how fast it goes along it.
 ///
-/// So the pointer's way and the arrow's aren't the same length: at an edge the arrow goes `magnification` times as far,
-/// over the picture under a glass that stands, further in less far. The finger moves the arrow, as fast wherever it is,
-/// and the pointer goes to what the arrow is then on (`ScreenDropMotion.pointer(from:arrowBy:)`): finely at an edge, a
-/// little further than the arrow in between. While the drop shows there is one place of the arrow for each of the
-/// pointer's, so the same way back ends where it began. The drop always stays whole
-/// on the picture: near an edge it first stops short of it (`hold`). Once it can show the edge (`snapDistance`), the edge
-/// draws it in (`ScreenDropSnap`): on one spring, the same for every edge, it goes to lie along the edge and its side
-/// there flattens, so that all that is there shows; it stays there, following the pointer along the edge, until the
-/// pointer is some way further off again. A corner is its two edges, each drawing it on its own; there the drop's own
-/// corner squares off, so what is in the picture's corner shows too. Next to an edge a corner also tightens as much as
-/// holds the arrow (`corner`). All that it shows is on the picture: where its rim lies along the picture's edge it bends
-/// nothing (`ScreenDropShape.reach`), so a menu bar reads straight.
+/// A touch that doesn't move the pointer doesn't move the arrow: the drop comes up with it exactly on the pointer.
+/// Dragged towards an edge, the arrow falls behind the pointer, inwards, more and more (`inset`), until, as the edge draws
+/// the drop, all of the edge shows; from there on the picture under the glass stands too, and only the arrow goes over it,
+/// `magnification` times as far as the pointer. The way to that is the same from every edge. As long as the drop stays,
+/// so does the arrow, fingers or not; when it goes, the arrow goes back to the pointer with it, without overshoot
+/// (`ScreenDropMotion.stay`).
+///
+/// So the pointer's way and the arrow's aren't the same length. A slow finger moves the pointer, as far everywhere: the
+/// arrow then goes evenly over what the glass shows, in the middle, at an edge, up and down as sideways. The faster the
+/// finger, the more it moves the arrow over the screen instead, up to half of each (`ScreenTrackpad.arrowShare`,
+/// `ScreenDropLean.pointer`). While the drop shows there is one place of the arrow for each of the pointer's, so the same
+/// way back ends where it began. All that the drop shows is on the picture: along the edge it lies at it bends nothing
+/// (`ScreenDropShape.reach`), so a menu bar reads straight.
 @available(iOS 26.0, *)
 enum ScreenDrop {
     /// Its radius is this much of the loupe's diameter.
@@ -53,39 +55,34 @@ enum ScreenDrop {
     static let dispersion = 0.2
     /// The bevel's profile: a quarter circle cut just short of vertical (so the squeeze at the rim stays finite).
     private static let bevelCut = 0.97
-    /// Drawn to an edge, it keeps this far (points) from it: room for the light on its rim. The same in a corner.
-    static let margin = 2.0
-    /// Not drawn to an edge, it stops this far (in radii) before it: the way it then has to go there.
-    static let standoff = 0.12
-    /// How softly it comes to that stop: over this much of its radius before.
-    static let holdSoftness = 0.25
-    /// Its corner by the pointer is this much tighter than the one whose outline would just touch the pointer.
-    static let cornerTightness = 0.45
-    /// Within this many radii of an edge the arrow starts to fall behind the pointer, inwards (on a small picture from its
-    /// middle on). Further off it is on it.
+    /// The edge draws it once this much (radii) is left between it and the round drop round the arrow.
+    static let snapGap = 0.02
+    /// It is let go with the arrow this many radii further from the edge than it was drawn to it: a trembling hand doesn't
+    /// make it flap.
+    static let snapHysteresis = 0.1
+    /// Within this many radii of an edge the arrow starts to fall behind the pointer, inwards; on a small picture from the
+    /// middle of its short side on, along both axes (so that up and down is as sideways). Further off it is on it.
     static let insetStart = 2.0
     /// How softly (radii) that starts.
     static let insetSoftness = 0.1
-    /// The edge comes into view (the arrow goes over from its way across the picture to that over the picture under a glass
-    /// that stands) with the pointer `inViewShare / (magnification - inViewBend)` radii from it: 0.39 magnified 2.45
-    /// times, 0.61 at 1.6. The sooner, the more the arrow has to fall behind on the way there.
-    static let inViewShare = 0.92
-    static let inViewBend = 0.1
-    /// This many radii before and after that its pace changes from the one to the other.
+    /// The arrow's pace changes over from this many radii before (further off the edge than) the edge draws the drop, so that
+    /// all of the edge shows, but for a hair, as it does.
+    static let inViewLead = 0.04
+    /// This many radii before and after the edge comes into view the arrow's pace changes from its way across the picture
+    /// to that over the picture under a glass that stands.
     static let inViewSoftness = 0.06
-    /// On the way across the picture the arrow goes at least this much of the pointer's: the less, the further the pointer
-    /// goes for the finger's way (`ScreenDropMotion.pointer(from:arrowBy:)`). On a small picture the edge then comes into
-    /// view a little later.
-    static let leastPace = 0.43
-    /// The same from a drop that came up right by an edge, where the pointer is to go finely.
+    /// On the way across the picture the arrow goes at least this much of the pointer's way: on a picture hardly bigger than
+    /// the drop the edge then comes into view a little after it drew it.
+    static let leastPace = 0.28
+    /// The same from a drop that came up right by an edge.
     static let nudgePace = 0.58
-    /// An edge has nothing of the drop from this many radii off, wherever its spring is.
-    static let gripEnd = 1.3
-    /// It is let go this many radii further from the edge than it was drawn to it: a trembling hand doesn't make it flap.
-    static let snapHysteresis = 0.2
-    /// To an edge and off it again, and so into a corner: brisk, and as good as no overshoot from rest. A flick shows in
-    /// the drop's own wobble (`deform`), not in the way it lands.
+    /// Flung away from an edge that lets it go, the drop has nothing of it any more this many radii further off, wherever
+    /// its spring is.
+    static let gripFade = 0.7
+    /// To an edge and off it again, and so into a corner: brisk, and as good as no overshoot from rest.
     static let snap = ScreenSpring.Parameters(response: 0.32, dampingRatio: 0.88)
+    /// Moving, it comes to the picture's edge as softly as it goes in this time (seconds), rather than stop there dead.
+    static let arrival = 0.03
     /// Reduce Motion: there and off again shortly, without bounce or stretch.
     static let reducedSnap = ScreenSpring.Parameters(response: 0.16, dampingRatio: 1)
     /// How much it stretches towards the edge halfway there (log), like water pulled over to it; on the way off too.
@@ -94,8 +91,6 @@ enum ScreenDrop {
     static let cornerAtEdge = 0.56
     /// In a corner of the picture its other two corners at the edges are this much rounder again: a drop, not a box.
     static let cornerRelief = 0.45
-    /// The radius (in radii) of the drop's corner in the picture's corner, both edges in view.
-    static let cornerInView = 0.08
     /// Following a fast move, the arrow goes ahead of the drop up to this far from its middle, then takes it along.
     static let pointerLead = 0.92
     /// The magnification round the arrow, as the drop appears: as fast as the drop swells, but it doesn't overshoot. Going,
@@ -152,41 +147,33 @@ enum ScreenDrop {
         return t * t * (3 - 2 * t)
     }
 
-    /// Along one axis: where the middle of a drop reaching `before` and `after` it is for an arrow at `f` between the
-    /// picture's edges `lo` and `hi` (points), neither edge drawing it: on the arrow, but no closer to an edge than
-    /// keeps it `standoff` points off.
-    static func hold(_ f: Double, lo: Double, hi: Double, before: Double, after: Double, standoff: Double) -> Double {
-        // a picture it only just fits on: as far off as there is room
-        let gap = max(min(standoff, (hi - lo - before - after) / 2), 0)
-        let a = lo + gap + before, b = hi - gap - after
-        guard a < b else { return (lo + before + hi - after) / 2 }
-        let k = min(holdSoftness * (before + after) / 2, (b - a) / 2)
-        return min(max(softMin(softMax(f, a, k), b, k), a), b)
-    }
-
     /// Along one axis, in radii: how far from an edge the arrow is drawn, dragged there from the middle, for a pointer `d`
-    /// from it (no further than from the opposite one, `length` away), magnified `m` times, `margin`: the drop's from the
-    /// edge it lies along. Out in the open `d` itself. At the edge `margin + m · d`: a drop lying there then shows the
-    /// picture from its very edge, still, and the arrow goes over it. In between straight on, at one pace. Only ever
-    /// rising with `d`, and smooth.
-    static func inset(_ d: Double, length: Double, magnification m: Double, margin: Double) -> Double {
-        let start = min(insetStart, length / 2), v = inView(magnification: m, length: length, margin: margin)
-        guard start > v else { return margin + (1 - margin / max(start, 1e-9)) * d }
-        let pace = (start - margin - m * v) / (start - v)
+    /// from it (no further than from the opposite one, `length` away), magnified `m` times, on a picture whose short side is
+    /// `short`. Out
+    /// in the open `d` itself. By the edge `m · d`: a drop lying there then shows the picture from its very edge, still, and
+    /// the arrow goes over it. In between straight on, at one pace. Only ever rising with `d`, and smooth.
+    static func inset(_ d: Double, length: Double, short: Double, magnification m: Double) -> Double {
+        let start = insetStart(short: short), v = inView(magnification: m, short: short)
+        guard start > v else { return d }
+        let pace = (start - m * v) / (start - v)
         // (nothing to soften where the two edges' ways meet in the middle)
         let own = softMax(d, start - pace * (start - d), min(insetSoftness, length / 2 - start) * max(1 - pace, 0))
-        return softMin(margin + m * d, own, max(m - pace, 0) * min(inViewSoftness, v, start - v))
+        return softMin(m * d, own, max(m - pace, 0) * min(inViewSoftness, v, start - v))
     }
 
-    /// Along one axis, in radii: how far from an edge the pointer is as the edge comes into view.
-    static func inView(magnification m: Double, length: Double, margin: Double) -> Double {
-        let m = max(m, 1), least = (min(insetStart, length / 2) * (1 - leastPace) - margin) / (m - leastPace)
-        return max(min(inViewShare / (m - inViewBend), least), 0)
+    static func insetStart(short: Double) -> Double { min(insetStart, short / 2) }
+
+    /// Along one axis, in radii: how far from an edge the pointer is as the edge comes into view: about as the edge draws
+    /// the drop.
+    static func inView(magnification m: Double, short: Double) -> Double {
+        let m = max(m, 1)
+        return max(min((snapReach + inViewLead) / m, insetStart(short: short) * (1 - leastPace) / (m - leastPace)), 0)
     }
 
     /// Along one axis, in radii: the same as `inset`, for a drop that came up with the pointer `from` the edge and the
-    /// arrow `at` from it (the pointer's place, or up to `inset` further in), nearer to this edge than to the other.
-    static func inset(_ d: Double, from d0: Double, at b0: Double, radius r: Double, length: Double, magnification m: Double, margin: Double) -> Double {
+    /// arrow `at` from it (the pointer's place, or up to `inset` further in), nearer to this edge than to the other, `length`
+    /// away.
+    static func inset(_ d: Double, from d0: Double, at b0: Double, radius r: Double, length: Double, short: Double, magnification m: Double) -> Double {
         // that much of its way starts out one to one, then changes its pace over some more
         func start(_ still: Double, _ change: Double, _ pace: Double, _ way: Double) -> Double {
             let u = max(way - still, 0)
@@ -194,77 +181,71 @@ enum ScreenDrop {
         }
         if d >= d0 {
             // away from the edge: back to where it is coming from the open, before the middle
-            let open = d <= length / 2 ? inset(d, length: length, magnification: m, margin: margin) : length - inset(length - d, length: length, magnification: m, margin: margin)
-            let behind = inset(d0, length: length, magnification: m, margin: margin) - b0
+            let open = d <= length / 2 ? inset(d, length: length, short: short, magnification: m) : length - inset(length - d, length: length, short: short, magnification: m)
+            let behind = inset(d0, length: length, short: short, magnification: m) - b0
             let still = tremble / r, way = d - d0
             // (softly, but not so early that a trembling hand would have it)
             let k = min(leanSoftness, max(behind - still, 0) + 0.1 * max(way - still, 0))
             return softMin(open, b0 + start(still, leanStart / r, leanBack, way), k)
         }
-        // towards it: on to where the edge is in view; what is left at the edge itself is less from close by
-        let rest = max(min(margin, 0.1 * b0), b0 - m * d0)
+        // towards it: on to where the edge is in view
         var still = min(tremble / r, d0 / 4), change = min(leanStart / r, d0 / 4)
-        let room = rest + m * d0 - b0, takes = 2 * (m - 1) * (still + change / 2)
+        let room = m * d0 - b0, takes = 2 * (m - 1) * (still + change / 2)
         if takes > room { still *= max(room, 0) / takes; change *= max(room, 0) / takes }
-        let u = d0 - still - change / 2, b = b0 - still - change / 2, share = min(2 * d0 / length, 1)
+        let u = d0 - still - change / 2, b = b0 - still - change / 2, share = min(d0 / insetStart(short: short), 1)
         let least = nudgePace + (leastPace - nudgePace) * share * share
-        let v = max(min(inView(magnification: m, length: length, margin: margin), (b - rest - least * u) / (m - least)), 0)
-        guard u > v else { return rest + (b0 - rest) * d / d0 }
-        let pace = (b - rest - m * v) / (u - v)
-        return softMin(rest + m * d, b0 - start(still, change, pace, d0 - d), max(m - pace, 0) * min(inViewSoftness, v, u - v))
+        let v = max(min(inView(magnification: m, short: short), (b - least * u) / (m - least)), 0)
+        guard u > v else { return b0 * d / max(d0, 1e-9) }
+        let pace = (b - m * v) / (u - v)
+        return softMin(m * d, b0 - start(still, change, pace, d0 - d), max(m - pace, 0) * min(inViewSoftness, v, u - v))
     }
 
-    /// Along one axis: how far (in radii) from an edge the pointer is when the drop is drawn there: from here on, lying
-    /// there, the drop shows the edge itself (but for a hair, `inViewSoftness`).
-    static func snapDistance(magnification m: Double, length: Double, margin: Double) -> Double {
-        let v = inView(magnification: m, length: length, margin: margin)
-        return v - min(inViewSoftness, v) / 2
-    }
+    /// How far (in radii) from an edge the arrow is when the edge draws the drop, and when it lets go of it.
+    static let snapReach = 1 + snapGap
+    static let releaseReach = snapReach + snapHysteresis
 
-    /// Where it is let go again.
-    static func releaseDistance(magnification m: Double, length: Double, margin: Double) -> Double {
-        min(snapDistance(magnification: m, length: length, margin: margin) + snapHysteresis, 0.48 * length)
+    /// Along one axis: how far (in radii) from an edge the pointer is, dragged there from the open, with the arrow
+    /// `reach` from it.
+    static func pointerDistance(arrow reach: Double, magnification m: Double, short: Double) -> Double {
+        var (a, b) = (0.0, max(reach, insetStart(short: short)))
+        for _ in 0..<44 { let d = (a + b) / 2; if inset(d, length: short, short: short, magnification: m) < reach { a = d } else { b = d } }
+        return (a + b) / 2
     }
 
     /// The radius at rest of a drop of `radius` points on `area`: smaller on a picture it doesn't fit on.
     static func resting(radius: CGFloat, on area: CGRect) -> Double {
-        max(min(Double(radius), Double(min(area.width, area.height)) / 2 - margin), 0.01)
+        max(min(Double(radius), Double(min(area.width, area.height)) / 2), 0.01)
     }
 
     /// Where the arrow is drawn, dragged there from the open, for the pointer at `p` of `area`, `radius`:
     /// `resting(radius:on:)`.
     static func arrow(for p: CGPoint, in area: CGRect, radius r: Double, magnification m: Double) -> CGPoint {
-        CGPoint(x: arrow(p.x, from: area.minX, to: area.maxX, radius: r, magnification: m), y: arrow(p.y, from: area.minY, to: area.maxY, radius: r, magnification: m))
+        let short = Double(min(area.width, area.height))
+        return CGPoint(x: arrow(p.x, from: area.minX, to: area.maxX, short: short, radius: r, magnification: m),
+                       y: arrow(p.y, from: area.minY, to: area.maxY, short: short, radius: r, magnification: m))
     }
 
-    /// The same along one axis, the picture's edges at `lo` and `hi`.
-    static func arrow(_ f: CGFloat, from lo: CGFloat, to hi: CGFloat, radius r: Double, magnification m: Double) -> CGFloat {
+    /// The same along one axis, the picture's edges at `lo` and `hi`, its short side `short` points.
+    static func arrow(_ f: CGFloat, from lo: CGFloat, to hi: CGFloat, short: Double, radius r: Double, magnification m: Double) -> CGFloat {
         let low = f - lo <= hi - f, d = max(Double(low ? f - lo : hi - f), 0)
-        let i = CGFloat(inset(d / r, length: Double(hi - lo) / r, magnification: m, margin: margin / r) * r)
+        let i = CGFloat(inset(d / r, length: Double(hi - lo) / r, short: short / r, magnification: m) * r)
         return low ? lo + i : hi - i
     }
 
-    /// How much of an edge's pull there is at `distance` from it (radii): all of it wherever the drop may rest there,
-    /// none far off, so that a drop flung away isn't held back while its spring lets go.
-    static func grip(at distance: Double, release: Double, length: Double) -> Double {
-        let far = min(gripEnd, length / 2)
-        return 1 - smoothstep(min(release, far - 0.01), far, distance)
+    /// How much of an edge's pull there is with the arrow `distance` from it (radii): all of it as long as the edge has the
+    /// drop, less further off, so that a drop flung away isn't held back while its spring lets go.
+    static func grip(at distance: Double, length: Double) -> Double {
+        let far = min(releaseReach + gripFade, length / 2)
+        return 1 - smoothstep(min(releaseReach, far - 0.01), far, distance)
     }
 
-    /// The radius (1: the drop's own, round) of a corner of its outline, for a pointer `a` and `b` (in radii) from the
-    /// outline's two sides that meet there. The corner whose arc passes through the pointer has the radius
-    /// a + b + √(2ab); it is kept `cornerTightness` of that, so round until the pointer is near the outline.
-    static func corner(_ a: Double, _ b: Double) -> Double {
-        max(softMin(1, cornerTightness * through(a, b), 0.3), 0)
-    }
-
-    private static func through(_ a: Double, _ b: Double) -> Double {
+    /// The roundest (1: the drop's own, round) a corner of its outline may be to have the arrow under the glass, the arrow `a`
+    /// and `b` (in radii) from the outline's two sides that meet there: the corner whose arc passes through it has the radius
+    /// a + b + √(2ab).
+    static func roundest(_ a: Double, _ b: Double) -> Double {
         let a = max(a, 0), b = max(b, 0)
-        return a + b + (2 * a * b).squareRoot()
+        return min(0.9 * (a + b + (2 * a * b).squareRoot()), 1)
     }
-
-    /// The roundest a corner may be to have the arrow under the glass at all (1: any, up to `pointerLead` from the middle).
-    static func roundest(_ a: Double, _ b: Double) -> Double { min(0.9 * through(a, b), 1) }
 
     /// Its radius over a picture of `picture` points.
     static func radius(picture: CGSize) -> CGFloat {
@@ -371,6 +352,9 @@ struct ScreenDropShape: Equatable, Sendable {
     var area: CGRect?
     /// How far the nearest edge of each axis has drawn it (0: not at all, 1: it lies along it).
     var pull = SIMD2<Double>.zero
+    /// The part of the picture the bevel may show (nil: `area`): at an edge the drop lies along it bends nothing, also with
+    /// the edge itself not in view (`ScreenDropMotion.bends`).
+    var bends: CGRect?
 
     /// `p` in the unit space, the tail taken out.
     func unit(at p: CGPoint) -> SIMD2<Double> {
@@ -424,7 +408,7 @@ struct ScreenDropShape: Equatable, Sendable {
     /// refraction, but no further than the picture shows there (nothing at all along the picture's edge).
     func reach(_ ray: SIMD2<Double>) -> SIMD2<Double> {
         let out = ray * refraction
-        guard let area else { return out }
+        guard let area = bends ?? area else { return out }
         let rim = even(at: SIMD2(Double(center.x), Double(center.y)) + ray)
         var t = 1.0
         if out.x > 1e-9 { t = min(t, (Double(area.maxX) - rim.x) / out.x) }
@@ -456,7 +440,7 @@ struct ScreenDropShape: Equatable, Sendable {
 
 /// Which edges of the picture draw the drop, and how far each has it: an axis's two edges each have a spring from 0 (not
 /// at all) to 1 (it lies along it), so what is drawn goes on from where it is and as fast as it goes, whenever it turns
-/// back, and a corner is just both axes. The pointer itself decides (not the drop, which trails behind it), with a
+/// back, and a corner is just both axes. The arrow's place decides (not the drop's, which trails behind it), with a
 /// further way out than in (`ScreenDrop.snapHysteresis`).
 @available(iOS 26.0, *)
 struct ScreenDropSnap: Equatable, Sendable {
@@ -470,18 +454,17 @@ struct ScreenDropSnap: Equatable, Sendable {
     var side: SIMD2<Int> { SIMD2(Self.side(x), Self.side(y)) }
     private static func side(_ s: (lo: ScreenSpring, hi: ScreenSpring)) -> Int { s.lo.target > 0 ? -1 : s.hi.target > 0 ? 1 : 0 }
 
-    /// The pointer is at `point` of `room`; `jump`: it appears there, so what draws it has it already.
-    mutating func aim(at point: CGPoint, in room: ScreenDropMotion.Room?, jump: Bool) {
-        guard let room, room.radius > 0, room.area.width > 0, room.area.height > 0 else { self = Self(); return }
-        let m = Double(room.magnification), a = room.area, r = ScreenDrop.resting(radius: room.radius, on: a)
-        let from = SIMD2(Double(point.x - a.minX), Double(point.y - a.minY)) / r, size = SIMD2(Double(a.width), Double(a.height)) / r
-        let near = simd_max(simd_min(from, size - from), .zero)
+    /// The arrow is at `arrow` of `room`; `jump`: it appears there, so what draws it has it already.
+    mutating func aim(at arrow: CGPoint, in room: ScreenDropMotion.Room?, jump: Bool) {
+        guard let room, room.holds else { self = Self(); return }
+        let a = room.area, r = ScreenDrop.resting(radius: room.radius, on: a)
+        let from = SIMD2(Double(arrow.x - a.minX), Double(arrow.y - a.minY)) / r, size = SIMD2(Double(a.width), Double(a.height)) / r
         let held = jump ? SIMD2(0, 0) : side
         func next(_ i: Int) -> Int {
+            if held[i] < 0, from[i] <= ScreenDrop.releaseReach { return -1 }
+            if held[i] > 0, size[i] - from[i] <= ScreenDrop.releaseReach { return 1 }
             let edge = from[i] < size[i] / 2 ? -1 : 1
-            let limit = held[i] == edge ? ScreenDrop.releaseDistance(magnification: m, length: size[i], margin: ScreenDrop.margin / r)
-                : ScreenDrop.snapDistance(magnification: m, length: size[i], margin: ScreenDrop.margin / r)
-            return near[i] <= limit ? edge : 0
+            return min(from[i], size[i] - from[i]) <= ScreenDrop.snapReach ? edge : 0
         }
         func head(_ s: inout (lo: ScreenSpring, hi: ScreenSpring), _ side: Int) {
             s.lo.target = side < 0 ? 1 : 0
@@ -523,43 +506,48 @@ struct ScreenDropLean: Equatable, Sendable {
 
     /// Where the arrow is drawn for the pointer at `p`.
     func arrow(for p: CGPoint, in room: ScreenDropMotion.Room) -> CGPoint {
-        let a = room.area, r = ScreenDrop.resting(radius: room.radius, on: a), m = Double(room.magnification)
-        return CGPoint(x: Self.arrow(Double(p.x), x, Double(a.minX), Double(a.maxX), r, m), y: Self.arrow(Double(p.y), y, Double(a.minY), Double(a.maxY), r, m))
+        let a = room.area, r = ScreenDrop.resting(radius: room.radius, on: a), m = Double(room.magnification), short = Double(min(a.width, a.height))
+        return CGPoint(x: Self.arrow(Double(p.x), x, Double(a.minX), Double(a.maxX), short, r, m), y: Self.arrow(Double(p.y), y, Double(a.minY), Double(a.maxY), short, r, m))
     }
 
-    /// Where the pointer goes from `p` for the arrow to go `way` (as near as it gets there). Zoomed in, the picture goes
-    /// under an arrow that stands once the pointer is as near the edge of what shows as `ScreenZoom.follow` lets it come:
-    /// as far as the pointer goes for the finger's way from there across to the other side, on the whole. The pointer is
-    /// then that much further on than what shows now.
-    func pointer(from p: CGPoint, arrowBy way: CGVector, in room: ScreenDropMotion.Room) -> CGPoint {
+    /// Where the pointer goes from `p` for a finger that goes `way` (as near as it gets there): `share` of that is the
+    /// arrow's way on the screen, the rest the pointer's own over the picture (0: the pointer goes exactly `way`; 1: the arrow
+    /// does). Each share has one place of the pointer for each of the finger's, so the same way back ends where it began.
+    /// Zoomed in, the picture goes under an arrow that stands once the pointer is as near the edge of what shows as
+    /// `ScreenZoom.follow` lets it come: as far as the pointer goes for the finger's way from there across to the other side,
+    /// on the whole. The pointer is then that much further on than what shows now.
+    func pointer(from p: CGPoint, by way: CGVector, arrow share: Double, in room: ScreenDropMotion.Room) -> CGPoint {
         let area = room.area, all = room.picture ?? area, r = ScreenDrop.resting(radius: room.radius, on: area), m = Double(room.magnification)
+        let short = Double(min(area.width, area.height))
         func along(_ p: Double, _ way: Double, _ start: Start?, _ lo: Double, _ hi: Double, _ hidden: (before: Double, after: Double)) -> Double {
             guard way != 0 else { return p }
-            func arrow(_ f: Double) -> Double { Self.arrow(f, start, lo, hi, r, m) }
+            // the finger's place for the pointer at `f`, and back
+            func finger(_ f: Double) -> Double { share > 0 ? f + (Self.arrow(f, start, lo, hi, short, r, m) - f) * share : f }
             func pointer(_ q: Double) -> Double {
-                if q <= arrow(lo) { return lo }
-                if q >= arrow(hi) { return hi }
+                if q <= finger(lo) { return lo }
+                if q >= finger(hi) { return hi }
+                guard share > 0 else { return q }
                 var (a, b) = (lo, hi)
-                for _ in 0..<44 { let f = (a + b) / 2; if arrow(f) < q { a = f } else { b = f } }
+                for _ in 0..<44 { let f = (a + b) / 2; if finger(f) < q { a = f } else { b = f } }
                 return (a + b) / 2
             }
-            let to = arrow(p) + way, side = way > 0 ? 1.0 : -1, left = way > 0 ? hidden.after : hidden.before
+            let to = finger(p) + way, side = way > 0 ? 1.0 : -1, left = way > 0 ? hidden.after : hidden.before
             let first = lo + Double(ScreenZoom.followMargin) * (hi - lo), last = hi - (first - lo)
-            let line = way > 0 ? max(last, min(p, hi)) : min(first, max(p, lo)), over = (to - arrow(line)) * side
+            let line = way > 0 ? max(last, min(p, hi)) : min(first, max(p, lo)), over = (to - finger(line)) * side
             guard left > 0.01, over > 0 else { return pointer(to) }
-            let pace = (last - first) / max(arrow(last) - arrow(first), 1), goes = min(over * pace, left)
-            return pointer(arrow(line) + (over - goes / pace) * side) + goes * side
+            let pace = (last - first) / max(finger(last) - finger(first), 1), goes = min(over * pace, left)
+            return pointer(finger(line) + (over - goes / pace) * side) + goes * side
         }
         return CGPoint(x: along(Double(p.x), Double(way.dx), x, Double(area.minX), Double(area.maxX), (Double(area.minX - all.minX), Double(all.maxX - area.maxX))),
                        y: along(Double(p.y), Double(way.dy), y, Double(area.minY), Double(area.maxY), (Double(area.minY - all.minY), Double(all.maxY - area.maxY))))
     }
 
-    private static func arrow(_ f: Double, _ start: Start?, _ lo: Double, _ hi: Double, _ r: Double, _ m: Double) -> Double {
+    private static func arrow(_ f: Double, _ start: Start?, _ lo: Double, _ hi: Double, _ short: Double, _ r: Double, _ m: Double) -> Double {
         let f = min(max(f, lo), hi)
-        guard let start else { return Double(ScreenDrop.arrow(CGFloat(f), from: CGFloat(lo), to: CGFloat(hi), radius: r, magnification: m)) }
+        guard let start else { return Double(ScreenDrop.arrow(CGFloat(f), from: CGFloat(lo), to: CGFloat(hi), short: short, radius: r, magnification: m)) }
         let from = min(max(start.pointer, lo), hi), at = min(max(start.arrow, lo), hi), low = from - lo <= hi - from
         let i = r * ScreenDrop.inset((low ? f - lo : hi - f) / r, from: (low ? from - lo : hi - from) / r, at: (low ? at - lo : hi - at) / r,
-                                     radius: r, length: (hi - lo) / r, magnification: m, margin: ScreenDrop.margin / r)
+                                     radius: r, length: (hi - lo) / r, short: short / r, magnification: m)
         return low ? lo + i : hi - i
     }
 }
@@ -602,17 +590,16 @@ struct ScreenDropMotion: Equatable, Sendable {
     }
     var room: Room?
 
-    /// Along each axis: how much the nearest edge has of the drop now, the pointer at `f` (the drop's, not the finger's).
-    private func pull(_ f: CGPoint, radius: Double, magnification m: Double, area: CGRect) -> (side: SIMD2<Double>, amount: SIMD2<Double>) {
+    /// Along each axis: how much the nearest edge (`side`; −1: left / top) has of the drop now (0…1), the arrow at `f` (the
+    /// drop's, not the finger's).
+    private func pull(_ f: CGPoint, radius: Double, area: CGRect) -> (side: SIMD2<Double>, amount: SIMD2<Double>) {
         let from = SIMD2(Double(f.x - area.minX), Double(f.y - area.minY)) / radius, size = SIMD2(Double(area.width), Double(area.height)) / radius
-        let near = simd_max(simd_min(from, size - from), .zero)
         var side = SIMD2(-1.0, -1.0), amount = SIMD2(0.0, 0.0)
         for i in 0..<2 {
             if size[i] - from[i] < from[i] { side[i] = 1 }
             let springs = i == 0 ? snap.x : snap.y, s = side[i] < 0 ? springs.lo.value : springs.hi.value
-            guard s != 0 else { continue }
-            let release = ScreenDrop.releaseDistance(magnification: m, length: size[i], margin: ScreenDrop.margin / radius)
-            amount[i] = max(s, 0) * ScreenDrop.grip(at: near[i], release: release, length: size[i])
+            guard s > 0 else { continue }
+            amount[i] = min(s, 1) * ScreenDrop.grip(at: max(min(from[i], size[i] - from[i]), 0), length: size[i])
         }
         return (side, amount)
     }
@@ -625,28 +612,20 @@ struct ScreenDropMotion: Equatable, Sendable {
         return CGPoint(x: p.x + (own.x - p.x) * share, y: p.y + (own.y - p.y) * share)
     }
 
-    /// Where the pointer goes from `p` for the arrow to go `way` over the picture (as far as the picture goes); nil: no
-    /// drop shows, the arrow is on the pointer.
-    func pointer(from p: CGPoint, arrowBy way: CGVector) -> CGPoint? {
+    /// Where the pointer goes from `p` for a finger that goes `way` over the picture (as far as the picture goes), `share` of
+    /// it the arrow's way, the rest the pointer's (`ScreenDropLean.pointer`); nil: no drop shows, the arrow is on the pointer.
+    func pointer(from p: CGPoint, by way: CGVector, arrow share: Double) -> CGPoint? {
         guard visible, let room, room.holds else { return nil }
-        return lean.pointer(from: p, arrowBy: way, in: room)
+        return lean.pointer(from: p, by: way, arrow: share, in: room)
     }
 
-    /// The drop's own velocity: the pointer's, less what an edge holds back.
+    /// The drop's own velocity: the arrow's, none across or along an edge that has it (it lies there as it is).
     private var velocity: CGVector {
         guard let room, room.holds else { return CGVector(dx: x.velocity, dy: y.velocity) }
-        let a = room.area, r = ScreenDrop.resting(radius: room.radius, on: a), m = Double(room.magnification)
-        func at(_ dx: Double, _ dy: Double) -> CGPoint {
-            let q = arrow(for: CGPoint(x: x.value + dx, y: y.value + dy), in: room)
-            func held(_ f: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> Double {
-                ScreenDrop.hold(Double(f), lo: Double(lo), hi: Double(hi), before: r, after: r, standoff: ScreenDrop.standoff * r)
-            }
-            return CGPoint(x: held(q.x, a.minX, a.maxX), y: held(q.y, a.minY, a.maxY))
-        }
-        let (before, after) = (at(-0.5, -0.5), at(0.5, 0.5))
-        let share = SIMD2(min(max(Double(after.x - before.x), 0), 1), min(max(Double(after.y - before.y), 0), 1))
-        let free = SIMD2(1.0, 1.0) - simd_clamp(pull(CGPoint(x: x.value, y: y.value), radius: r, magnification: m, area: a).amount, .zero, .one)
-        return CGVector(dx: x.velocity * share.x * free.x, dy: y.velocity * share.y * free.y)
+        let before = arrow(for: CGPoint(x: x.value - 0.5, y: y.value - 0.5), in: room), after = arrow(for: CGPoint(x: x.value + 0.5, y: y.value + 0.5), in: room)
+        let at = CGPoint(x: (before.x + after.x) / 2, y: (before.y + after.y) / 2)
+        let free = 1 - pull(at, radius: ScreenDrop.resting(radius: room.radius, on: room.area), area: room.area).amount.max()
+        return CGVector(dx: x.velocity * min(max(Double(after.x - before.x), 0), 1) * free, dy: y.velocity * min(max(Double(after.y - before.y), 0), 1) * free)
     }
 
     /// Head for `point`; appearing from nothing (or `jump`): start there.
@@ -659,7 +638,13 @@ struct ScreenDropMotion: Equatable, Sendable {
             x.target = Double(point.x)
             y.target = Double(point.y)
         }
-        snap.aim(at: point, in: room, jump: appearing)
+        snap.aim(at: aimed, in: room, jump: appearing)
+    }
+
+    /// Where the arrow is drawn now: for the pointer's place, not the drop's.
+    private var aimed: CGPoint {
+        let p = CGPoint(x: x.target, y: y.target)
+        return room.map { arrow(for: p, in: $0) } ?? p
     }
 
     mutating func setVisible(_ on: Bool, animated: Bool = true, reduceMotion: Bool = false) {
@@ -681,9 +666,10 @@ struct ScreenDropMotion: Equatable, Sendable {
 
     /// The drop comes up: the arrow goes on from where it is drawn.
     private mutating func begin() {
-        let p = CGPoint(x: x.target, y: y.target)
-        lean.begin(at: p, arrow: room.map { arrow(for: p, in: $0) } ?? p, in: room)
+        lean.begin(at: CGPoint(x: x.target, y: y.target), arrow: aimed, in: room)
         stay = ScreenSpring(1)
+        // (it went back towards the pointer meanwhile: maybe over to an edge)
+        snap.aim(at: aimed, in: room, jump: presence.value < 0.05)
     }
 
     /// Called to show, but there is nothing to draw it with yet: it comes up from wherever the pointer is by then.
@@ -735,7 +721,8 @@ struct ScreenDropMotion: Equatable, Sendable {
         // arrow's place there, then as big as it is by now, round that same place
         let aims = on(CGPoint(x: x.target, y: y.target)), follows = on(CGPoint(x: x.value, y: y.value)), held = arrow(follows)
         var s = laidOut(radius: radius * CGFloat(max(p, 1)), rest: rest, magnification: m, pointer: follows, arrow: held, inside: area)
-        let limit = max(ScreenDrop.pointerLead, min(s.rho(at: held), 1))
+        // (an edge has it only once it is there, and as big as it gets)
+        let has = s.pull * ScreenDrop.smoothstep(0.7, 1, size)
         s.center = CGPoint(x: held.x + (s.center.x - held.x) * CGFloat(size), y: held.y + (s.center.y - held.y) * CGFloat(size))
         s.radius *= CGFloat(size)
         s.inverse = size > 0 ? s.inverse * (1 / size) : matrix_identity_double2x2
@@ -747,25 +734,27 @@ struct ScreenDropMotion: Equatable, Sendable {
         // the arrow itself, and what shows: the pointer's place alone, no spring of the glass in it
         s.focus = aims
         s.tip = arrow(aims)
-        if s.radius > 0 { keep(&s, limit: limit) }
+        if s.radius > 0 { keep(&s, has: has) }
         return s
     }
 
-    /// Moves the glass, not the arrow, as far as it takes to have the arrow under it (up to `limit` from its middle), all
-    /// of it on the picture: `ScreenDrop.margin` from its edges, or as near as the arrow is itself, and no nearer than
-    /// what shows there is still on the picture.
-    private func keep(_ s: inout ScreenDropShape, limit: Double) {
-        let tip = s.tip, focus = s.focus, more = Double(s.magnification) - 1
-        func gap(_ tip: CGFloat, _ focus: CGFloat, from edge: CGFloat) -> Double {
-            let arrow = abs(Double(tip - edge)), pointer = abs(Double(focus - edge))
-            return max(min(ScreenDrop.margin, arrow), arrow - pointer - more * pointer)
-        }
-        if s.rho(at: tip) > limit + 1e-9 {
-            let trail = CGVector(dx: tip.x - s.center.x, dy: tip.y - s.center.y)
-            func at(_ t: Double) -> CGPoint { CGPoint(x: tip.x - trail.dx * CGFloat(t), y: tip.y - trail.dy * CGFloat(t)) }
+    /// Moves the glass, not the arrow, as far as it takes to have the arrow under it, all of it on the picture, and no nearer
+    /// to an edge than what shows there is still on the picture. `has`: how far each axis's edge has the glass (0…1); it
+    /// keeps it, and the glass goes along it.
+    private func keep(_ s: inout ScreenDropShape, has: SIMD2<Double>) {
+        let tip = s.tip, focus = s.focus, m = Double(s.magnification)
+        func gap(_ tip: CGFloat, _ focus: CGFloat, from edge: CGFloat) -> Double { max(abs(Double(tip - edge)) - m * abs(Double(focus - edge)), 0) }
+        // out in the open up to `pointerLead` from its middle; lying at an edge the arrow may be right on that
+        let limit = ScreenDrop.pointerLead + (1 - ScreenDrop.pointerLead) * ScreenDrop.smoothstep(0.8, 1, has.max())
+        for free in [SIMD2(1, 1) - has, SIMD2(1, 1)] where s.rho(at: tip) > limit + 1e-9 {
+            let from = s.center, trail = CGVector(dx: (tip.x - from.x) * CGFloat(free.x), dy: (tip.y - from.y) * CGFloat(free.y))
             var (a, b) = (0.0, 1.0)
-            for _ in 0..<24 { let t = (a + b) / 2; s.center = at(t); if s.rho(at: tip) > limit { b = t } else { a = t } }
-            s.center = at(a)
+            for _ in 0..<24 {
+                let t = (a + b) / 2
+                s.center = CGPoint(x: from.x + trail.dx * CGFloat(t), y: from.y + trail.dy * CGFloat(t))
+                if s.rho(at: tip) > limit { a = t } else { b = t }
+            }
+            s.center = CGPoint(x: from.x + trail.dx * CGFloat(b), y: from.y + trail.dy * CGFloat(b))
         }
         if let area = s.area {
             func inside() {
@@ -776,8 +765,9 @@ struct ScreenDropMotion: Equatable, Sendable {
                 }
                 s.center = CGPoint(x: along(s.center.x, tip.x, focus.x, area.minX, area.maxX, e.min.x, e.max.x), y: along(s.center.y, tip.y, focus.y, area.minY, area.maxY, e.min.y, e.max.y))
             }
-            // an edge in the way: its corner there makes room, and it stands as straight as that takes (`slant`: how much
-            // of its slant and its tail it keeps; without any, its box is the picture's way round and holds the arrow)
+            // an edge in the way, the drop not yet there: its corner there makes room, and it stands as straight as that
+            // takes (`slant`: how much of its slant and its tail it keeps; without any, its box is the picture's way round
+            // and holds the arrow)
             let made = s
             func fits(slant: Double) -> Bool {
                 s = made
@@ -787,6 +777,7 @@ struct ScreenDropMotion: Equatable, Sendable {
                     s.tail *= slant
                 }
                 inside()
+                if s.rho(at: tip) <= 1 + 1e-6 { return true }
                 let e = s.unit(at: tip), round = ScreenDrop.roundest(1 - abs(e.x), 1 - abs(e.y)), k = (e.x > 0 ? 1 : 0) + (e.y > 0 ? 2 : 0)
                 if round < s.corners[k] {
                     s.corners[k] = round
@@ -799,6 +790,7 @@ struct ScreenDropMotion: Equatable, Sendable {
                 for _ in 0..<12 { let t = (a + b) / 2; if fits(slant: t) { a = t } else { b = t } }
                 _ = fits(slant: a)
             }
+            s.bends = bends(s, area)
         }
         // near the rim: the bevel starts beyond the arrow, or bends so little there that it doesn't show
         let rho = s.rho(at: tip)
@@ -806,7 +798,21 @@ struct ScreenDropMotion: Equatable, Sendable {
         let bent = simd_length(s.reach(SIMD2(Double(tip.x - s.center.x), Double(tip.y - s.center.y)) / rho)) * Double(s.magnification)
         guard bent > 0.1 else { return }
         let x = ScreenDrop.profilePosition(0.1 / bent)
-        s.flat = min(max(s.flat, (rho - x) / (1 - x)), 0.995)
+        s.flat = min(max(s.flat, (rho - x) / (1 - x)), 0.999)
+    }
+
+    /// What the bevel may show of `area` (`ScreenDropShape.bends`): towards an edge the drop lies along, no more than its flat
+    /// side there shows.
+    private func bends(_ s: ScreenDropShape, _ area: CGRect) -> CGRect {
+        let e = s.extents, m = Double(s.magnification)
+        func along(_ c: CGFloat, _ focus: CGFloat, _ tip: CGFloat, _ lo: CGFloat, _ hi: CGFloat, _ before: Double, _ after: Double, _ pull: Double) -> (Double, Double) {
+            let (lo, hi) = (Double(lo), Double(hi)), low = tip - CGFloat(lo) <= CGFloat(hi) - tip
+            let rim = Double(focus) + (Double(c - tip) + (low ? before : after)) / m
+            return low ? (lo + max(rim - lo, 0) * pull, hi) : (lo, hi - max(hi - rim, 0) * pull)
+        }
+        let x = along(s.center.x, s.focus.x, s.tip.x, area.minX, area.maxX, e.min.x, e.max.x, s.pull.x)
+        let y = along(s.center.y, s.focus.y, s.tip.y, area.minY, area.maxY, e.min.y, e.max.y, s.pull.y)
+        return CGRect(x: x.0, y: y.0, width: x.1 - x.0, height: y.1 - y.0)
     }
 
     /// The glass of `radius` (`rest`: at rest), all of it, for a pointer at `focus` whose arrow is drawn at `tip`.
@@ -816,16 +822,17 @@ struct ScreenDropMotion: Equatable, Sendable {
             let n = hypot(a, b), limit = ScreenDrop.maxDeformation
             return n > limit && n.isFinite ? (a * limit / n, b * limit / n) : (n.isFinite ? (a, b) : (0, 0))
         }
-        var side = SIMD2(-1.0, -1.0), pull = SIMD2(0.0, 0.0)
-        if let area, radius > 0 { (side, pull) = self.pull(focus, radius: rest, magnification: Double(mag), area: area) }
-        let lies = simd_clamp(pull, .zero, .one), over = calm ? .zero : lies * (1 - lies) * 4 * ScreenDrop.snapStretch
-        let (sxx, sxy) = clamped(xx.value + pop.value + over.x - over.y, xy.value)
-        let (tx, ty) = clamped(tailX.value, tailY.value)
+        var side = SIMD2(-1.0, -1.0), lies = SIMD2(0.0, 0.0)
+        if let area, radius > 0 { (side, lies) = pull(tip, radius: rest, area: area) }
+        // as far as an edge has it, it is still: no stretch, no wobble, no tail; on its way there it stretches over to it
+        let free = 1 - lies.max(), over = calm ? .zero : lies * (1 - lies) * 4 * ScreenDrop.snapStretch
+        let (sxx, sxy) = clamped((xx.value + pop.value) * free + over.x - over.y, xy.value * free)
+        let (tx, ty) = clamped(tailX.value * free, tailY.value * free)
 
-        // its middle on the arrow; `shear`, `tail`: how much of the slant and of the tail's two parts it keeps
-        func made(_ r: CGFloat, shear: Double, tail keep: SIMD2<Double>) -> ScreenDropShape {
-            let inverse = r > 0 ? ScreenDrop.stretch(xx: -sxx, xy: -sxy * shear) * (1 / Double(r)) : matrix_identity_double2x2
-            let t = SIMD2(tx, ty) * keep, tail = simd_length(t)
+        // its middle on the arrow
+        func made(_ r: CGFloat) -> ScreenDropShape {
+            let inverse = r > 0 ? ScreenDrop.stretch(xx: -sxx, xy: -sxy) * (1 / Double(r)) : matrix_identity_double2x2
+            let t = SIMD2(tx, ty), tail = simd_length(t)
             var direction = SIMD2<Double>.zero
             if tail > 1e-6 {
                 let u = inverse * (t / tail)
@@ -834,66 +841,34 @@ struct ScreenDropMotion: Equatable, Sendable {
             return ScreenDropShape(center: tip, focus: focus, tip: tip, radius: r, magnification: mag,
                                    refraction: ScreenDrop.refraction(magnification: Double(mag)),
                                    presence: 1, opacity: 1, inverse: inverse,
-                                   tailDirection: direction, tail: tail, area: area)
+                                   tailDirection: direction, tail: tail, area: area, pull: lies)
         }
-        var shape = made(radius, shear: 1, tail: .one)
+        var shape = made(radius)
         guard let area, shape.radius > 0 else { return shape }
-
-        // stopping short of the edges, and from there on its way to those that draw it
-        let lo = SIMD2(Double(area.minX), Double(area.minY)), hi = SIMD2(Double(area.maxX), Double(area.maxY))
-        func hold(_ s: ScreenDropShape) -> CGPoint {
-            let e = s.extents
-            func along(_ f: Double, _ i: Int) -> Double {
-                let before = -e.min[i], after = e.max[i], least = lo[i] + ScreenDrop.margin + before, most = hi[i] - ScreenDrop.margin - after
-                let off = ScreenDrop.hold(f, lo: lo[i], hi: hi[i], before: before, after: after, standoff: ScreenDrop.standoff * Double(s.radius))
-                guard pull[i] > 0, least < most else { return off }
-                return min(max(off + ((side[i] < 0 ? least : most) - off) * pull[i], least), most)
-            }
-            return CGPoint(x: along(Double(tip.x), 0), y: along(Double(tip.y), 1))
-        }
-        // held at an edge it lies along it: no slant, no tail into it (its corners can be tight there)
-        let at = hold(shape), r = Double(shape.radius)
-        let free = SIMD2(1 - ScreenDrop.smoothstep(0.1, 0.7, abs(Double(at.x - tip.x)) / r),
-                         1 - ScreenDrop.smoothstep(0.1, 0.7, abs(Double(at.y - tip.y)) / r)) * (1 - lies)
-        if free != .one { shape = made(shape.radius, shear: free.x * free.y, tail: free) }
         // a picture it doesn't fit on: smaller
         let e = shape.extents
-        let fit = min((Double(area.width) - 2 * ScreenDrop.margin) / (e.max.x - e.min.x),
-                      (Double(area.height) - 2 * ScreenDrop.margin) / (e.max.y - e.min.y))
-        if fit < 1 { shape = made(shape.radius * CGFloat(max(fit, 0.01)), shear: free.x * free.y, tail: free) }
-        shape.center = hold(shape)
-        // the corners follow the arrow's place in it, its place their extent: settled after a round or two
-        for _ in 0..<2 {
-            let seen = inView(shape, side: side), f = shape.unit(at: tip)
-            func corner(_ x: Double, _ y: Double) -> Double {
-                // its two sides that lie along the picture's edges: flat there, square where both do
-                let sx = x == side.x ? lies.x : 0, sy = y == side.y ? lies.y : 0
-                let edge = ScreenDrop.cornerAtEdge, relief = ScreenDrop.cornerRelief
-                let lying = 1 - (1 - edge) * (sx * (1 - relief * (lies.y - sy)) + sy * (1 - relief * (lies.x - sx)))
-                    + (ScreenDrop.cornerInView + 1 - 2 * edge) * sx * sy
-                // tight enough for the arrow, as an edge comes into view
-                let hx = x == side.x ? seen.x : 0, hy = y == side.y ? seen.y : 0
-                return min(lying, 1 + (ScreenDrop.corner(1 - x * f.x, 1 - y * f.y) - 1) * max(hx, hy))
-            }
-            shape.corners = SIMD4(corner(-1, -1), corner(1, -1), corner(-1, 1), corner(1, 1))
-            shape.center = hold(shape)
-        }
-        shape.pull = lies
-        return shape
-    }
+        let fit = min(Double(area.width) / (e.max.x - e.min.x), Double(area.height) / (e.max.y - e.min.y))
+        if fit < 1 { shape = made(shape.radius * CGFloat(max(fit, 0.01))) }
 
-    /// How far the edges at `side` of the picture (the nearest ones; −1: left / top) have come into view in `s` (0…1).
-    private func inView(_ s: ScreenDropShape, side: SIMD2<Double>) -> SIMD2<Double> {
-        guard let area = s.area else { return .zero }
-        let e = s.extents, m = Double(s.magnification)
-        func along(_ c: CGFloat, _ focus: CGFloat, _ tip: CGFloat, _ lo: CGFloat, _ hi: CGFloat, _ near: SIMD2<Double>, _ side: Double) -> Double {
-            // what shows at the drop's side there, how far it is from the edge
-            let rim = Double(focus) + (Double(c - tip) + (side < 0 ? near.x : near.y)) / m
-            let off = max(side < 0 ? rim - Double(lo) : Double(hi) - rim, 0)
-            return 1 - ScreenDrop.smoothstep(0, 0.9, off * m / max(side < 0 ? -near.x : near.y, 1e-6))
+        // its corners: at an edge it lies along flat between them, square in the picture's corner
+        func corner(_ x: Double, _ y: Double) -> Double {
+            let sx = x == side.x ? lies.x : 0, sy = y == side.y ? lies.y : 0
+            let edge = ScreenDrop.cornerAtEdge, relief = ScreenDrop.cornerRelief
+            return 1 - (1 - edge) * (sx * (1 - relief * (lies.y - sy)) + sy * (1 - relief * (lies.x - sx))) + (1 - 2 * edge) * sx * sy
         }
-        return SIMD2(along(s.center.x, s.focus.x, s.tip.x, area.minX, area.maxX, SIMD2(e.min.x, e.max.x), side.x),
-                     along(s.center.y, s.focus.y, s.tip.y, area.minY, area.maxY, SIMD2(e.min.y, e.max.y), side.y))
+        shape.corners = SIMD4(corner(-1, -1), corner(1, -1), corner(-1, 1), corner(1, 1))
+
+        // round the arrow, whole on the picture (moving, it comes to its edge softly), and from there on its way to the edges that draw it
+        let extents = shape.extents
+        func along(_ f: CGFloat, _ lo: CGFloat, _ hi: CGFloat, _ i: Int) -> CGFloat {
+            let least = Double(lo) - extents.min[i], most = Double(hi) - extents.max[i]
+            guard least < most else { return CGFloat((least + most) / 2) }
+            let soft = min(ScreenDrop.arrival * hypot(x.velocity, y.velocity), 0.25 * Double(shape.radius), (most - least) / 2)
+            let open = min(max(ScreenDrop.softMin(ScreenDrop.softMax(Double(f), least, soft), most, soft), least), most)
+            return CGFloat(open + ((side[i] < 0 ? least : most) - open) * lies[i])
+        }
+        shape.center = CGPoint(x: along(tip.x, area.minX, area.maxX, 0), y: along(tip.y, area.minY, area.maxY, 1))
+        return shape
     }
 }
 

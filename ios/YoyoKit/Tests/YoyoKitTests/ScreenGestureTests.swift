@@ -638,11 +638,11 @@ struct ScreenGestureTests {
     private struct DropPlace {
         var area: CGRect, picture: CGRect, radius: CGFloat, m: CGFloat
         var room: ScreenDropMotion.Room { .init(radius: radius, magnification: m, area: area) }
-        /// How far (points) from an edge the pointer is when the edge draws the drop.
-        func snaps(across length: CGFloat) -> CGFloat { distance(ScreenDrop.snapDistance, length) }
-        func releases(across length: CGFloat) -> CGFloat { distance(ScreenDrop.releaseDistance, length) }
-        private func distance(_ f: (Double, Double, Double) -> Double, _ length: CGFloat) -> CGFloat {
-            CGFloat(f(Double(m), Double(length / radius), ScreenDrop.margin / Double(radius))) * radius
+        /// How far (points) from an edge the pointer is when the edge draws the drop, and when it lets it go.
+        var snaps: CGFloat { distance(ScreenDrop.snapReach) }
+        var releases: CGFloat { distance(ScreenDrop.releaseReach) }
+        private func distance(_ arrow: Double) -> CGFloat {
+            CGFloat(ScreenDrop.pointerDistance(arrow: arrow, magnification: Double(m), short: Double(min(area.width, area.height) / radius))) * radius
         }
     }
     private static let dropPlaces: [DropPlace] = [
@@ -721,14 +721,13 @@ struct ScreenGestureTests {
             // along both edges out of the corner, right on the rim: the picture evenly magnified, not bent
             let (dx, dy) = (c.x == a.minX ? 1.0 : -1.0, c.y == a.minY ? 1.0 : -1.0)
             for d in stride(from: 2.0, to: r, by: 5) {
-                let along = s.source(at: CGPoint(x: c.x + dx * (ScreenDrop.margin + d), y: c.y + dy * (ScreenDrop.margin + 0.5)))
+                let along = s.source(at: CGPoint(x: c.x + dx * d, y: c.y + dy * 0.5))
                 #expect(abs(abs(along.x - c.x) - d / m) < 0.5 && abs(along.y - c.y) < 0.5, "\(along) at \(d)")
             }
         }
-        // not drawn to the edges yet, it stops short of them, round
-        let near = restingDrop(place, at: CGPoint(x: a.minX + 0.9 * place.radius, y: a.minY + 0.9 * place.radius))
-        let gap = ScreenDrop.standoff * r - 0.1
-        #expect(Double(near.frame.minX - a.minX) > gap && Double(near.frame.minY - a.minY) > gap && near.corners.min() > 0.97)
+        // not drawn to the edges yet: round, the arrow in its middle, clear of them
+        let near = restingDrop(place, at: CGPoint(x: a.minX + place.snaps + 1, y: a.minY + place.snaps + 1))
+        #expect(near.frame.minX > a.minX && near.frame.minY > a.minY && near.corners == .one && hypot(near.center.x - near.tip.x, near.center.y - near.tip.y) < 1e-6)
     }
 
     /// The picture's point at the drop's left, right, top and bottom.
@@ -761,7 +760,7 @@ struct ScreenGestureTests {
             // (numbers, not the constants: no change to those may bring an edge into view later than this)
             let fits = place.m > 2 ? 0.33 : 0.55
             // and it is, but for a hair, wherever the edges draw the drop
-            let snaps = place.snaps(across: a.width) - 0.1, tight = view(restingDrop(place, at: CGPoint(x: a.minX + snaps, y: a.midY)))
+            let snaps = place.snaps - 0.1, tight = view(restingDrop(place, at: CGPoint(x: a.minX + snaps, y: a.midY)))
             #expect(Double(snaps) > fits * r && tight.left - Double(a.minX) < 1, "\(tight) at \(snaps)")
             for part in [0.0, 0.25, 0.5, 0.75, 1] {
                 let d = CGFloat(fits * r * part)
@@ -812,14 +811,15 @@ struct ScreenGestureTests {
         for place in Self.dropPlaces {
             let a = place.area, r = Double(place.radius)
             for edge in Self.edges {
-                let snaps = place.snaps(across: edge.across(a))
-                // just before: short of the edge, round
+                let snaps = place.snaps
+                // just before: clear of the edge, round, the arrow in its middle
                 let off = restingDrop(place, at: edge.at(a, snaps + 1))
-                #expect(Double(edge.gap(a, off.frame)) > ScreenDrop.standoff * r - 0.1 && off.corners.min() > 0.8 && off.pull == .zero)
+                #expect(Double(edge.gap(a, off.frame)) > 0.9 * ScreenDrop.snapGap * r && off.corners == .one && off.pull == .zero)
+                #expect(hypot(off.center.x - off.tip.x, off.center.y - off.tip.y) < 1e-6)
                 // from there on: along the edge, flat between its corners there; the far side round
                 for d in [snaps - 0.1, snaps * 0.7, snaps * 0.3] {
                     let s = restingDrop(place, at: edge.at(a, d))
-                    #expect(abs(Double(edge.gap(a, s.frame)) - ScreenDrop.margin) < 0.02, "\(edge.gap(a, s.frame)) at \(d)")
+                    #expect(abs(Double(edge.gap(a, s.frame))) < 0.02, "\(edge.gap(a, s.frame)) at \(d)")
                     for k in 0..<4 {
                         #expect(edge.corners.contains(k) ? s.corners[k] <= ScreenDrop.cornerAtEdge + 1e-9 && s.corners[k] > 0.3 : s.corners[k] == 1, "\(s.corners) at \(d)")
                     }
@@ -829,7 +829,7 @@ struct ScreenGestureTests {
             // along an edge it stays on it, and follows the pointer one to one
             var last: CGPoint?
             run(place, [CGPoint(x: a.midX - 0.2 * place.radius, y: a.minY + 20), CGPoint(x: a.midX + 0.2 * place.radius, y: a.minY + 20)], speed: 80, rest: 0) { _, s, p in
-                #expect(abs(Double(s.frame.minY - a.minY) - ScreenDrop.margin) < 0.05)
+                #expect(abs(Double(s.frame.minY - a.minY)) < 0.02)
                 if let last { #expect(abs(Double(s.center.y - last.y)) < 0.4 && abs(Double(s.center.x - p.x)) < 6) }
                 last = s.center
             }
@@ -840,13 +840,14 @@ struct ScreenGestureTests {
         for place in Self.dropPlaces {
             let a = place.area
             for edge in Self.edges {
-                let snaps = place.snaps(across: edge.across(a)), releases = place.releases(across: edge.across(a))
+                let snaps = place.snaps, releases = place.releases
                 #expect(releases - snaps > 0.1 * place.radius, "\(snaps), \(releases)")
                 for around in [snaps, releases] {
                     var motion = ScreenDropMotion(), changes = 0
                     motion.room = place.room
-                    motion.aim(at: edge.at(a, around > snaps ? snaps - 1 : releases + 1))
+                    motion.aim(at: CGPoint(x: a.midX, y: a.midY))
                     motion.setVisible(true, animated: false)
+                    motion.aim(at: edge.at(a, around > snaps ? snaps - 1 : releases + 1))
                     var side = motion.snap.side
                     let amplitude = (releases - snaps) * 0.45
                     for i in 0..<480 {
@@ -865,16 +866,19 @@ struct ScreenGestureTests {
         for place in Self.dropPlaces {
             let a = place.area
             for edge in Self.edges {
-                let near = edge.at(a, place.snaps(across: edge.across(a)) - 2), off = edge.at(a, place.releases(across: edge.across(a)) + 2)
+                let near = edge.at(a, place.snaps - 2), off = edge.at(a, place.releases + 2)
                 func springs(_ m: ScreenDropMotion) -> [ScreenSpring] { [m.snap.x.lo, m.snap.x.hi, m.snap.y.lo, m.snap.y.hi] }
                 func shape(_ m: ScreenDropMotion) -> ScreenDropShape { m.shape(radius: place.radius, magnification: place.m, inside: a) }
                 for turns in [[6, 14, 22], [10, 16, 40, 47], [3, 6, 9, 12, 15]] {
                     var motion = ScreenDropMotion()
                     motion.room = place.room
-                    motion.aim(at: off)
+                    motion.aim(at: CGPoint(x: a.midX, y: a.midY))
                     motion.setVisible(true, animated: false)
+                    motion.aim(at: off)
+                    for _ in 0..<240 { motion.step(dt, reduceMotion: false) }
                     motion.aim(at: near)
                     var last = shape(motion), speed = SIMD2<Double>.zero, inwards = true
+                    let there = last.tip, back = { var m = motion; m.aim(at: off); return shape(m).tip }(), jump = Double(hypot(there.x - back.x, there.y - back.y))
                     for frame in 0..<120 {
                         if turns.contains(frame) {
                             let before = springs(motion), was = shape(motion)
@@ -887,8 +891,9 @@ struct ScreenGestureTests {
                         }
                         motion.step(dt, reduceMotion: false)
                         let s = shape(motion), now = SIMD2(Double(s.center.x - last.center.x), Double(s.center.y - last.center.y)) / dt
-                        // no faster change of its speed than the springs' own (a jump of 1 pt would be 120 pt/s, and back)
-                        #expect(simd_length(now - speed) < 130, "\(speed) → \(now) at \(frame)")
+                        // no faster change of its speed than the springs' own: an edge's, and the one by which the drop follows
+                        // the arrow (which goes from one place to the other in a frame here)
+                        #expect(simd_length(now - speed) < 130 + ScreenLoupe.follow.stiffness * jump * dt, "\(speed) → \(now) at \(frame)")
                         #expect(simd_reduce_max(simd_abs(s.corners - last.corners)) < 0.08)
                         (last, speed) = (s, now)
                     }
@@ -908,7 +913,7 @@ struct ScreenGestureTests {
                         most = max(most, motion.snap.x.lo.value, motion.snap.x.hi.value, motion.snap.y.lo.value, motion.snap.y.hi.value)
                         expectWhole(s, on: place, pointer: p, sampled: false)
                     }
-                    #expect(Double(least) > ScreenDrop.margin - 0.5, "\(least) at \(speed)")
+                    #expect(Double(least) > -0.01, "\(least) at \(speed)")
                     #expect(most > 0.999 && most < 1.01, "\(most)")
                 }
                 // out in the open again, flung across to the far edge: never off the picture
@@ -923,7 +928,7 @@ struct ScreenGestureTests {
         for place in Self.dropPlaces {
             let a = place.area, middle = CGPoint(x: a.midX, y: a.midY)
             for edge in Self.edges {
-                let near = edge.at(a, place.snaps(across: edge.across(a)) - 1)
+                let near = edge.at(a, place.snaps - 1)
                 var worst = 0.0, frames = 0
                 let motion = run(place, [middle, near, middle], speed: 60) { motion, s, p in
                     let under = s.source(at: s.tip)
@@ -1046,7 +1051,7 @@ struct ScreenGestureTests {
         for place in Self.dropPlaces {
             let a = place.area
             for edge in Self.edges {
-                let snaps = place.snaps(across: edge.across(a))
+                let snaps = place.snaps
                 for from in [12, 20, snaps - 1, snaps + 8, 1.2 * place.radius, edge.across(a) / 2] {
                     for speed in [30.0, 240] {
                         // how far from the edge what the drop shows starts, the pointer `d` from it
@@ -1059,7 +1064,7 @@ struct ScreenGestureTests {
                         for _ in 0..<120 { motion.step(1.0 / 120, reduceMotion: false) }
                         // all of it by the time the pointer is there; slowly enough for the drop to keep up, well before
                         let there = motion.shape(radius: place.radius, magnification: place.m, inside: a)
-                        #expect(abs(edge.gap(a, CGRect(origin: there.focus, size: .zero))) < 1e-6 && Double(edge.gap(a, there.frame)) < ScreenDrop.margin + 0.05)
+                        #expect(abs(edge.gap(a, CGRect(origin: there.focus, size: .zero))) < 1e-6 && Double(edge.gap(a, there.frame)) < 0.05)
                         #expect(abs(missing.last!.off) < 0.75, "\(missing.last!) from \(from)")
                         if speed == 30, let first = missing.first(where: { $0.off < 1 }) {
                             #expect(first.d > min(0.2 * Double(from), 0.3 * Double(snaps)) - 2, "only from \(first.d) on, touched at \(from)")
@@ -1116,13 +1121,13 @@ struct ScreenGestureTests {
         for place in [Self.dropPlaces[0], Self.dropPlaces[3]] {
             let a = place.area
             for edge in Self.edges {
-                let snaps = place.snaps(across: edge.across(a)), releases = place.releases(across: edge.across(a))
+                let snaps = place.snaps, releases = place.releases
                 // stopped just across the line where an edge draws it, and where it lets it go, at any speed
                 for (from, to) in [(releases + 25, snaps - 1), (snaps - 15, releases + 1), (releases + 25, 0), (0, releases + 25), (snaps - 1, 0.3 * snaps)] {
                     for (speed, reduce) in [(60.0, false), (3000, false), (400, true)] {
                         let stop = edge.at(a, to)
                         var arrows: [CGPoint] = [], glass: [CGRect] = []
-                        run(place, [edge.at(a, from), stop], speed: speed, rest: 0.5, reduce: reduce) { _, s, p in
+                        run(place, [CGPoint(x: a.midX, y: a.midY), edge.at(a, from), stop], speed: speed, rest: 0.5, reduce: reduce) { _, s, p in
                             #expect(s.rho(at: s.tip) <= 1 + 1e-4, "outside at \(p)")
                             guard p == stop else { return }
                             arrows.append(s.tip)
@@ -1189,11 +1194,12 @@ struct ScreenGestureTests {
         for place in Self.dropPlaces {
             let a = place.area
             for edge in Self.edges {
-                let near = edge.at(a, place.snaps(across: edge.across(a)) - 2), off = edge.at(a, place.releases(across: edge.across(a)) + 2)
+                let near = edge.at(a, place.snaps - 2), off = edge.at(a, place.releases + 2)
                 var frames = [Bool: Int]()
                 for reduce in [true, false] {
                     var pulls: [Double] = [], last: ScreenDropShape?
-                    run(place, [off, near], speed: 100_000, reduce: reduce) { _, s, _ in
+                    run(place, [CGPoint(x: a.midX, y: a.midY), off, near], speed: 100_000, reduce: reduce) { _, s, p in
+                        guard p == near else { return }
                         pulls.append(s.pull.max())
                         if reduce { #expect(abs(Double(s.frame.width / s.radius) - 2) < 0.01 && abs(Double(s.frame.height / s.radius) - 2) < 0.01) }
                         last = s
@@ -1277,6 +1283,32 @@ struct ScreenGestureTests {
                 }
             }
         }
+    }
+
+    /// The computer says whole pixels: what this phone put in between isn't lost, neither to the next touch nor to a click.
+    @Test @MainActor func thePointersPartOfAPixelIsKeptWhenTheComputerRoundsIt() {
+        let session = YoyoScreenSession(backend: ScreenViewerFirstTests.Backend(controller: .none))
+        let picture = YoyoScreenPictureView(session: session)
+        picture.frame = CGRect(x: 0, y: 0, width: 390, height: 300)
+        picture.layoutIfNeeded()
+        picture.showVideo(size: CGSize(width: 3840, height: 2160))
+        func says(_ x: Double, _ y: Double) { picture.applyCursor(ScreenCursorUpdate(x: (x * 3840).rounded() / 3840, y: (y * 2160).rounded() / 2160, visible: true, shapeId: nil, shape: nil)) }
+        says(0.5, 0.5)
+        // 40 pushes of 0.3 pixels, the computer's answer after each
+        var at = picture.currentPointer!
+        for _ in 0..<40 {
+            at.x += 0.3 / 3840
+            at.y += 0.3 / 2160
+            picture.moveCursor(to: at)
+            says(at.x, at.y)
+            at = picture.currentPointer!
+        }
+        #expect(abs((at.x - 0.5) * 3840 - 12) < 0.01 && abs((at.y - 0.5) * 2160 - 12) < 0.01, "\(at)")
+        // moved by someone else, or put elsewhere by the computer: there
+        says(0.52, 0.5)
+        #expect(abs(picture.currentPointer!.x - 0.52) < 0.0002)
+        says(at.x, at.y)
+        #expect(picture.currentPointer!.x == (at.x * 3840).rounded() / 3840)
     }
 
     /// The loupe draws the pointer elsewhere on the picture; where it is, and so where a click goes, doesn't change.

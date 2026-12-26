@@ -5,8 +5,8 @@ import YoyoCore
 /// A trackpad for a session's computer (`YoyoScreenSession`), drawn as a rounded panel (a hint in the middle, its rim
 /// lights up while a finger is off it), driving the pointer of a `YoyoScreenPictureView`. One finger moves the pointer
 /// (relative, accelerated over the picture: `ScreenTrackpad.gain`, at the speed the finger's own touches give:
-/// `ScreenFingerSpeed`; under the loupe it moves the arrow this shows, as far for the finger everywhere, and the pointer
-/// goes to what the arrow is on: `ScreenDropMotion.pointer(from:arrowBy:)`), a tap / double tap clicks where the pointer is, a two-finger tap right-clicks, two fingers
+/// `ScreenFingerSpeed`; under the loupe as far for a slow finger everywhere, a faster one moving the arrow this shows as
+/// well: `ScreenTrackpad.arrowShare`), a tap / double tap clicks where the pointer is, a two-finger tap right-clicks, two fingers
 /// scroll there, a touch held still for a moment then moved drags (selects), so does a tap then a touch that moves, and
 /// so do three fingers (lifting keeps the button down for a moment, so the drag can go on with another swipe of the
 /// same kind: `ScreenDrag`, `ScreenHoldToDrag`, `ScreenTapToDrag`; fingers resting near an edge keep the pointer
@@ -101,6 +101,14 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
     /// The one-finger pan's translation (smoothed) as of its last move, and its latest one as it is.
     private var lastTrackpadTranslation: CGPoint = .zero
     private var trackpadRawTranslation: CGPoint = .zero
+    /// The one-finger pan is under way.
+    private var panning = false
+    /// The finger moves the pointer without a pan so far, or did as the pan began (`fingerMoved`): how far the pan's
+    /// translation is behind the finger's way from where it landed.
+    private var creep: CGPoint?
+    /// When the first finger came down, and how far the one down is from there.
+    private var touchedAt: TimeInterval = 0
+    private var fingerOffset = CGPoint.zero
     /// Carries the smoothed pan on to the finger, frame by frame, while it trails it and no touch moves it there: the
     /// travel before the pan was recognized, a finger that stopped, one that lifted.
     private var glideLink: CADisplayLink?
@@ -170,7 +178,7 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
         touchObserver.onAllUp = { [weak self] in self?.fingers(down: false) }
         touchObserver.onTap = { [weak self] fingers in self?.tappedAtOnce(fingers) }
         touchObserver.onOtherTouch = { [weak self] in self?.tapGate.other(at: CACurrentMediaTime()) }
-        touchObserver.onFingerMoved = { [weak self] offset in self?.holdToDrag.moved(offset, at: CACurrentMediaTime()) }
+        touchObserver.onFingerMoved = { [weak self] offset in self?.fingerMoved(offset, at: CACurrentMediaTime()) }
         touchObserver.onFingerCount = { [weak self] count in self?.fingerCount(count) }
         touchObserver.area = { [weak self] p in self?.bounds.insetBy(dx: -Self.padSlop, dy: -Self.padSlop).contains(p) ?? true }
         touchObserver.onLeftArea = { [weak self] out in self?.leftPad(out) }
@@ -316,10 +324,16 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
     private func fingers(down: Bool) {
         fingersDown = down
         if down {
+            finishGlide()
+            creep = nil
+            panning = false
             multiFingerTouch = false
-            tapToDrag.touched(at: CACurrentMediaTime(), location: touchObserver.landed)
+            touchedAt = CACurrentMediaTime()
+            fingerOffset = .zero
+            tapToDrag.touched(at: touchedAt, location: touchObserver.landed)
             armHold()
         } else {
+            if creep == nil, !quietTap { creepOnLift() }
             tapToDrag.lifted()
             cancelHold()
             // a tap then a touch that never moved: the tap's click goes now
@@ -586,6 +600,7 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
             tapToDrag.disarm()
             cancelHold()
             multiFingerTouch = true
+            creep = nil
             updateLoupe()
         }
         guard count > 3, drag.isPressed else { return }
@@ -615,6 +630,42 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
                 return
             }
         }
+    }
+
+    /// The one finger down is `offset` from where it landed. A pan begins only some 10 points on: a slow finger that has come
+    /// too far to hold, down too long to tap, moves the pointer from here on (`creep`), or a small push would do nothing.
+    func fingerMoved(_ offset: CGPoint, at time: TimeInterval) {
+        fingerOffset = offset
+        holdToDrag.moved(offset, at: time)
+        if creep != nil { if !panning { smoothPan(to: offset, speed: touchObserver.finger.speed) }; return }
+        guard mayCreep(at: time), hypot(offset.x, offset.y) > ScreenHoldToDrag.stillness else { return }
+        beginCreep()
+        smoothPan(to: offset, speed: touchObserver.finger.speed)
+    }
+
+    /// The last finger lifts and never got as far as that: what little way it went counts too (more than a resting finger's
+    /// wobble; not a tap, nor a hold).
+    private func creepOnLift() {
+        guard mayCreep(at: CACurrentMediaTime()), hypot(fingerOffset.x, fingerOffset.y) > ScreenHoldToDrag.restRadius else { return }
+        beginCreep()
+        smoothPan(to: fingerOffset, speed: 0)
+    }
+
+    /// This touch is one finger's, longer down than a tap, no pan nor hold in it so far.
+    private func mayCreep(at time: TimeInterval) -> Bool {
+        controlling && !panning && !multiFingerTouch && !drag.isPressed && !tapToDrag.armed && !holdToDrag.armed
+            && time - touchedAt > ScreenTapSpotter.maxDuration
+    }
+
+    private func beginCreep() {
+        creep = .zero
+        linger.movedPointer()
+        gestureBegan()
+        cancelHold()
+        touchObserver.spoil()
+        syncPointer()
+        lastTrackpadTranslation = .zero
+        fingerSmoother.reset(at: .zero, time: CACurrentMediaTime())
     }
 
     /// No hold this touch (it moved, more fingers came, it lifted, a drag began).
@@ -690,8 +741,7 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
     }
 
     /// The pointer moved by the finger's `step` (points on the phone) at `speed` (points per second): accelerated over
-    /// the picture as it is drawn now. Under the loupe the finger moves the arrow it shows, as far wherever on the picture
-    /// that is, and the pointer goes to what the arrow is on then.
+    /// the picture as it is drawn now; under the loupe, as `pointerUnderLoupe` has it.
     private func movePointer(by step: CGPoint, speed: CGFloat) -> CGPoint {
         if let p = pointerUnderLoupe(by: step, speed: speed) {
             picture.moveCursor(to: p)
@@ -711,17 +761,25 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
         let m = ScreenLoupe.magnification(picture: pic.size, displayWidth: picture.trackpadDisplay.width)
         let gain = ScreenTrackpad.curve(speed: speed, magnification: m) * Preferences.screenTrackpadGain
         let from = CGPoint(x: pic.minX + picture.pointer.x * pic.width, y: pic.minY + picture.pointer.y * pic.height)
-        guard let to = picture.loupe.pointer(from: from, arrowBy: CGVector(dx: step.x * gain, dy: step.y * gain)) else { return nil }
-        // (an axis the arrow doesn't go along stays exactly where it is)
+        guard let to = picture.loupe.pointer(from: from, by: CGVector(dx: step.x * gain, dy: step.y * gain), arrow: ScreenTrackpad.arrowShare(speed: speed)) else { return nil }
+        // (an axis the finger doesn't go along stays exactly where it is)
         return ScreenTrackpad.clamp(CGPoint(x: step.x == 0 ? picture.pointer.x : (to.x - pic.minX) / pic.width,
                                             y: step.y == 0 ? picture.pointer.y : (to.y - pic.minY) / pic.height))
     }
 
     @objc private func trackpadPanned(_ g: UIPanGestureRecognizer) {
+        panning = g.state == .began || g.state == .changed
         guard controlling else { return }
         let speed = touchObserver.finger.speed
+        func way() -> CGPoint { let t = g.translation(in: self); return creep.map { CGPoint(x: t.x + $0.x, y: t.y + $0.y) } ?? t }
         switch g.state {
+        case .began where creep != nil:
+            // the finger moves the pointer already: on from there
+            let t = g.translation(in: self)
+            creep = CGPoint(x: fingerOffset.x - t.x, y: fingerOffset.y - t.y)
+            smoothPan(to: way(), speed: speed)
         case .began:
+            finishGlide()
             linger.movedPointer()
             gestureBegan()
             // a touch that moves is no tap (its tap recognizers' answers click nothing)
@@ -747,7 +805,7 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
             fingerSmoother.reset(at: .zero, time: CACurrentMediaTime())
             smoothPan(to: g.translation(in: self), speed: speed)
         case .changed:
-            smoothPan(to: g.translation(in: self), speed: speed)
+            smoothPan(to: way(), speed: speed)
         case .ended:
             // a drag locks where it is; a plain move glides the rest of the way
             if drag.isDragging { stopGlide(); dragStep { $0.ended(at: dragPoint, now: CACurrentMediaTime()) } }
@@ -789,8 +847,20 @@ public final class YoyoTrackpadView: UIView, UIGestureRecognizerDelegate {
             link.add(to: .main, forMode: .common)
             glideLink = link
         } else if !behind {
-            stopGlide()
+            finishGlide()
         }
+    }
+
+    /// The rest of the finger's way at once: what is left as it is as good as there, or as the next touch comes before that
+    /// (many small pushes go as far as one long one).
+    private func finishGlide() {
+        guard glideLink != nil else { return }
+        stopGlide()
+        let left = CGPoint(x: trackpadRawTranslation.x - lastTrackpadTranslation.x, y: trackpadRawTranslation.y - lastTrackpadTranslation.y)
+        guard left != .zero, window != nil, controlling, !drag.isPressed else { return }
+        lastTrackpadTranslation = trackpadRawTranslation
+        fingerSmoother.reset(at: trackpadRawTranslation, time: CACurrentMediaTime())
+        panned(by: left, speed: touchObserver.finger.speed)
     }
 
     /// The smoothed pan is this close (phone points) to the finger: done gliding.

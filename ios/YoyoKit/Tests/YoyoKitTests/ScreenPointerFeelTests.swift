@@ -17,6 +17,9 @@ struct ScreenPointerFeelTests {
         var radius: CGFloat { ScreenDrop.radius(picture: picture) }
         /// Display points per picture point.
         var factor: Double { Double(display / picture.width) }
+        /// How far a slow finger takes the pointer over what the glass shows, for each point it goes: as far as itself; under
+        /// a glass that magnifies little (below 1 / 0.55), what the plain curve gives.
+        var slowGlassPace: Double { min(1, 0.55 * Double(m)) }
         var description: String { name }
         init(_ name: String, _ w: CGFloat, _ h: CGFloat, display: CGFloat, zoom: CGFloat = 1) {
             self.name = name
@@ -95,13 +98,55 @@ struct ScreenPointerFeelTests {
         }
     }
 
-    /// For one point of a slow finger the pointer went, in display points: upright 0.76 sideways and 1.73–1.77 up and down
-    /// in the middle, up to 1.77 on the way to an edge, at an edge 0.34 (1728 wide), 0.23 (2560), 0.15 (3840).
+    /// In display points: 2 for one of the finger's (`ScreenLoupe.targetScale`), 1.36 where the glass magnifies only 1.6
+    /// times (1728 wide on a phone on its side).
     @Test func aSlowFingerTakesThePointerAsFarEverywhereOnEveryDisplay() {
         for place in Self.screens {
             let all = Self.ways.prefix(4).flatMap { Self.paces(place, $0, speed: 20).map(\.pace) }
             #expect(all.count > 400 && all.max()! < all.min()! * 1.001, "\(place): \(all.min()!)…\(all.max()!)")
-            #expect(all[0] > 0.55 && all[0] < 0.8, "\(place): \(all[0])")
+            #expect(abs(all[0] - place.slowGlassPace / Double(place.m) * place.factor) < 0.001, "\(place): \(all[0])")
+            #expect(abs(all[0] - (place.m == ScreenLoupe.minMagnification ? 1.3596 : 2)) < 0.001, "\(place): \(all[0])")
+        }
+    }
+
+    /// From the middle to every edge and into every corner, and back: over what the glass shows, the pointer goes as far as
+    /// the finger, frame by frame.
+    @Test(arguments: screens + places) func aSlowFingerTakesThePointerAsFarInTheGlassAsItGoesItself(_ place: Place) {
+        let a = place.area, m = Double(place.m)
+        #expect(place.m * ScreenTrackpad.preciseGain < 1 || place.slowGlassPace == 1)
+        for w in Self.ways {
+            for speed in [5.0, 20, 25] {
+                var hand = Hand(place, at: Self.middle(place)), frames = 0
+                let out = Self.out(place, w), finger = m / place.slowGlassPace
+                func check(_ hand: Hand, _: Double, _ pointer: Double) {
+                    // (the frame that comes to the edge ends there)
+                    let p = hand.pointer
+                    guard w.dx == 0 || (p.x > a.minX && p.x < a.maxX), w.dy == 0 || (p.y > a.minY && p.y < a.maxY) else { return }
+                    frames += 1
+                    if abs(pointer * m - place.slowGlassPace) > 0.001 { Issue.record("\(pointer * m) at \(p), \(w), \(speed), \(place)") }
+                }
+                hand.go(CGVector(dx: out.dx * 0.999 * finger, dy: out.dy * 0.999 * finger), speed: speed, check)
+                hand.go(CGVector(dx: -out.dx * 0.999 * finger, dy: -out.dy * 0.999 * finger), speed: speed, check)
+                #expect(frames > 100)
+                #expect(hypot(hand.pointer.x - a.midX, hand.pointer.y - a.midY) < 0.02)
+            }
+        }
+    }
+
+    /// The curve under every magnification there is, and those around where it stops being finer than the plain one.
+    @Test func theCurveRisesEvenlyFromTheFingersOwnWayToThePlainCurve() {
+        for m in [1, 1.01, 1.2, 1.6, 1.8, 1 / 0.55, 1.83, 2, 2.25, 3, 4, 5, 6] as [CGFloat] {
+            for speed in [0.0, 5, 20, 25] {
+                #expect(abs(ScreenTrackpad.curve(speed: speed, magnification: m) * m - min(1, 0.55 * m)) < 1e-9, "\(m), \(speed)")
+            }
+            let speeds = stride(from: 0.0, through: 1600, by: 0.1), gains = speeds.map { ScreenTrackpad.curve(speed: $0, magnification: m) }
+            #expect(zip(gains, gains.dropFirst()).allSatisfy { $0 <= $1 && $1 - $0 < 0.002 }, "\(m)")
+            #expect(zip(speeds, gains).allSatisfy { $1 <= ScreenTrackpad.curve(speed: $0) && ($0 < 150 || $1 == ScreenTrackpad.curve(speed: $0)) }, "\(m)")
+            #expect(abs(ScreenTrackpad.curve(speed: 149.999, magnification: m) - 1) < 1e-4, "\(m)")
+        }
+        // the curve from the normal speed on, as it always was
+        for (speed, gain) in [(150.0, 1), (300, 1.57916), (600, 2.21014), (1000, 2.52998), (1400, 2.6), (3000, 2.6)] {
+            #expect(abs(ScreenTrackpad.curve(speed: speed, magnification: 2.25) - gain) < 1e-4, "\(speed)")
         }
     }
 
@@ -142,6 +187,37 @@ struct ScreenPointerFeelTests {
                 }
             }
         }
+    }
+
+    /// The same at every speed between a slow finger and the normal one, in steps of 1 pt/s, with the drop lying at an edge or
+    /// in a corner, where the arrow goes the farthest for each of the pointer's points.
+    @Test(arguments: screens + places) func atAnEdgeAndInACornerEveryBitFasterTakesBothAtLeastAsFar(_ place: Place) {
+        for w in Self.ways {
+            let out = Self.out(place, w), m = Self.middle(place)
+            var hand = Hand(place, at: m)
+            hand.pointer = CGPoint(x: m.x + out.dx * 0.97, y: m.y + out.dy * 0.97)
+            hand.motion.aim(at: hand.pointer)
+            hand.rest(1)
+            var most = (pointer: 0.0, arrow: 0.0)
+            for speed in stride(from: 20.0, through: 200, by: 1) {
+                var now = hand
+                let step = 0.2 / Double(hypot(w.dx, w.dy))
+                // (the arrow is where it goes at once: no waiting for its spring)
+                now.reduce = true
+                now.frame(CGVector(dx: w.dx * step, dy: w.dy * step), speed: speed)
+                let pointer = Double(hypot(now.pointer.x - hand.pointer.x, now.pointer.y - hand.pointer.y)) / 0.2
+                let arrow = Double(hypot(now.arrow.x - hand.arrow.x, now.arrow.y - hand.arrow.y)) / 0.2
+                #expect(pointer > most.pointer * 0.998 && arrow > most.arrow * 0.998, "\(pointer), \(arrow) after \(most) at \(speed), \(w), \(place)")
+                most = (max(most.pointer, pointer), max(most.arrow, arrow))
+            }
+        }
+    }
+
+    @Test func theArrowsShareOnlyGrowsFromNoneForASlowFingerToHalfAtTheNormalSpeed() {
+        for speed in [0.0, 10, 20, 25, -5, .nan] { #expect(ScreenTrackpad.arrowShare(speed: speed) == 0) }
+        for speed in [150.0, 151, 300, 1400, 5000] { #expect(ScreenTrackpad.arrowShare(speed: speed) == 0.5) }
+        let shares = stride(from: 25.0, through: 150, by: 0.5).map { ScreenTrackpad.arrowShare(speed: $0) }
+        #expect(zip(shares, shares.dropFirst()).allSatisfy { $0 < $1 && $1 - $0 < 0.01 })
     }
 
     @Test(arguments: places) func aFlickStillCrossesTheScreen(_ place: Place) {
@@ -221,7 +297,7 @@ struct ScreenPointerFeelTests {
                         hand.go(way, speed: 20) { hand, _, pointer in
                             // evenly from there on, too
                             let a = place.area, p = hand.pointer
-                            if p.x > a.minX, p.y > a.minY, abs(pointer * Double(place.m) - 0.38) > 0.01 { Issue.record("\(pointer) after \(frames), \(w), \(place)") }
+                            if p.x > a.minX, p.y > a.minY, abs(pointer * Double(place.m) - place.slowGlassPace) > 0.01 { Issue.record("\(pointer) after \(frames), \(w), \(place)") }
                         }
                     }
                     #expect(hypot(hand.pointer.x - p.x, hand.pointer.y - p.y) < 0.02)

@@ -305,9 +305,10 @@ enum ScreenTrackpad {
     static let preciseGain: CGFloat = 0.55
     static let fastGain: CGFloat = 2.6
     /// Under the loupe, `preciseGain` counts over what its glass shows, not over the picture: at `preciseSpeed` and below
-    /// the pointer goes this much of the finger's way there (about 0.8 of the display's points per phone point,
-    /// whatever the display's size: `ScreenLoupe.targetScale`).
-    static let glassPreciseGain: CGFloat = 0.38
+    /// the pointer goes this much of the finger's way there: as far as the finger (about 2 of the display's points per
+    /// phone point, whatever the display's size: `ScreenLoupe.targetScale`). Never faster than without a loupe: one that
+    /// magnifies less than 1 / `preciseGain` (about 1.8) leaves the plain curve as it is, a little under the finger's way.
+    static let glassPreciseGain: CGFloat = 1
 
     /// The rise is a smoothstep over the log of the speed (from `preciseSpeed` to `fastSpeed`), raised to this power so
     /// that it passes through 1 at `normalSpeed` (about 1.74 with the constants above): smooth, flat at both ends.
@@ -340,7 +341,9 @@ enum ScreenTrackpad {
     /// how much of the finger's way counts as the arrow's (the rest as the pointer's: `ScreenDropLean.pointer`). None for a
     /// slow finger: the pointer goes as far for it everywhere, on every display, sideways as up and down, and the arrow
     /// evenly over what the glass shows. From the normal speed on `normalArrowShare`: neither runs away from the finger.
-    static func arrowShare(speed: CGFloat) -> Double { Double(normalArrowShare * normalcy(speed)) }
+    /// In between it grows as the square of `normalcy`, later than the curve rises: lying at an edge, where the arrow goes
+    /// `magnification` times as far as the pointer, a faster finger would otherwise take the pointer less far than a slow one.
+    static func arrowShare(speed: CGFloat) -> Double { Double(normalArrowShare * normalcy(speed) * normalcy(speed)) }
     static let normalArrowShare: CGFloat = 0.5
 
     /// 0 for a finger at `preciseSpeed` and below, 1 from `normalSpeed` on.
